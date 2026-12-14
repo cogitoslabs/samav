@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature build-rework-verify P1-S01"
+
+--- OUTPUT ---
+### Build Rework Verification — `P1-S01`
+
+Verified all accepted review items in [P1-S01.md](file:///E:/dev/samav/.sdlc/build_review/P1-S01.md) against commit `311e918` and the full quality gate (`uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy`, `uv run pytest -v` — 73 passed, 0 warnings):
+
+- **B-1 (closed):** [test_seed.py](file:///E:/dev/samav/tests/test_seed.py#L240-L325) splits real `git` CLI checks into `test_get_git_sha_real_git_repo_and_cwd_independence` with a `shutil.which("git") is None` skip guard, while keeping `git`-independent fallback/timeout/mock assertions unconditional in `test_get_git_sha_fallbacks_without_git_cli`.
+- **B-2 (closed):** [docker_verify.py](file:///E:/dev/samav/scripts/docker_verify.py#L85-L89) omits `--build-arg SAMAV_GIT_SHA=...` when `request.git_sha == UNKNOWN_GIT_SHA`, covered by `test_build_docker_commands_omits_unknown_git_sha` in [test_docker_verify.py](file:///E:/dev/samav/tests/test_docker_verify.py#L267-L287).
+- **B-3 (closed):** Verified via `git diff main...HEAD` that `.sdlc/design_review/P1-S02.md` is restored and `.agents/rules/AGENTS.md` has no diff against `main`.
+- **B-4 (closed):** [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py#L40-L47) rejects non-finite (`nan`, `inf`, `-inf`), non-numeric, boolean, and non-positive `timeout_seconds` values with `ProvenanceError`, covered in [test_seed.py](file:///E:/dev/samav/tests/test_seed.py#L303-L313).
+- **B-5 (closed):** [loader.py](file:///E:/dev/samav/src/samav/config/loader.py#L56-L63) short-circuits the `rglob("*")` scan as soon as `len(yaml_files) > MAX_CONFIG_FILES`, and [test_seed.py](file:///E:/dev/samav/tests/test_seed.py#L189-L193) explicitly asserts `PydanticSerializationUnexpectedValue` via `pytest.warns(UserWarning, ...)` so `pytest` passes with zero unhandled warnings.
+
+**Summary:** 5 `closed`, 0 `open`  
+**Final Verdict:** `Fixes verified`
+
+STATUS: EXIT 0 (123.1s)
