@@ -2,6 +2,7 @@
 
 import os
 import random
+import shutil
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
@@ -185,7 +186,10 @@ def test_hash_config_rejects_non_json_and_non_finite_values(bad_value: object) -
         paths=cast(PathsConfig, {"bad": bad_value}),
         experiment=cast(ExperimentConfig, {}),
     )
-    with pytest.raises(ProvenanceError):
+    with (
+        pytest.warns(UserWarning, match="PydanticSerializationUnexpectedValue"),
+        pytest.raises(ProvenanceError),
+    ):
         hash_config(constructed)
     with pytest.raises(ProvenanceError):
         hash_config({"bad": bad_value})
@@ -233,10 +237,13 @@ def test_get_git_sha_env_precedence_and_validation() -> None:
         get_git_sha(env={"GITHUB_SHA": "abc"})
 
 
-def test_get_git_sha_cwd_independence_and_fallbacks(
+def test_get_git_sha_real_git_repo_and_cwd_independence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """get_git_sha ignores unrelated cwd repos and falls back safely when git fails/absent."""
+    """get_git_sha reads repo_path via git CLI while ignoring unrelated cwd repos."""
+    if shutil.which("git") is None:
+        pytest.skip("git CLI not available in current runtime environment")
+
     unrelated_repo = tmp_path / "other_repo"
     unrelated_repo.mkdir()
     subprocess.run(["git", "init"], cwd=unrelated_repo, check=True, capture_output=True)
@@ -273,9 +280,35 @@ def test_get_git_sha_cwd_independence_and_fallbacks(
     repo_sha = get_git_sha(repo_path=unrelated_repo, env={})
     assert len(repo_sha) == 40
     assert get_git_sha(repo_path=unrelated_repo, short=True, env={}) == repo_sha[:7]
+
+
+def test_get_git_sha_fallbacks_without_git_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """get_git_sha handles non-git installs, bad timeouts, and git failures without git CLI."""
+    fake_cwd_repo = tmp_path / "cwd_repo"
+    fake_cwd_repo.mkdir()
+    (fake_cwd_repo / ".git").mkdir()
+    monkeypatch.chdir(fake_cwd_repo)
+
+    fake_pkg_dir = tmp_path / "site-packages" / "samav" / "utils"
+    fake_pkg_dir.mkdir(parents=True)
+    fake_file = fake_pkg_dir / "provenance.py"
+    fake_file.write_text("# stub\n", encoding="utf-8")
+    monkeypatch.setattr(provenance_mod, "__file__", str(fake_file))
+
+    assert get_git_sha(env={}) == UNKNOWN_GIT_SHA
     assert get_git_sha(repo_path=tmp_path / "does_not_exist", env={}) == UNKNOWN_GIT_SHA
 
-    for bad_timeout in (0.0, -1.0, cast(float, True)):
+    invalid_timeouts = (
+        0.0,
+        -1.0,
+        cast(float, True),
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+    )
+    for bad_timeout in invalid_timeouts:
         with pytest.raises(ProvenanceError, match="timeout_seconds"):
             get_git_sha(env={}, timeout_seconds=bad_timeout)
 
@@ -283,10 +316,10 @@ def test_get_git_sha_cwd_independence_and_fallbacks(
         raise FileNotFoundError("git not found")
 
     monkeypatch.setattr(subprocess, "run", _raise_not_found)
-    assert get_git_sha(repo_path=unrelated_repo, env={}) == UNKNOWN_GIT_SHA
+    assert get_git_sha(repo_path=fake_cwd_repo, env={}) == UNKNOWN_GIT_SHA
 
     def _raise_timeout(*_args: object, **_kwargs: object) -> subprocess.CompletedProcess[str]:
         raise subprocess.TimeoutExpired(cmd=["git", "rev-parse", "HEAD"], timeout=5.0)
 
     monkeypatch.setattr(subprocess, "run", _raise_timeout)
-    assert get_git_sha(repo_path=unrelated_repo, env={}) == UNKNOWN_GIT_SHA
+    assert get_git_sha(repo_path=fake_cwd_repo, env={}) == UNKNOWN_GIT_SHA

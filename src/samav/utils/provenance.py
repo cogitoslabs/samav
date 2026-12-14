@@ -37,8 +37,13 @@ def get_git_sha(
     timeout_seconds: float = GIT_COMMAND_TIMEOUT_SECONDS,
 ) -> str:
     """Resolve the current Git SHA from env overrides or the SAMAV repository root."""
-    if isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
-        msg = f"timeout_seconds must be positive, got {timeout_seconds!r}"
+    if (
+        isinstance(timeout_seconds, bool)
+        or not isinstance(timeout_seconds, (int, float))
+        or not math.isfinite(timeout_seconds)
+        or timeout_seconds <= 0
+    ):
+        msg = f"timeout_seconds must be a finite positive number, got {timeout_seconds!r}"
         raise ProvenanceError(msg)
 
     active_env: Mapping[str, str] = env if env is not None else os.environ

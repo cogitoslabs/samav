@@ -1,0 +1,23 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature test P1-S01"
+
+--- OUTPUT ---
+Test verification for **`P1-S01`** passed and results have been recorded in [P1-S01.md](file:///E:/dev/samav/.sdlc/test_results/P1-S01.md).
+
+### Summary of Observed Results
+- **Quality gate (`uv run ruff check . && uv run mypy && uv run pytest`):** **PASS** (exit `0`)
+  - `uv run ruff check .`: `All checks passed!`
+  - `uv run mypy`: `Success: no issues found in 17 source files`
+  - `uv run pytest`: **73 passed**, **0 failed**, **0 warnings** in **3.29s**
+- **Formatting (`uv run ruff format --check .`):** **PASS** (`19 files already formatted`)
+- **Coverage (`uv run pytest -v --cov=samav --cov=scripts --cov-report=term-missing`):** **97% total** (547 statements, 18 missed across `src/samav` and `scripts`, 73 passed in **4.39s**)
+- **CLI & environment checks:**
+  - `uv sync --frozen`: **PASS** (`Checked 29 packages in 0.87ms`)
+  - `uv run python scripts/smoke_check.py`: **PASS** (exit `0`)
+  - `uv run python scripts/smoke_check.py experiment=smoke`: **PASS** (exit `0`)
+  - `uv run python scripts/smoke_check.py --dry-run --format json experiment=smoke`: **PASS** (exit `0`)
+  - `uv run python scripts/docker_verify.py --dry-run`: **PASS** (exit `0`)
+  - `docker info`: Docker Desktop daemon pipe unavailable in this local session (`open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`); container command construction and failure handling are verified offline in [test_docker_verify.py](file:///E:/dev/samav/tests/test_docker_verify.py).
+- **Fixture & network isolation:** All 73 tests execute 100% offline using existing YAML fixtures under [tests/fixtures/configs](file:///E:/dev/samav/tests/fixtures/configs) and isolated `tmp_path` / `monkeypatch` sandboxes; no external APIs or new fixtures were added.
+- **SDLC gate check:** `tests_pass` gate verified `(True, 'All 35 recorded test(s) passed')` against [P1-S01.md](file:///E:/dev/samav/.sdlc/test_results/P1-S01.md).
+
+STATUS: EXIT 0 (165.8s)

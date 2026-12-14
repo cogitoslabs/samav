@@ -82,19 +82,11 @@ def build_docker_commands(request: DockerVerifyRequest) -> tuple[tuple[str, ...]
 
     commands: list[tuple[str, ...]] = []
     if not request.skip_build:
-        commands.append(
-            (
-                "docker",
-                "build",
-                "-f",
-                str(request.dockerfile),
-                "--build-arg",
-                f"SAMAV_GIT_SHA={request.git_sha}",
-                "-t",
-                request.image_tag,
-                str(request.context_dir),
-            )
-        )
+        build_cmd: list[str] = ["docker", "build", "-f", str(request.dockerfile)]
+        if request.git_sha != UNKNOWN_GIT_SHA:
+            build_cmd.extend(["--build-arg", f"SAMAV_GIT_SHA={request.git_sha}"])
+        build_cmd.extend(["-t", request.image_tag, str(request.context_dir)])
+        commands.append(tuple(build_cmd))
 
     commands.append(("docker", "run", "--rm", request.image_tag, "pytest"))
     commands.append(

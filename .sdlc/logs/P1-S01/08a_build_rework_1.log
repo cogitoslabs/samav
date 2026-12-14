@@ -1,0 +1,23 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build-rework P1-S01"
+
+--- OUTPUT ---
+Completed build rework for **`P1-S01`** addressing all review comments (`B-1` through `B-5`) in [P1-S01.md](file:///E:/dev/samav/.sdlc/build_review/P1-S01.md).
+
+### Review Items Addressed
+- **`B-1` (high — accepted, `action status: open`):** Split `test_get_git_sha_cwd_independence_and_fallbacks` in [test_seed.py](file:///E:/dev/samav/tests/test_seed.py) into:
+  - `test_get_git_sha_real_git_repo_and_cwd_independence` (skips cleanly via `shutil.which("git") is None` inside `python:3.12-slim` containers lacking `git`)
+  - `test_get_git_sha_fallbacks_without_git_cli` (runs unconditionally without the `git` CLI to verify non-git package installs, missing repo paths, invalid timeouts, `FileNotFoundError`, and `TimeoutExpired`)
+- **`B-2` (high — accepted, `action status: open`):** Updated `build_docker_commands` in [docker_verify.py](file:///E:/dev/samav/scripts/docker_verify.py) to omit `--build-arg SAMAV_GIT_SHA=...` when `request.git_sha == UNKNOWN_GIT_SHA`, preventing `ENV SAMAV_GIT_SHA=unknown` from being baked into the container image; added `test_build_docker_commands_omits_unknown_git_sha` in [test_docker_verify.py](file:///E:/dev/samav/tests/test_docker_verify.py).
+- **`B-3` (med — accepted, `action status: open`):** Restored [.sdlc/design_review/P1-S02.md](file:///E:/dev/samav/.sdlc/design_review/P1-S02.md) and [.agents/rules/AGENTS.md](file:///E:/dev/samav/.agents/rules/AGENTS.md) from `main`.
+- **`B-4` (low — accepted, `action status: open`):** Guarded `get_git_sha()` in [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py) against non-numeric and non-finite `timeout_seconds` (`nan`, `inf`, `-inf`, `bool`, `<= 0`) using `math.isfinite`, and added `nan`/`inf`/`-inf` assertions in [test_seed.py](file:///E:/dev/samav/tests/test_seed.py).
+- **`B-5` (low — accepted, `action status: open`):** Updated `_validate_config_directory` in [loader.py](file:///E:/dev/samav/src/samav/config/loader.py) to abort `rglob("*")` iteration immediately once `len(yaml_files) > MAX_CONFIG_FILES`, and wrapped the `SamavConfig.model_construct` case in [test_seed.py](file:///E:/dev/samav/tests/test_seed.py) with `pytest.warns(UserWarning, match="PydanticSerializationUnexpectedValue")` so pytest emits zero unhandled warnings.
+
+### Verification Results
+- `uv run ruff format --check .`: `19 files already formatted` (exit `0`)
+- `uv run ruff check .`: `All checks passed!` (exit `0`)
+- `uv run mypy`: `Success: no issues found in 17 source files` (exit `0`)
+- `uv run pytest`: `73 passed in 3.32s` with zero warnings (exit `0`)
+- `uv run python scripts/smoke_check.py`: exit `0`
+- `uv run python scripts/docker_verify.py --dry-run`: exit `0`
+
+STATUS: EXIT 0 (201.9s)

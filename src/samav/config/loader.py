@@ -53,14 +53,14 @@ def _validate_config_directory(config_dir: Path, config_name: str) -> Path:
         msg = f"Root config file not found: {root_yaml}"
         raise ConfigValidationError(msg)
 
-    yaml_files = sorted(
-        path
-        for path in resolved_dir.rglob("*")
-        if path.is_file() and path.suffix.lower() in {".yaml", ".yml"}
-    )
-    if len(yaml_files) > MAX_CONFIG_FILES:
-        msg = f"Too many YAML config files ({len(yaml_files)} > {MAX_CONFIG_FILES})"
-        raise ConfigValidationError(msg)
+    yaml_files: list[Path] = []
+    for path in resolved_dir.rglob("*"):
+        if path.is_file() and path.suffix.lower() in {".yaml", ".yml"}:
+            yaml_files.append(path)
+            if len(yaml_files) > MAX_CONFIG_FILES:
+                msg = f"Too many YAML config files (> {MAX_CONFIG_FILES})"
+                raise ConfigValidationError(msg)
+    yaml_files.sort()
 
     for yaml_path in yaml_files:
         size = yaml_path.stat().st_size

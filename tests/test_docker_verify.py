@@ -262,3 +262,26 @@ def test_docker_verify_execution_and_failure_modes(
 
     assert docker_verify.main(["--unknown-flag"]) == 2
     _ = capsys.readouterr()
+
+
+def test_build_docker_commands_omits_unknown_git_sha(tmp_path: Path) -> None:
+    """build_docker_commands omits --build-arg when git_sha is 'unknown'."""
+    dockerfile, ctx = _make_docker_inputs(tmp_path)
+
+    unknown_req = docker_verify.DockerVerifyRequest(
+        dockerfile=dockerfile,
+        context_dir=ctx,
+        git_sha="unknown",
+    )
+    unknown_build_cmd = docker_verify.build_docker_commands(unknown_req)[0]
+    assert "--build-arg" not in unknown_build_cmd
+    assert not any(arg.startswith("SAMAV_GIT_SHA=") for arg in unknown_build_cmd)
+
+    hex_req = docker_verify.DockerVerifyRequest(
+        dockerfile=dockerfile,
+        context_dir=ctx,
+        git_sha="abcdef1",
+    )
+    hex_build_cmd = docker_verify.build_docker_commands(hex_req)[0]
+    assert "--build-arg" in hex_build_cmd
+    assert "SAMAV_GIT_SHA=abcdef1" in hex_build_cmd
