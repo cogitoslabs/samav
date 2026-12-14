@@ -1,0 +1,176 @@
+"""Git commit lookup and cross-platform canonical configuration hashing."""
+
+import hashlib
+import json
+import math
+import os
+import re
+import subprocess
+from collections.abc import Mapping
+from pathlib import Path, PurePath
+from typing import Final
+
+from omegaconf import DictConfig, OmegaConf
+from omegaconf.errors import OmegaConfBaseException
+from pydantic import ValidationError
+
+from samav.config.schema import MAX_CONFIG_DEPTH, SamavConfig
+from samav.errors import ProvenanceError
+
+GIT_COMMAND_TIMEOUT_SECONDS: Final[float] = 5.0
+GIT_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-fA-F]{7,40}$")
+_FULL_GIT_SHA_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[0-9a-fA-F]{40}$")
+UNKNOWN_GIT_SHA: Final[str] = "unknown"
+
+
+def _format_sha(sha: str, *, short: bool) -> str:
+    """Normalize a validated hexadecimal SHA to lowercase and optional 7-char prefix."""
+    normalized = sha.lower()
+    return normalized[:7] if short else normalized
+
+
+def get_git_sha(
+    repo_path: Path | None = None,
+    *,
+    short: bool = False,
+    env: Mapping[str, str] | None = None,
+    timeout_seconds: float = GIT_COMMAND_TIMEOUT_SECONDS,
+) -> str:
+    """Resolve the current Git SHA from env overrides or the SAMAV repository root."""
+    if isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
+        msg = f"timeout_seconds must be positive, got {timeout_seconds!r}"
+        raise ProvenanceError(msg)
+
+    active_env: Mapping[str, str] = env if env is not None else os.environ
+    for env_key in ("SAMAV_GIT_SHA", "GITHUB_SHA"):
+        raw_sha = active_env.get(env_key)
+        if raw_sha is not None and raw_sha.strip():
+            candidate_sha = raw_sha.strip()
+            if not GIT_SHA_PATTERN.fullmatch(candidate_sha):
+                msg = f"Invalid {env_key} value: {candidate_sha!r}"
+                raise ProvenanceError(msg)
+            return _format_sha(candidate_sha, short=short)
+
+    if repo_path is not None:
+        target_dir = repo_path
+    else:
+        repo_candidate = Path(__file__).resolve().parents[3]
+        if not (repo_candidate / ".git").exists():
+            return UNKNOWN_GIT_SHA
+        target_dir = repo_candidate
+
+    if not target_dir.is_dir():
+        return UNKNOWN_GIT_SHA
+
+    try:
+        proc = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=target_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_seconds,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return UNKNOWN_GIT_SHA
+
+    stdout_sha = proc.stdout.strip()
+    if proc.returncode == 0 and _FULL_GIT_SHA_PATTERN.fullmatch(stdout_sha):
+        return _format_sha(stdout_sha, short=short)
+
+    return UNKNOWN_GIT_SHA
+
+
+def _assert_max_depth(value: object, *, depth: int = 0) -> None:
+    """Reject mappings or sequences nested deeper than MAX_CONFIG_DEPTH."""
+    if depth > MAX_CONFIG_DEPTH:
+        msg = f"Configuration nesting depth exceeds maximum of {MAX_CONFIG_DEPTH}"
+        raise ProvenanceError(msg)
+
+    if isinstance(value, Mapping):
+        for child in value.values():
+            _assert_max_depth(child, depth=depth + 1)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            _assert_max_depth(item, depth=depth + 1)
+
+
+def _canonicalize_value(value: object, *, depth: int = 0) -> object:
+    """Convert validated config structures into cross-platform JSON-safe primitives."""
+    if depth > MAX_CONFIG_DEPTH:
+        msg = f"Configuration nesting depth exceeds maximum of {MAX_CONFIG_DEPTH}"
+        raise ProvenanceError(msg)
+
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+
+    if isinstance(value, float):
+        if math.isnan(value) or math.isinf(value):
+            msg = f"Non-finite float {value!r} cannot be canonically hashed"
+            raise ProvenanceError(msg)
+        return value
+
+    if isinstance(value, PurePath):
+        return value.as_posix()
+
+    if isinstance(value, Mapping):
+        canonical_map: dict[str, object] = {}
+        for key, item in value.items():
+            if not isinstance(key, str):
+                msg = f"Mapping keys must be str for canonical hashing, got {type(key).__name__}"
+                raise ProvenanceError(msg)
+            canonical_map[key] = _canonicalize_value(item, depth=depth + 1)
+        return canonical_map
+
+    if isinstance(value, (list, tuple)):
+        return [_canonicalize_value(item, depth=depth + 1) for item in value]
+
+    msg = f"Unsupported type for canonical config hashing: {type(value).__name__}"
+    raise ProvenanceError(msg)
+
+
+def _to_canonical_samav_config(
+    cfg: SamavConfig | DictConfig | Mapping[str, object],
+) -> SamavConfig:
+    """Normalize SamavConfig, DictConfig, or Mapping inputs into a validated SamavConfig."""
+    if isinstance(cfg, SamavConfig):
+        return cfg
+
+    raw_mapping: object
+    if isinstance(cfg, DictConfig):
+        try:
+            raw_mapping = OmegaConf.to_container(cfg, resolve=True, throw_on_missing=True)
+        except OmegaConfBaseException as exc:
+            msg = f"Failed to resolve DictConfig for hashing: {exc}"
+            raise ProvenanceError(msg) from exc
+    elif isinstance(cfg, Mapping):
+        raw_mapping = cfg
+    else:
+        msg = f"Expected SamavConfig, DictConfig, or Mapping, got {type(cfg).__name__}"
+        raise ProvenanceError(msg)
+
+    if not isinstance(raw_mapping, Mapping):
+        msg = f"Resolved configuration root must be a mapping, got {type(raw_mapping).__name__}"
+        raise ProvenanceError(msg)
+
+    _assert_max_depth(raw_mapping)
+    try:
+        return SamavConfig.model_validate(dict(raw_mapping))
+    except ValidationError as exc:
+        msg = f"Invalid configuration payload for hashing: {exc}"
+        raise ProvenanceError(msg) from exc
+
+
+def hash_config(cfg: SamavConfig | DictConfig | Mapping[str, object]) -> str:
+    """Compute a deterministic cross-platform SHA-256 hex digest for a configuration."""
+    canonical_cfg = _to_canonical_samav_config(cfg)
+    dumped = canonical_cfg.model_dump(mode="python")
+    normalized = _canonicalize_value(dumped)
+    payload = json.dumps(
+        normalized,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        allow_nan=False,
+    ).encode("utf-8")
+    return hashlib.sha256(payload).hexdigest()

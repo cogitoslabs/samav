@@ -1,0 +1,48 @@
+# Git & local environments
+.git
+!.gitignore
+.venv
+__pycache__
+*.py[cod]
+.mypy_cache
+.pytest_cache
+.ruff_cache
+.coverage
+htmlcov
+dist
+build
+*.egg-info
+
+# Project governance & agent directories
+.sdlc
+.agents
+.claude
+.specs
+.guidelines
+
+# Runtime outputs & tracking
+outputs
+multirun
+mlruns
+
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws
+
+# Local datasets & model weights
+data/*
+!data/.gitkeep
+*.bdf
+*.edf
+*.dat
+*.mat
+*.npz
+*.parquet
+*.pkl
+*.pt
+*.pth
+*.onnx

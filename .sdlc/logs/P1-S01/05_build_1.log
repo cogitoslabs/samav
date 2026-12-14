@@ -1,0 +1,33 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build P1-S01"
+
+--- OUTPUT ---
+Implemented **`P1-S01`** (*Repository & Reproducible Environment*) on branch `feat/P1-S01` per [P1-S01.md](file:///E:/dev/samav/.specs/features/design/P1-S01.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Build in Progress`.
+
+### Implemented Artifacts
+- **Environment & Packaging**: Added [.python-version](file:///E:/dev/samav/.python-version) (`3.12`), [pyproject.toml](file:///E:/dev/samav/pyproject.toml) (Python `>=3.12,<3.13`, `hatchling`, `uv`, `ruff`, `mypy --strict` + `pydantic.mypy`, `pytest` config), locked [uv.lock](file:///E:/dev/samav/uv.lock), and [README.md](file:///E:/dev/samav/README.md).
+- **Hydra Configs & Hygiene**: Created [config.yaml](file:///E:/dev/samav/configs/config.yaml), [local.yaml](file:///E:/dev/samav/configs/paths/local.yaml), [smoke.yaml](file:///E:/dev/samav/configs/experiment/smoke.yaml), [.env.example](file:///E:/dev/samav/.env.example), [.gitignore](file:///E:/dev/samav/.gitignore), [.dockerignore](file:///E:/dev/samav/.dockerignore), and [data/.gitkeep](file:///E:/dev/samav/data/.gitkeep).
+- **Core Package (`src/samav/`)**:
+  - [errors.py](file:///E:/dev/samav/src/samav/errors.py): `SamavError`, `ConfigValidationError`, `SeedValidationError`, `ProvenanceError`.
+  - [schema.py](file:///E:/dev/samav/src/samav/config/schema.py) & [config/\_\_init\_\_.py](file:///E:/dev/samav/src/samav/config/__init__.py): Strict Pydantic v2 models (`SamavConfig`, `PathsConfig`, `ExperimentConfig`, `StrictPath`) and single-source bounds without importing Hydra.
+  - [loader.py](file:///E:/dev/samav/src/samav/config/loader.py): Bounded YAML pre-scan, CLI override guardrails, `GlobalHydra` isolation, and Hydra `compose` -> `SamavConfig`.
+  - [seed.py](file:///E:/dev/samav/src/samav/utils/seed.py): `set_global_seed`, `create_numpy_rng`, and `Protocol`-typed optional PyTorch seeding.
+  - [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py): `get_git_sha` (env overrides, repo-rooted Git lookup, `"unknown"` fallback) and cross-platform canonical `hash_config`.
+  - [smoke.py](file:///E:/dev/samav/src/samav/smoke.py): `run_smoke_check` and `format_smoke_result`.
+- **CLIs, Container & CI**:
+  - [smoke_check.py](file:///E:/dev/samav/scripts/smoke_check.py) and [docker_verify.py](file:///E:/dev/samav/scripts/docker_verify.py) (both validate inputs prior to `--dry-run` branching with zero manual lookup).
+  - [Dockerfile.base](file:///E:/dev/samav/docker/Dockerfile.base) (`python:3.12-slim`, `uv sync --frozen`, non-root UID `10001`).
+  - [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml) (`quality-and-tests` and `container-check` jobs).
+- **Offline Tests & Fixtures (`tests/`)**:
+  - [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py), [test_config_schema.py](file:///E:/dev/samav/tests/test_config_schema.py), [test_seed.py](file:///E:/dev/samav/tests/test_seed.py), [test_smoke_check.py](file:///E:/dev/samav/tests/test_smoke_check.py), [test_docker_verify.py](file:///E:/dev/samav/tests/test_docker_verify.py), [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py), and YAML fixtures under [tests/fixtures/configs](file:///E:/dev/samav/tests/fixtures/configs).
+
+### Verification Results
+- `uv sync --frozen`: passed (`29` packages synced on CPython `3.12.13`).
+- `uv run ruff format --check .`: passed (`19 files already formatted`).
+- `uv run ruff check .`: passed (`All checks passed!`).
+- `uv run mypy`: passed (`Success: no issues found in 17 source files`).
+- `uv run pytest`: passed (`64 passed, 6 warnings in 3.36s`; warnings are expected Pydantic serializer warnings from testing `model_construct` with invalid types in `test_seed.py`).
+- `uv run python scripts/smoke_check.py`, `uv run python scripts/smoke_check.py experiment=smoke`, and `uv run python scripts/smoke_check.py --dry-run --format json experiment=smoke`: all passed with `seed=42` and SHA-256 config hash `3440ea8f53f969593569906a9cfeb7cbd66b413cfb6e3ad4f4891e7f8deee8ff`.
+- `uv run python scripts/docker_verify.py --dry-run`: passed (resolved `SAMAV_GIT_SHA=008e94e5e480b1943062d9011f06d71b64cd3796` and printed the 3 Docker commands).
+- `uv run python scripts/docker_verify.py`: exited `1` because the Docker Desktop daemon is not running on this host (`open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified`); live container build/execution could not run locally until Docker Desktop is started.
+
+STATUS: EXIT 0 (459.3s)

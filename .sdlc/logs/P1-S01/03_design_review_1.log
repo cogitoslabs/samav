@@ -1,0 +1,21 @@
+CMD: agy --model claude-sonnet-5-5-high --effort high --dangerously-skip-permissions -p "/feature design-review P1-S01"
+
+--- OUTPUT ---
+I reviewed the P1-S01 design and found five medium issues, so the verdict is **Needs changes**. I haven't edited the design itself.
+
+The full table is in [P1-S01.md](file:///E:/dev/samav/.sdlc/design_review/P1-S01.md). It has 11 comments (D-1 to D-11); all are `open`. The architecture spec named in the action file doesn't exist, so I used `Solution Specificaiton.md` instead.
+
+Medium issues that must be fixed before build:
+- **D-1:** `ruff check .` and a bare `mypy` run from the repo root would pick up `.sdlc/gates.py` and `.sdlc/runner.py`. A probe with default ruff rules (not the project's config) found 3 lint errors in them, and `ruff format --check .` flagged files too. The design needs excludes and a mypy `files` setting.
+- **D-2:** The `pyproject.toml` tool settings (mypy, pytest, ruff, uv, hatch) aren't specified. It also doesn't say how the tests import `scripts/smoke_check.py`.
+- **D-3:** `hash_config` gives a different hash for the same config depending on whether it gets a `SamavConfig` or a `DictConfig` (`"data"` vs `"./data"`). Non-JSON types also aren't handled.
+- **D-4:** Per-job path filters for `container-check` can't be done in GitHub Actions as described. A path filter on the trigger would also skip the quality job on PRs that don't match it.
+- **D-5:** Container verification needs a `scripts/docker_verify.py` that fills in the Git SHA and supports `--dry-run`. The project rules forbid the manual SHA step the design relies on.
+
+D-6 to D-11 are low severity: the layer-isolation holes, undefined git working directory, strict-mode edge cases, a fragile hygiene test, duplicated defaults and CI hardening.
+
+I confirmed the pinned package, GitHub Action and `uv` versions in the design against live PyPI and GitHub, and the omegaconf `<2.4` bound is correct. Nested dicts also validate fine under strict mode.
+
+The next step is `/feature design-rework P1-S01`.
+
+STATUS: EXIT 0 (214.9s)

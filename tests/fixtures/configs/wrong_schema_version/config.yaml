@@ -1,0 +1,14 @@
+project_name: samav-fixture
+schema_version: "2.0"
+seed: 42
+log_level: INFO
+paths:
+  root_dir: .
+  data_dir: ./data
+  output_dir: ./outputs
+experiment:
+  name: smoke
+  phase: phase1
+  release: R1.1
+  description: Wrong schema version fixture
+  dry_run_check: true

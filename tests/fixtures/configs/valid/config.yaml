@@ -1,0 +1,9 @@
+defaults:
+  - paths: local
+  - experiment: smoke
+  - _self_
+
+project_name: samav-fixture
+schema_version: "1.0"
+seed: 101
+log_level: DEBUG

@@ -6,7 +6,7 @@ trigger: always_on
 
 Read these for full project context:
 
-- @.specs/Architecture Specification - Phase 1.md
+- @.specs/Solution Specification.md
 - @.specs/Implementation Plan - Phase 1.md
 - @.specs/coding-standards.md
 - @.specs/features: Will have functional specs of features

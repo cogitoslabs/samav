@@ -1,0 +1,23 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S01"
+
+--- OUTPUT ---
+Verified [P1-S01.md](file:///E:/dev/samav/.specs/features/design/P1-S01.md) (v1.1) against all 11 review items in [P1-S01.md](file:///E:/dev/samav/.sdlc/design_review/P1-S01.md) and [current-feature.md](file:///E:/dev/samav/.specs/current-feature.md).
+
+### Verification Summary
+- **Closed:** 11 (`D-1`–`D-11`: 5 `med`, 6 `low` — all `accepted` and accurately incorporated)
+- **Open:** 0
+
+Key checks confirmed:
+- **D-1 & D-2:** Explicit `pyproject.toml` tool contract in §3.3 scopes Ruff (`extend-exclude`), Mypy (`files = ["src", "scripts", "tests"]`, `mypy_path = ["src", "scripts"]`), and Pytest (`testpaths = ["tests"]`, `pythonpath = ["scripts"]`, no default `--cov`) away from `.sdlc/`, `.agents/`, and `.claude/`.
+- **D-3:** `hash_config` (§4.6) normalizes `SamavConfig`, `DictConfig`, and `Mapping` through `SamavConfig.model_validate(...)`, raises `ProvenanceError` on non-JSON types (`bytes`, `set`, arbitrary objects), and has cross-entry parity tests (§6.1).
+- **D-4 & D-11:** CI (§5.4) runs `container-check` unconditionally (`timeout-minutes: 15`), declares workflow-level `permissions: contents: read` and `concurrency`, and §4.4 rejects `hydra.*` keys and `${` interpolations in CLI overrides.
+- **D-5:** Added cross-platform `scripts/docker_verify.py` (§3.1, §3.2, §4.8, §5.4, §6.1, §6.2) with auto SHA resolution, `--dry-run`, and offline tests (`tests/test_docker_verify.py`).
+- **D-6:** `samav/config/__init__.py` and `samav/__init__.py` are hydra-free; §3.2 and `tests/test_boundaries.py` add isolated subprocess `sys.modules` assertions.
+- **D-7:** `get_git_sha` (§4.6) derives repo root from `Path(__file__).resolve().parents[3]` with `.git` existence check and returns `"unknown"` instead of falling back to `Path.cwd()`.
+- **D-8:** Strict `tuple[str, ...]` conversion in CLI, `oc.decode` YAML integer behavior for `SAMAV_SEED`, and explicit `@field_validator` stripping whitespace on `ExperimentConfig.description` are documented and tested.
+- **D-9:** `tests/test_repo_hygiene.py` uses `git status --porcelain --untracked-files=all` and `git check-ignore -v` (including negation checks for `.env.example` and `data/.gitkeep`).
+- **D-10:** Removed `ENV PYTHONHASHSEED=42` from `Dockerfile.base`, reconciled `mypy>=2.4,<3.0` across DEC-01/§2/§3.3, and excluded `.specs` in `.dockerignore`.
+
+**Final Verdict:** Design verified — ready for build
+
+STATUS: EXIT 0 (113.1s)

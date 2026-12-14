@@ -1,0 +1,5 @@
+name: "smoke-fixture"
+phase: "phase1"
+release: "R1.1"
+description: "Offline valid fixture experiment"
+dry_run_check: true

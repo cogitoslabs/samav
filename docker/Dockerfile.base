@@ -1,0 +1,37 @@
+FROM python:3.12-slim
+
+COPY --from=ghcr.io/astral-sh/uv:0.13.15 /uv /usr/local/bin/uv
+
+RUN groupadd --gid 10001 samav \
+    && useradd --uid 10001 --gid 10001 --create-home --home-dir /home/samav --shell /bin/bash samav \
+    && mkdir -p /app \
+    && chown -R samav:samav /app
+
+WORKDIR /app
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    UV_COMPILE_BYTECODE=1 \
+    UV_LINK_MODE=copy \
+    PATH="/app/.venv/bin:${PATH}" \
+    HOME="/home/samav"
+
+ARG SAMAV_GIT_SHA=""
+ENV SAMAV_GIT_SHA=${SAMAV_GIT_SHA}
+
+COPY pyproject.toml uv.lock .python-version README.md ./
+RUN uv sync --frozen --no-install-project --no-cache
+
+COPY --chown=samav:samav src ./src
+COPY --chown=samav:samav configs ./configs
+COPY --chown=samav:samav scripts ./scripts
+COPY --chown=samav:samav tests ./tests
+COPY --chown=samav:samav data ./data
+COPY --chown=samav:samav .gitignore .dockerignore .env.example ./
+
+RUN uv sync --frozen --no-editable --no-cache \
+    && chown -R samav:samav /app
+
+USER 10001:10001
+
+CMD ["python", "scripts/smoke_check.py"]

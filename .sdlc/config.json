@@ -1,0 +1,237 @@
+{
+  "agents": {
+    "carbon": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
+    "neon": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
+    "hydrogen": "agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p \"{prompt}\"",
+    "sonnet": "agy --model claude-sonnet-5-5-high --effort high --dangerously-skip-permissions -p \"{prompt}\""
+  },
+  "task_agents": {
+    "01_load": "hydrogen",
+    "02_design": "neon",
+    "03_design_review": "neon",
+    "04a_design_rework": "neon",
+    "04b_design_rework_verify": "neon",
+    "05_build": "hydrogen",
+    "06a_test": "hydrogen",
+    "06c_test_rework": "hydrogen",
+    "06d_test_rework_verify": "hydrogen",
+    "07_build_review": "neon",
+    "08a_build_rework": "hydrogen",
+    "08b_retest": "hydrogen",
+    "08d_build_rework_verify": "neon",
+    "09_doc": "hydrogen",
+    "10_doc_review": "neon",
+    "11_doc_rework": "hydrogen",
+    "12_doc_rework_verify": "neon"
+  },
+  "test_cmd": "uv run ruff check . && uv run mypy && uv run pytest",
+  "timeout_sec": 900,
+  "enable_git_checkpoints": true,
+  "start_step": "01_load",
+  "paths": {
+    "state_root_dir": ".sdlc/state/{feature}",
+    "log_dir": ".sdlc/logs/{feature}",
+    "design_review_file": ".sdlc/design_review/{feature}.md",
+    "build_review_file": ".sdlc/build_review/{feature}.md",
+    "test_results_file": ".sdlc/test_results/{feature}.md",
+    "doc_review_file": ".sdlc/doc_review/{feature}.md"
+  },
+  "prompts": {
+    "01_load": "/feature load {feature}",
+    "02_design": "/feature design {feature}",
+    "03_design_review": "/feature design-review {feature}",
+    "04a_design_rework": "/feature design-rework {feature}",
+    "04b_design_rework_verify": "/feature design-rework-verify {feature}",
+    "05_build": "/feature build {feature}",
+    "06a_test": "/feature test {feature}",
+    "06c_test_rework": "/feature test-rework {feature}",
+    "06d_test_rework_verify": "/feature test-rework-verify {feature}",
+    "07_build_review": "/feature build-review {feature}",
+    "08a_build_rework": "/feature build-rework {feature}",
+    "08b_retest": "/feature test {feature}",
+    "08d_build_rework_verify": "/feature build-rework-verify {feature}",
+    "09_doc": "/feature doc {feature}",
+    "10_doc_review": "/feature doc-review {feature}",
+    "11_doc_rework": "/feature doc-rework {feature}",
+    "12_doc_rework_verify": "/feature doc-rework-verify {feature}"
+  },
+  "steps": {
+    "01_load": {
+      "phase": "Phase 1: Design",
+      "flag": "context_ready",
+      "next": "02_design"
+    },
+    "02_design": {
+      "phase": "Phase 1: Design",
+      "flag": "design_ready",
+      "next": "03_design_review"
+    },
+    "03_design_review": {
+      "phase": "Phase 1: Design",
+      "flag": "design_review_ready",
+      "ensure_dir": "design_review_file",
+      "gate": {
+        "type": "review_open",
+        "file": "design_review_file",
+        "min_severity": "med"
+      },
+      "on_pass": "05_build",
+      "on_fail": "04a_design_rework"
+    },
+    "04a_design_rework": {
+      "phase": "Phase 1: Design",
+      "flag": "design_updated",
+      "next": "04b_design_rework_verify"
+    },
+    "04b_design_rework_verify": {
+      "phase": "Phase 1: Design",
+      "flag": "design_verified",
+      "gate": {
+        "type": "review_unclosed",
+        "file": "design_review_file",
+        "min_severity": "med"
+      },
+      "on_pass": "05_build",
+      "on_fail": "prompt_human",
+      "rework_step": "04a_design_rework"
+    },
+    "05_build": {
+      "phase": "Phase 2: Build & Test",
+      "pause_before": "design",
+      "flag": "build_ready",
+      "next": "06a_test"
+    },
+    "06a_test": {
+      "phase": "Phase 2: Build & Test",
+      "flag": "tests_done",
+      "ensure_dir": "test_results_file",
+      "gate": {
+        "type": "tests_pass",
+        "file": "test_results_file"
+      },
+      "on_pass": "06b_verify_build",
+      "on_fail": "06c_test_rework"
+    },
+    "06c_test_rework": {
+      "phase": "Phase 2: Build & Test",
+      "flag": "test_rework_done",
+      "next": "06d_test_rework_verify"
+    },
+    "06d_test_rework_verify": {
+      "phase": "Phase 2: Build & Test",
+      "flag": "test_fix_verified",
+      "ensure_dir": "test_results_file",
+      "gate": {
+        "type": "tests_pass",
+        "file": "test_results_file"
+      },
+      "on_pass": "06b_verify_build",
+      "on_fail": "prompt_human",
+      "rework_step": "06c_test_rework"
+    },
+    "06b_verify_build": {
+      "phase": "Phase 2: Build & Test",
+      "cmd": "test_cmd",
+      "flag": "build_verified",
+      "commit": "chore({feature}): green build before AI review",
+      "gate": {
+        "type": "cmd_exit_zero"
+      },
+      "max_retries": 2,
+      "on_pass": "07_build_review",
+      "on_fail": "06c_test_rework",
+      "on_max_retries": "pause_human"
+    },
+    "07_build_review": {
+      "phase": "Phase 3: Build Review & Fixes",
+      "flag": "build_review_done",
+      "ensure_dir": "build_review_file",
+      "gate": {
+        "type": "review_open",
+        "file": "build_review_file",
+        "min_severity": "med"
+      },
+      "on_pass": "09_doc",
+      "on_fail": "08a_build_rework"
+    },
+    "08a_build_rework": {
+      "phase": "Phase 3: Build Review & Fixes",
+      "flag": "feedback_applied",
+      "next": "08b_retest"
+    },
+    "08b_retest": {
+      "phase": "Phase 3: Build Review & Fixes",
+      "flag": "retest_done",
+      "ensure_dir": "test_results_file",
+      "gate": {
+        "type": "tests_pass",
+        "file": "test_results_file"
+      },
+      "max_retries": 2,
+      "on_pass": "08c_verify_fixes",
+      "on_fail": "08a_build_rework",
+      "on_max_retries": "pause_human"
+    },
+    "08c_verify_fixes": {
+      "phase": "Phase 3: Build Review & Fixes",
+      "cmd": "test_cmd",
+      "flag": "fixes_verified",
+      "commit": "chore({feature}): applied review feedback",
+      "gate": {
+        "type": "cmd_exit_zero"
+      },
+      "max_retries": 2,
+      "on_pass": "08d_build_rework_verify",
+      "on_fail": "08a_build_rework",
+      "on_max_retries": "pause_human"
+    },
+    "08d_build_rework_verify": {
+      "phase": "Phase 3: Build Review & Fixes",
+      "flag": "build_review_verified",
+      "gate": {
+        "type": "review_unclosed",
+        "file": "build_review_file",
+        "min_severity": "med"
+      },
+      "on_pass": "09_doc",
+      "on_fail": "prompt_human",
+      "rework_step": "08a_build_rework"
+    },
+    "09_doc": {
+      "phase": "Phase 4: Documentation",
+      "flag": "docs_ready",
+      "commit": "docs({feature}): updated feature documentation",
+      "next": "10_doc_review"
+    },
+    "10_doc_review": {
+      "phase": "Phase 4: Documentation",
+      "flag": "doc_review_done",
+      "ensure_dir": "doc_review_file",
+      "gate": {
+        "type": "review_open",
+        "file": "doc_review_file",
+        "min_severity": "med"
+      },
+      "on_pass": null,
+      "on_fail": "11_doc_rework"
+    },
+    "11_doc_rework": {
+      "phase": "Phase 4: Documentation",
+      "flag": "doc_review_fixed",
+      "commit": "docs({feature}): applied doc review fixes",
+      "next": "12_doc_rework_verify"
+    },
+    "12_doc_rework_verify": {
+      "phase": "Phase 4: Documentation",
+      "flag": "doc_review_verified",
+      "gate": {
+        "type": "review_unclosed",
+        "file": "doc_review_file",
+        "min_severity": "med"
+      },
+      "on_pass": null,
+      "on_fail": "prompt_human",
+      "rework_step": "11_doc_rework"
+    }
+  }
+}

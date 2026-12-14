@@ -1,0 +1,9 @@
+defaults:
+  - paths: local
+  - experiment: smoke
+  - _self_
+
+project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}
+schema_version: "1.0"
+seed: ${oc.decode:${oc.env:SAMAV_SEED,42}}
+log_level: ${oc.env:SAMAV_LOG_LEVEL,INFO}

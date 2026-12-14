@@ -1,0 +1,40 @@
+# Raw & processed biosignals and local tabular data
+*.bdf
+*.edf
+*.dat
+*.mat
+*.npz
+*.parquet
+*.pkl
+data/*.csv
+data/**/*.csv
+!data/.gitkeep
+
+# Model weights, artifacts, and tracking outputs
+*.pt
+*.pth
+*.onnx
+mlruns/
+outputs/
+multirun/
+
+# Secrets & credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.aws/
+
+# Python, virtualenvs, and tool caches
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/

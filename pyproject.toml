@@ -1,0 +1,71 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/samav"]
+
+[project]
+name = "samav"
+version = "0.1.0"
+description = "SAMAV — Emotion Regulation Support Agent offline R&D and MLOps workspace"
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+    "hydra-core>=1.3.8,<1.4",
+    "numpy>=2.1,<3.0",
+    "omegaconf>=2.3,<2.4",
+    "pandas>=2.2,<4.0",
+    "pyarrow>=18.0,<27.0",
+    "pydantic>=2.14,<3.0",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4,<3.0",
+    "pytest>=8.0",
+    "pytest-cov>=6.0",
+    "ruff>=0.11",
+]
+
+[tool.uv]
+required-version = ">=0.11.25"
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = [
+    ".sdlc",
+    ".agents",
+    ".claude",
+    ".specs",
+    ".guidelines",
+    "data",
+    "outputs",
+    "multirun",
+    "mlruns",
+]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF", "BLE", "FURB", "S"]
+ignore = ["S603", "S607"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["S101", "S311"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+plugins = ["pydantic.mypy"]
+files = ["src", "scripts", "tests"]
+mypy_path = ["src", "scripts"]
+
+[tool.pydantic-mypy]
+init_forbid_extra = true
+init_typed = true
+warn_required_dynamic_aliases = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]
+addopts = ["-q"]

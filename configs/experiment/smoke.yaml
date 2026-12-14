@@ -1,0 +1,5 @@
+name: "smoke"
+phase: "phase1"
+release: "R1.1"
+description: "Minimal Day-0 smoke verification experiment"
+dry_run_check: true

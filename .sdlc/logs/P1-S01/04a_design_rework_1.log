@@ -1,0 +1,24 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S01"
+
+--- OUTPUT ---
+Completed `design-rework` for **P1-S01** (`v1.1`). All 11 review comments (`D-1` through `D-11`) in [P1-S01.md](file:///E:/dev/samav/.sdlc/design_review/P1-S01.md) were accepted and addressed in [P1-S01.md](file:///E:/dev/samav/.specs/features/design/P1-S01.md), and [changes.md](file:///E:/dev/samav/.guidelines/changes.md) was updated to `Design Updated` (`2026-12-14`).
+
+### Accepted Updates (`D-1` – `D-11`)
+- **D-1 & D-2 (med):** Added **§3.3 `pyproject.toml` Packaging & Tool Configuration Contract** specifying `[build-system]`, `[tool.hatch.build.targets.wheel]`, `[project]`, `[dependency-groups]`, `[tool.uv]`, `[tool.ruff]` (`extend-exclude` for `.sdlc`, `.agents`, `.claude`, data/output dirs), `[tool.mypy]` (`files = ["src", "scripts", "tests"]`, `mypy_path = ["src", "scripts"]`, `strict = true`, `plugins = ["pydantic.mypy"]`), `[tool.pydantic-mypy]`, and `[tool.pytest.ini_options]` (`testpaths = ["tests"]`, `pythonpath = ["scripts"]`, omitting `--cov` from default `addopts`).
+- **D-3 (med):** Updated `hash_config` (§4.6) to normalize all accepted inputs (`SamavConfig`, `DictConfig`, `Mapping`) through `SamavConfig.model_validate(...)` before canonical serialization so `"./data"` and `Path("data")` yield identical digests across all entry paths, and explicitly reject non-JSON types (`bytes`, `set`, arbitrary objects) with `ProvenanceError`.
+- **D-4 (med):** Updated CI `container-check` (§5.4, DEC-08) to run unconditionally on every `push` to `main` and every `pull_request` (`timeout-minutes: 15`), avoiding workflow-level `paths:` deadlocks and third-party path-filter actions.
+- **D-5 (med):** Added `scripts/docker_verify.py` (§3.1, §3.2, §4.8, §5.3, §5.4, §6.2) and `tests/test_docker_verify.py` (§6.1) to auto-resolve `SAMAV_GIT_SHA` via `get_git_sha()`, support `--dry-run` / CLI overrides, and execute `docker build` + in-container `pytest` and `smoke_check.py` cleanly across PowerShell/Linux/macOS and CI.
+- **D-6 (low):** Kept `samav/config/__init__.py` and `samav/__init__.py` free of `loader`/`smoke` imports (§3.1, §3.2) and added isolated `sys.executable -c` subprocess checks in `tests/test_boundaries.py` asserting `hydra` stays out of `sys.modules`.
+- **D-7 (low):** Defined `get_git_sha` `target_dir` resolution when `repo_path is None` (§4.6): derives repo root from `Path(__file__).resolve().parents[3]`, checks `(candidate / ".git").exists()`, returns `"unknown"` if absent (never falling back to `Path.cwd()`), with a cwd-isolation test in `tests/test_seed.py`.
+- **D-8 (low):** Documented `tuple[str, ...]` strict-mode enforcement and explicit `tuple(...)` conversion in `scripts/smoke_check.py` (§4.4, §4.7), clarified `SAMAV_SEED` `oc.decode` YAML integer behavior (§4.3), and added an explicit `@field_validator("description")` on `ExperimentConfig` (§4.2) with test coverage in §6.1.
+- **D-9 (low):** Updated `tests/test_repo_hygiene.py` (§6.1) to use `git status --porcelain --untracked-files=all` and `git check-ignore -v` per dummy path, plus explicit checks for `!.env.example` and `!data/.gitkeep`.
+- **D-10 (low):** Dropped duplicated `ENV PYTHONHASHSEED=42` from `Dockerfile.base` (DEC-06, §5.1), reconciled `mypy` to `>=2.4,<3.0` (DEC-01, §2, §3.3), and excluded `.specs` and `.guidelines` in `.dockerignore` (§5.1).
+- **D-11 (low):** Declared workflow-level `permissions: contents: read` and `concurrency` in §5.4, and rejected `hydra.*` keys and `${` interpolations in CLI overrides (§4.4, §6.1).
+
+### Rejected Comments
+- None.
+
+### Ready for `design-rework-verify`
+All 11 rows (`D-1`–`D-11`) in [P1-S01.md](file:///E:/dev/samav/.sdlc/design_review/P1-S01.md) are marked `accepted` with `action status` left `open` for independent verification via `/feature design-rework-verify P1-S01`.
+
+STATUS: EXIT 0 (280.0s)

@@ -1,0 +1,47 @@
+CMD: uv run ruff check . && uv run mypy && uv run pytest
+
+--- OUTPUT ---
+All checks passed!
+Success: no issues found in 17 source files
+.......................................................................  [100%]
+============================== warnings summary ===============================
+tests/test_seed.py::test_hash_config_rejects_non_json_and_non_finite_values[nan]
+  E:\dev\samav\.venv\Lib\site-packages\pydantic\main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `PathsConfig` - serialized value may not be as expected [field_name='paths', input_value={'bad': nan}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `ExperimentConfig` - serialized value may not be as expected [field_name='experiment', input_value={}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+tests/test_seed.py::test_hash_config_rejects_non_json_and_non_finite_values[inf]
+  E:\dev\samav\.venv\Lib\site-packages\pydantic\main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `PathsConfig` - serialized value may not be as expected [field_name='paths', input_value={'bad': inf}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `ExperimentConfig` - serialized value may not be as expected [field_name='experiment', input_value={}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+tests/test_seed.py::test_hash_config_rejects_non_json_and_non_finite_values[-inf]
+  E:\dev\samav\.venv\Lib\site-packages\pydantic\main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `PathsConfig` - serialized value may not be as expected [field_name='paths', input_value={'bad': -inf}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `ExperimentConfig` - serialized value may not be as expected [field_name='experiment', input_value={}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+tests/test_seed.py::test_hash_config_rejects_non_json_and_non_finite_values[bytes]
+  E:\dev\samav\.venv\Lib\site-packages\pydantic\main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `PathsConfig` - serialized value may not be as expected [field_name='paths', input_value={'bad': b'bytes'}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `ExperimentConfig` - serialized value may not be as expected [field_name='experiment', input_value={}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+tests/test_seed.py::test_hash_config_rejects_non_json_and_non_finite_values[bad_value4]
+  E:\dev\samav\.venv\Lib\site-packages\pydantic\main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `PathsConfig` - serialized value may not be as expected [field_name='paths', input_value={'bad': {1, 2}}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `ExperimentConfig` - serialized value may not be as expected [field_name='experiment', input_value={}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+tests/test_seed.py::test_hash_config_rejects_non_json_and_non_finite_values[bad_value5]
+  E:\dev\samav\.venv\Lib\site-packages\pydantic\main.py:520: UserWarning: Pydantic serializer warnings:
+    PydanticSerializationUnexpectedValue(Expected `PathsConfig` - serialized value may not be as expected [field_name='paths', input_value={'bad': <object object at 0x0000020B326B3630>}, input_type=dict])
+    PydanticSerializationUnexpectedValue(Expected `ExperimentConfig` - serialized value may not be as expected [field_name='experiment', input_value={}, input_type=dict])
+    return self.__pydantic_serializer__.to_python(
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+71 passed, 6 warnings in 3.34s
+
+STATUS: EXIT 0 (5.9s)

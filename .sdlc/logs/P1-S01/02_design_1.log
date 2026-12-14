@@ -1,0 +1,13 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S01"
+
+--- OUTPUT ---
+Completed the detailed design specification for **P1-S01** (`Repository & Reproducible Environment`).
+
+### Deliverables Updated
+- **Design Specification:** [P1-S01.md](file:///E:/dev/samav/.specs/features/design/P1-S01.md)
+  - Verified live PyPI & toolchain contracts (`Python 3.12.13`, `uv`, `hydra-core==1.3.8`, `omegaconf>=2.3,<2.4` matching Hydra's upstream `<2.4` bound, `pydantic==2.14.4` strict v2, `ruff`, `mypy`, `pytest`, and `python:3.12-slim`).
+  - Aligned the local, CI, and container quality gate verbatim with [config.json](file:///E:/dev/samav/.sdlc/config.json#L27) (`uv run ruff check . && uv run mypy && uv run pytest`), recording intentional adjustments in the Decision Table (`DEC-01`..`DEC-08`).
+  - Defined strict Pydantic v2 schemas (`SamavConfig`, `PathsConfig`, `ExperimentConfig`), single-source-of-truth Hydra YAML defaults + `.env.example` drift tests, AST module-boundary tests (`test_boundaries.py`), Protocol-typed optional `torch` seeding without `# type: ignore`, cross-platform POSIX-normalized config SHA-256 hashing, slim-container provenance fallback, and idempotent `--dry-run` CLI execution in `scripts/smoke_check.py`.
+- **Change Log:** Updated `P1-S01` status to `Design Completed` (`2026-12-14`) in [changes.md](file:///E:/dev/samav/.specs/changes.md#L5).
+
+STATUS: EXIT 0 (593.6s)

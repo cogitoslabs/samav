@@ -1,0 +1,25 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature test P1-S01"
+
+--- OUTPUT ---
+Completed the `test` action for **`P1-S01`** and recorded structured results in [P1-S01.md](file:///E:/dev/samav/.sdlc/test_results/P1-S01.md).
+
+### Test Coverage Additions (Offline)
+Added targeted offline assertions for previously uncovered error paths and boundary checks without live network calls:
+- [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py): included `src/samav/__init__.py` in AST and subprocess `sys.modules` isolation checks.
+- [test_config_schema.py](file:///E:/dev/samav/tests/test_config_schema.py): added control-char `StrictPath` rejection, `ExperimentConfig.description` whitespace trimming, missing config dir / missing root YAML / list-root YAML rejections, and `_validate_overrides` `MAX_CLI_OVERRIDES` enforcement.
+- [test_seed.py](file:///E:/dev/samav/tests/test_seed.py): added CPU-only mocked `torch` seeding, non-mapping root / non-`str` key / unresolved `DictConfig` rejection in `hash_config`, and `timeout_seconds` validation + repo-path SHA resolution in `get_git_sha`.
+- [test_smoke_check.py](file:///E:/dev/samav/tests/test_smoke_check.py): added `ProvenanceError` operational exit code `1` verification.
+- [test_docker_verify.py](file:///E:/dev/samav/tests/test_docker_verify.py): added `OSError` exit code `1` and unknown-flag exit code `2` assertions.
+
+### Quality Gate & Verification Summary
+- **Quality gate (`uv run ruff check . && uv run mypy && uv run pytest`):** **PASS** (exit `0`)
+  - Ruff lint: `All checks passed!`
+  - Mypy (`strict = true`, `pydantic.mypy`): `Success: no issues found in 17 source files`
+  - Pytest: **71 passed, 0 failed** in `3.37s` (6 expected Pydantic serializer warnings from `SamavConfig.model_construct` negative tests in [test_seed.py](file:///E:/dev/samav/tests/test_seed.py))
+- **Formatting (`uv run ruff format --check .`):** **PASS** (`19 files already formatted`)
+- **Coverage (`uv run pytest -v --cov=samav --cov=scripts --cov-report=term-missing`):** **97% total** (`539` statements, `18` missed) across `src/samav` and `scripts` (`71 passed` in `4.41s`)
+- **CLI & Env Checks:** `uv sync --frozen`, `scripts/smoke_check.py`, `scripts/smoke_check.py experiment=smoke`, and `scripts/docker_verify.py --dry-run` all exited `0`.
+- **SDLC Gate (`tests_pass`):** `(True, 'All 31 recorded test(s) passed')`
+- **Note on Live Docker Engine:** `docker info` could not connect because the local Docker Desktop engine pipe (`//./pipe/dockerDesktopLinuxEngine`) is not running in this session; container orchestration is verified offline via [test_docker_verify.py](file:///E:/dev/samav/tests/test_docker_verify.py) and `--dry-run`.
+
+STATUS: EXIT 0 (251.2s)
