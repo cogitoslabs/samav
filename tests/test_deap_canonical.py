@@ -11,6 +11,7 @@ import numpy as np
 import pytest
 
 from samav.config.loader import ConfigLoadRequest, load_config
+from samav.config.schema import SamavConfig
 from samav.data.concordance import TrialLabelInput, compute_loso_concordance
 from samav.data.labels import map_sam_labels
 from samav.data.pipeline import (
@@ -21,9 +22,11 @@ from samav.data.pipeline import (
 from samav.data.schemas import AUDIT_FIELD_NAMES, MANIFEST_COLUMNS, ManifestRow
 from samav.data.verifier import (
     MANIFEST_ARROW_SCHEMA,
+    load_audit_report,
     load_manifest_table,
     validate_signal_relpath,
     verify_dataset,
+    write_manifest_table,
 )
 from samav.data.windowing import compute_window_slices
 from samav.errors import DataIngestionError, DataVerificationError
@@ -170,8 +173,24 @@ def test_synthetic_end_to_end_canonicalization_and_isolation(tmp_path: Path) -> 
         )
 
 
+def _compact_cfg(cfg: SamavConfig, *, expected_subjects: int | None = None) -> SamavConfig:
+    assert cfg.dataset is not None
+    updates: dict[str, object] = {
+        "sample_rate_hz": 8,
+        "expected_trials_per_subject": 4,
+        "baseline_sec": 1,
+        "trial_sec": 4,
+        "window_sec": 2,
+        "step_sec": 2,
+        "expected_samples_per_trial": 40,
+    }
+    if expected_subjects is not None:
+        updates["expected_subjects"] = expected_subjects
+    return cfg.model_copy(update={"dataset": cfg.dataset.model_copy(update=updates)})
+
+
 def test_lock_contention_and_stale_lock_recovery(tmp_path: Path) -> None:
-    cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+    cfg = _compact_cfg(load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR)))
     assert cfg.dataset is not None
     short_lock_cfg = cfg.model_copy(
         update={"dataset": cfg.dataset.model_copy(update={"lock_timeout_seconds": 1})}
@@ -225,7 +244,7 @@ def test_lock_contention_and_stale_lock_recovery(tmp_path: Path) -> None:
 
 
 def test_verifier_detects_nan_and_unsafe_signal_path(tmp_path: Path) -> None:
-    cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+    cfg = _compact_cfg(load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR)))
     assert cfg.dataset is not None
     res = run_deap_pipeline(
         DeapPipelineRequest(
@@ -240,7 +259,7 @@ def test_verifier_detects_nan_and_unsafe_signal_path(tmp_path: Path) -> None:
     npz_path = res.processed_dir / "signals" / "s01.npz"
     with np.load(npz_path, allow_pickle=False) as archive:
         data = {k: archive[k].copy() for k in archive.files}
-    data["signals"][0, 0, 500] = np.nan
+    data["signals"][0, 0, 12] = np.nan
     np.savez_compressed(npz_path, **data)
 
     # Always fails because is_valid_signal in manifest mismatches computed health.
@@ -313,7 +332,7 @@ class _FakeTrackingBackend:
 
 
 def test_mlflow_audit_logging_uses_non_reserved_tags(tmp_path: Path) -> None:
-    cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+    cfg = _compact_cfg(load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR)))
     assert cfg.dataset is not None
     res = run_deap_pipeline(
         DeapPipelineRequest(
@@ -346,7 +365,7 @@ def test_verifier_flatline_allow_invalid_and_strict_full(tmp_path: Path) -> None
     from samav.data.adapters.deap import load_deap_dat_file
     from samav.data.adapters.deap_synthetic import generate_synthetic_deap_raw
 
-    cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+    cfg = _compact_cfg(load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR)), expected_subjects=2)
     assert cfg.dataset is not None
     raw_dir = tmp_path / "raw"
     proc_dir = tmp_path / "processed"
@@ -359,8 +378,8 @@ def test_verifier_flatline_allow_invalid_and_strict_full(tmp_path: Path) -> None
     with dat_path.open("wb") as handle:
         pickle.dump({"data": raw_data, "labels": raw_labels}, handle, protocol=2)
 
-    two_subj_ds = cfg.dataset.model_copy(update={"expected_subjects": 2})
-    two_subj_cfg = cfg.model_copy(update={"dataset": two_subj_ds})
+    two_subj_ds = cfg.dataset
+    two_subj_cfg = cfg
     res = run_deap_pipeline(
         DeapPipelineRequest(
             config=two_subj_cfg,
@@ -381,7 +400,93 @@ def test_verifier_flatline_allow_invalid_and_strict_full(tmp_path: Path) -> None
     assert strict_report.passed is False
 
     full_report = verify_dataset(
-        proc_dir, cfg.dataset, strict_full=True, allow_invalid_windows=True, check_dvc=False
+        proc_dir,
+        two_subj_ds.model_copy(update={"expected_subjects": 32}),
+        strict_full=True,
+        allow_invalid_windows=True,
+        check_dvc=False,
     )
     assert full_report.passed is False
     assert any("Subject count 2 != expected 32" in err for err in full_report.errors)
+
+
+def test_verifier_rejects_out_of_range_trial_idx_and_non_bijective_stimulus(
+    tmp_path: Path,
+) -> None:
+    cfg = _compact_cfg(load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR)))
+    assert cfg.dataset is not None
+    res = run_deap_pipeline(
+        DeapPipelineRequest(
+            config=cfg,
+            data_dir=tmp_path / "data",
+            synthetic=True,
+            subjects=2,
+            skip_cloud=True,
+            skip_dvc=True,
+        )
+    )
+    table = load_manifest_table(res.processed_dir)
+    rows = [ManifestRow.model_validate(r) for r in table.to_pylist()]
+    corrupted = [
+        rows[0].model_copy(update={"trial_idx": 999, "start_sample": 0, "end_sample": 1}),
+        rows[1].model_copy(
+            update={"window_idx": rows[2].window_idx, "stimulus_id": rows[2].stimulus_id}
+        ),
+        *rows[2:],
+    ]
+    write_manifest_table(corrupted, res.processed_dir / "manifest.parquet")
+
+    report = verify_dataset(res.processed_dir, cfg.dataset, check_dvc=False)
+    assert report.passed is False
+    assert any("trial_idx=999 out of range" in err for err in report.errors)
+    assert any("do not match expected" in err for err in report.errors)
+
+
+def test_pipeline_failed_verification_does_not_overwrite_healthy_processed_dir(
+    tmp_path: Path,
+) -> None:
+    import pickle
+
+    from samav.data.adapters.deap import load_deap_dat_file
+    from samav.data.adapters.deap_synthetic import generate_synthetic_deap_raw
+
+    cfg = _compact_cfg(load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR)), expected_subjects=2)
+    assert cfg.dataset is not None
+    raw_dir = tmp_path / "raw"
+    proc_dir = tmp_path / "processed"
+    generate_synthetic_deap_raw(raw_dir, cfg.dataset, num_subjects=2, seed=31)
+
+    ok_res = run_deap_pipeline(
+        DeapPipelineRequest(
+            config=cfg,
+            raw_dir=raw_dir,
+            processed_dir=proc_dir,
+            skip_cloud=True,
+            skip_dvc=True,
+        ),
+        clock=lambda: "2026-12-15T00:00:00+00:00",
+    )
+    assert ok_res.audit_report.passed is True
+    healthy_manifest_bytes = (proc_dir / "manifest.parquet").read_bytes()
+
+    # Corrupt s01.dat with a flatline and re-run with allow_invalid_windows=False.
+    dat_path = raw_dir / "s01.dat"
+    raw_data, raw_labels = load_deap_dat_file(dat_path)
+    raw_data[0, 0, :] = 0.5
+    with dat_path.open("wb") as handle:
+        pickle.dump({"data": raw_data, "labels": raw_labels}, handle, protocol=2)
+
+    fail_res = run_deap_pipeline(
+        DeapPipelineRequest(
+            config=cfg,
+            raw_dir=raw_dir,
+            processed_dir=proc_dir,
+            allow_invalid_windows=False,
+            skip_cloud=True,
+            skip_dvc=True,
+        ),
+        clock=lambda: "2026-12-15T01:00:00+00:00",
+    )
+    assert fail_res.audit_report.passed is False
+    assert (proc_dir / "manifest.parquet").read_bytes() == healthy_manifest_bytes
+    assert load_audit_report(proc_dir).generated_at_utc == "2026-12-15T00:00:00+00:00"

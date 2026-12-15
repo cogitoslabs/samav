@@ -17,7 +17,20 @@ _PAGE_PATH = _REPO_ROOT / "src" / "samav" / "ui" / "pages" / "01_deap_inspector.
 def test_deap_inspector_renders_synthetic_dataset(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+    base_cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+    assert base_cfg.dataset is not None
+    compact_ds = base_cfg.dataset.model_copy(
+        update={
+            "sample_rate_hz": 8,
+            "expected_trials_per_subject": 4,
+            "baseline_sec": 1,
+            "trial_sec": 4,
+            "window_sec": 2,
+            "step_sec": 2,
+            "expected_samples_per_trial": 40,
+        }
+    )
+    cfg = base_cfg.model_copy(update={"dataset": compact_ds})
     data_dir = tmp_path / "data"
     run_deap_pipeline(
         DeapPipelineRequest(
@@ -41,5 +54,5 @@ def test_deap_inspector_renders_synthetic_dataset(
     assert not at.exception
     metric_values = [m.value for m in at.metric]
     assert "2/2" in metric_values
-    assert "320/320" in metric_values
+    assert "16/16" in metric_values
     assert len(at.success) >= 1

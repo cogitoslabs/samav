@@ -40,6 +40,14 @@ def _validate_workspace_path(raw_path: str, *, allowed_roots: tuple[Path, ...]) 
     raise DataIngestionError(msg)
 
 
+@st.cache_data(max_entries=16, show_spinner=False)
+def _cached_load_subject_signals(
+    proc_str: str,
+    sig_rel: str,
+) -> tuple[NDArray[np.float32], tuple[str, ...], int, int]:
+    return load_subject_signals(Path(proc_str), sig_rel)
+
+
 def _load_deap_config() -> tuple[SamavConfig, DatasetConfig]:
     default_config_dir = Path(__file__).resolve().parents[4] / "configs"
     cfg = load_config(ConfigLoadRequest(config_dir=default_config_dir))
@@ -226,15 +234,11 @@ def _render_waveform_tab(
     end_sample = int(str(target["end_sample"]))
     baseline_end = int(str(target["baseline_end_sample"]))
 
-    @st.cache_data(max_entries=dataset_cfg.ui_waveform_cache_entries, show_spinner=False)
-    def _cached_load(
-        proc_str: str,
-        sig_rel: str,
-    ) -> tuple[NDArray[np.float32], tuple[str, ...], int, int]:
-        return load_subject_signals(Path(proc_str), sig_rel)
-
     try:
-        signals, channel_names, sr_hz, _ = _cached_load(str(processed_dir), signal_path)
+        signals, channel_names, sr_hz, _ = _cached_load_subject_signals(
+            str(processed_dir),
+            signal_path,
+        )
     except SamavError as exc:
         st.error(f"Failed to load waveforms: {exc}")
         return
@@ -301,6 +305,7 @@ def _render_waveform_tab(
 def main() -> None:
     st.session_state.setdefault("deap_last_error", None)
     st.session_state.setdefault("deap_last_banner", None)
+    st.session_state.setdefault("deap_last_scope", None)
 
     st.title("DEAP Canonicalization & Label Inspector")
 
@@ -316,6 +321,12 @@ def main() -> None:
     with st.sidebar:
         st.header("Pipeline Controls")
         scope = st.radio("Dataset Scope", ("Synthetic DEAP", "Real DEAP"))
+        if st.session_state["deap_last_scope"] is None:
+            st.session_state["deap_last_scope"] = scope
+        elif st.session_state["deap_last_scope"] != scope:
+            st.session_state["deap_last_scope"] = scope
+            st.session_state["deap_last_error"] = None
+            st.session_state["deap_last_banner"] = None
         is_synthetic = scope == "Synthetic DEAP"
         subjects = st.slider(
             "Synthetic Subjects",

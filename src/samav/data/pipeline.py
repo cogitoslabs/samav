@@ -8,9 +8,10 @@ import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import numpy as np
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -25,6 +26,7 @@ from samav.data.schemas import (
     DatasetAuditReport,
     ManifestRow,
     ProvenanceManifest,
+    Quadrant,
     S3SyncStatus,
     SourceType,
 )
@@ -41,6 +43,32 @@ from samav.utils.provenance import get_git_sha, hash_config
 
 _LOCK_FILENAME: Final[str] = ".pipeline.lock"
 _LOCK_RETRY_SECONDS: Final[float] = 0.25
+
+
+@dataclass(frozen=True, slots=True)
+class _PendingWindow:
+    """Staged per-window record before LOSO concordance fields are attached."""
+
+    dataset: str
+    subject_id: str
+    stimulus_id: int
+    trial_idx: int
+    window_idx: int
+    signal_path: str
+    start_sample: int
+    end_sample: int
+    baseline_end_sample: int
+    sample_rate_hz: int
+    valence_raw: float
+    arousal_raw: float
+    dominance_raw: float
+    liking_raw: float
+    valence_bin: Literal[0, 1]
+    arousal_bin: Literal[0, 1]
+    quadrant: Quadrant
+    is_neutral_valence: bool
+    is_neutral_arousal: bool
+    is_valid_signal: bool
 
 
 class DeapPipelineRequest(BaseModel):
@@ -365,6 +393,7 @@ def run_deap_pipeline(
             kms_key_arn=kms_key_arn,
             aws_region=aws_region,
             clock=now_fn,
+            expected_synthetic_subjects=request.subjects if request.synthetic else None,
         )
         provenance = adapter.onboard(
             source_path=None if (request.synthetic or request.source_url) else request.source_path,
@@ -428,7 +457,7 @@ def run_deap_pipeline(
             name.removesuffix(".dat") for name in provenance.files if name.endswith(".dat")
         )
         trial_inputs: list[TrialLabelInput] = []
-        pending_windows: list[dict[str, object]] = []
+        pending_windows: list[_PendingWindow] = []
 
         try:
             channel_names_arr = np.asarray(channel_meta.names, dtype="<U16")
@@ -485,28 +514,28 @@ def run_deap_pipeline(
                             flatline_std_epsilon=dataset_cfg.flatline_std_epsilon,
                         )
                         pending_windows.append(
-                            {
-                                "dataset": dataset_cfg.name,
-                                "subject_id": subject_id,
-                                "stimulus_id": rating.stimulus_id,
-                                "trial_idx": rating.trial_idx,
-                                "window_idx": wslice.window_idx,
-                                "signal_path": rel_signal_path,
-                                "start_sample": wslice.start_sample,
-                                "end_sample": wslice.end_sample,
-                                "baseline_end_sample": channel_meta.baseline_end_sample,
-                                "sample_rate_hz": channel_meta.sample_rate_hz,
-                                "valence_raw": mapped.valence_raw,
-                                "arousal_raw": mapped.arousal_raw,
-                                "dominance_raw": dom_f32,
-                                "liking_raw": lik_f32,
-                                "valence_bin": mapped.valence_bin,
-                                "arousal_bin": mapped.arousal_bin,
-                                "quadrant": mapped.quadrant,
-                                "is_neutral_valence": mapped.is_neutral_valence,
-                                "is_neutral_arousal": mapped.is_neutral_arousal,
-                                "is_valid_signal": is_valid,
-                            }
+                            _PendingWindow(
+                                dataset=dataset_cfg.name,
+                                subject_id=subject_id,
+                                stimulus_id=rating.stimulus_id,
+                                trial_idx=rating.trial_idx,
+                                window_idx=wslice.window_idx,
+                                signal_path=rel_signal_path,
+                                start_sample=wslice.start_sample,
+                                end_sample=wslice.end_sample,
+                                baseline_end_sample=channel_meta.baseline_end_sample,
+                                sample_rate_hz=channel_meta.sample_rate_hz,
+                                valence_raw=mapped.valence_raw,
+                                arousal_raw=mapped.arousal_raw,
+                                dominance_raw=dom_f32,
+                                liking_raw=lik_f32,
+                                valence_bin=mapped.valence_bin,
+                                arousal_bin=mapped.arousal_bin,
+                                quadrant=mapped.quadrant,
+                                is_neutral_valence=mapped.is_neutral_valence,
+                                is_neutral_arousal=mapped.is_neutral_arousal,
+                                is_valid_signal=is_valid,
+                            )
                         )
 
             # Step 2: Concordance, manifest write & staging verification.
@@ -517,26 +546,39 @@ def run_deap_pipeline(
             )
 
             pending_windows.sort(
-                key=lambda row: (
-                    str(row["subject_id"]),
-                    int(str(row["trial_idx"])),
-                    int(str(row["window_idx"])),
-                )
+                key=lambda row: (row.subject_id, row.trial_idx, row.window_idx)
             )
             manifest_rows: list[ManifestRow] = []
             for window_id, raw_row in enumerate(pending_windows):
-                conc = concordance_map[(str(raw_row["subject_id"]), int(str(raw_row["stimulus_id"])))]
+                conc = concordance_map[(raw_row.subject_id, raw_row.stimulus_id)]
                 manifest_rows.append(
-                    ManifestRow.model_validate(
-                        {
-                            "window_id": window_id,
-                            **raw_row,
-                            "audit_consensus_valence": conc.audit_consensus_valence,
-                            "audit_consensus_arousal": conc.audit_consensus_arousal,
-                            "audit_consensus_quadrant": conc.audit_consensus_quadrant,
-                            "audit_is_concordant": conc.audit_is_concordant,
-                            "audit_consensus_agreement_ratio": conc.audit_consensus_agreement_ratio,
-                        }
+                    ManifestRow(
+                        window_id=window_id,
+                        dataset=raw_row.dataset,
+                        subject_id=raw_row.subject_id,
+                        stimulus_id=raw_row.stimulus_id,
+                        trial_idx=raw_row.trial_idx,
+                        window_idx=raw_row.window_idx,
+                        signal_path=raw_row.signal_path,
+                        start_sample=raw_row.start_sample,
+                        end_sample=raw_row.end_sample,
+                        baseline_end_sample=raw_row.baseline_end_sample,
+                        sample_rate_hz=raw_row.sample_rate_hz,
+                        valence_raw=raw_row.valence_raw,
+                        arousal_raw=raw_row.arousal_raw,
+                        dominance_raw=raw_row.dominance_raw,
+                        liking_raw=raw_row.liking_raw,
+                        valence_bin=raw_row.valence_bin,
+                        arousal_bin=raw_row.arousal_bin,
+                        quadrant=raw_row.quadrant,
+                        is_neutral_valence=raw_row.is_neutral_valence,
+                        is_neutral_arousal=raw_row.is_neutral_arousal,
+                        is_valid_signal=raw_row.is_valid_signal,
+                        audit_consensus_valence=conc.audit_consensus_valence,
+                        audit_consensus_arousal=conc.audit_consensus_arousal,
+                        audit_consensus_quadrant=conc.audit_consensus_quadrant,
+                        audit_is_concordant=conc.audit_is_concordant,
+                        audit_consensus_agreement_ratio=conc.audit_consensus_agreement_ratio,
                     )
                 )
 
@@ -568,28 +610,29 @@ def run_deap_pipeline(
                 encoding="utf-8",
             )
 
-            # Step 3: Atomic swap into processed_dir (manifest & audit_report last).
-            dest_signals_dir = processed_dir / "signals"
-            dest_signals_dir.mkdir(parents=True, exist_ok=True)
-            active_npz_names: set[str] = set()
-            for subject_id in subject_ids:
-                npz_name = f"{subject_id}.npz"
-                active_npz_names.add(npz_name)
-                os.replace(staging_signals_dir / npz_name, dest_signals_dir / npz_name)
+            # Step 3: Atomic swap into processed_dir only when verification passes.
+            if audit_report.passed:
+                dest_signals_dir = processed_dir / "signals"
+                dest_signals_dir.mkdir(parents=True, exist_ok=True)
+                active_npz_names: set[str] = set()
+                for subject_id in subject_ids:
+                    npz_name = f"{subject_id}.npz"
+                    active_npz_names.add(npz_name)
+                    os.replace(staging_signals_dir / npz_name, dest_signals_dir / npz_name)
 
-            os.replace(staged_manifest_path, processed_dir / "manifest.parquet")
-            os.replace(staged_audit_path, processed_dir / "audit_report.json")
+                os.replace(staged_manifest_path, processed_dir / "manifest.parquet")
+                os.replace(staged_audit_path, processed_dir / "audit_report.json")
 
-            for old_npz in dest_signals_dir.glob("s*.npz"):
-                if old_npz.name not in active_npz_names:
-                    old_npz.unlink()
+                for old_npz in dest_signals_dir.glob("s*.npz"):
+                    if old_npz.name not in active_npz_names:
+                        old_npz.unlink()
         finally:
             if staging_dir.exists():
                 shutil.rmtree(staging_dir, ignore_errors=True)
 
         # Step 4: Optional MLflow audit logging.
         mlflow_run_id: str | None = None
-        if not request.skip_cloud and not request.synthetic:
+        if audit_report.passed and not request.skip_cloud and not request.synthetic:
             mlflow_run_id = _log_audit_to_mlflow(
                 request.config,
                 audit_report,

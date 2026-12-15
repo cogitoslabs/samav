@@ -34,11 +34,23 @@ from samav.data.adapters.deap_synthetic import generate_synthetic_deap_raw
 from samav.errors import DataIngestionError
 
 
-def _load_dataset_cfg() -> DatasetConfig:
+def _load_dataset_cfg(*, compact: bool = True) -> DatasetConfig:
     config_dir = Path(__file__).resolve().parents[1] / "configs"
     cfg = load_config(ConfigLoadRequest(config_dir=config_dir))
     assert cfg.dataset is not None
-    return cfg.dataset
+    if not compact:
+        return cfg.dataset
+    return cfg.dataset.model_copy(
+        update={
+            "sample_rate_hz": 8,
+            "expected_trials_per_subject": 4,
+            "baseline_sec": 1,
+            "trial_sec": 4,
+            "window_sec": 2,
+            "step_sec": 2,
+            "expected_samples_per_trial": 40,
+        }
+    )
 
 
 def _make_zip_from_dir(source_dir: Path, zip_path: Path, *, prefix: str = "") -> Path:
@@ -328,3 +340,59 @@ def test_redirect_handler_rejects_off_domain_and_non_https() -> None:
     ):
         with pytest.raises(DataIngestionError):
             handler.redirect_request(req, io.BytesIO(b""), 302, "Found", {}, bad_target)
+
+
+def test_dry_run_on_empty_raw_dir_all_sources(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cfg = _load_dataset_cfg().model_copy(update={"expected_subjects": 2})
+
+    # 1. Synthetic dry-run on non-existent raw_dir succeeds without writing files.
+    synth_raw = tmp_path / "empty_synth_raw"
+    synth_adapter = DeapAdapter(
+        raw_dir=synth_raw,
+        dataset_cfg=cfg,
+        source_type="synthetic",
+        expected_synthetic_subjects=3,
+        clock=lambda: "2026-12-15T00:00:00+00:00",
+    )
+    synth_manifest = synth_adapter.onboard(source_path=None, s3_uri=None, dry_run=True)
+    assert synth_manifest.file_count == 3
+    assert not synth_raw.exists()
+
+    # 2. Zip dry-run validates zip contents without extracting into raw_dir.
+    synth_src = tmp_path / "zip_src"
+    generate_synthetic_deap_raw(synth_src, cfg, num_subjects=2, seed=21)
+    zip_path = _make_zip_from_dir(synth_src, tmp_path / "deap_dry.zip")
+    zip_raw = tmp_path / "empty_zip_raw"
+    zip_adapter = DeapAdapter(
+        raw_dir=zip_raw,
+        dataset_cfg=cfg,
+        source_type="local_zip",
+        clock=lambda: "2026-12-15T00:00:00+00:00",
+    )
+    zip_manifest = zip_adapter.onboard(source_path=zip_path, s3_uri=None, dry_run=True)
+    assert zip_manifest.file_count == 2
+    assert not zip_raw.exists()
+
+    # 3. URL dry-run validates allowlisted URL and env credentials without downloading.
+    url = "https://www.eecs.qmul.ac.uk/mmv/datasets/deap/data_preprocessed_python.zip"
+    url_raw = tmp_path / "empty_url_raw"
+    url_adapter = DeapAdapter(
+        raw_dir=url_raw,
+        dataset_cfg=cfg,
+        source_type="auth_url",
+        source_url=url,
+        clock=lambda: "2026-12-15T00:00:00+00:00",
+    )
+    monkeypatch.delenv("DEAP_USER", raising=False)
+    monkeypatch.delenv("DEAP_PASS", raising=False)
+    with pytest.raises(DataIngestionError, match="DEAP_USER"):
+        url_adapter.onboard(source_path=None, s3_uri=None, dry_run=True)
+
+    monkeypatch.setenv("DEAP_USER", "alice")
+    monkeypatch.setenv("DEAP_PASS", "secret")
+    url_manifest = url_adapter.onboard(source_path=None, s3_uri=None, dry_run=True)
+    assert url_manifest.file_count == 2
+    assert not url_raw.exists()

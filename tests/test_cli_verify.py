@@ -8,11 +8,33 @@ import pytest
 from typer.testing import CliRunner
 
 from samav.cli.main import app
+from samav.config.loader import ConfigLoadRequest, load_config
+from samav.config.schema import SamavConfig
 
 runner = CliRunner()
 
 
-def test_cli_synthetic_run_and_verify_json(tmp_path: Path) -> None:
+def _compact_load_config(req: ConfigLoadRequest) -> SamavConfig:
+    cfg = load_config(req)
+    assert cfg.dataset is not None
+    compact_ds = cfg.dataset.model_copy(
+        update={
+            "sample_rate_hz": 8,
+            "expected_trials_per_subject": 4,
+            "baseline_sec": 1,
+            "trial_sec": 4,
+            "window_sec": 2,
+            "step_sec": 2,
+            "expected_samples_per_trial": 40,
+        }
+    )
+    return cfg.model_copy(update={"dataset": compact_ds})
+
+
+def test_cli_synthetic_run_and_verify_json(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("samav.cli.main.load_config", _compact_load_config)
     data_dir = tmp_path / "data"
     run_res = runner.invoke(
         app,
@@ -50,10 +72,13 @@ def test_cli_synthetic_run_and_verify_json(tmp_path: Path) -> None:
     payload = json.loads(verify_res.output)
     assert payload["passed"] is True
     assert payload["actual_subjects"] == 4
-    assert payload["actual_windows"] == 640
+    assert payload["actual_windows"] == 32
 
 
-def test_cli_verify_fails_on_corrupted_manifest(tmp_path: Path) -> None:
+def test_cli_verify_fails_on_corrupted_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("samav.cli.main.load_config", _compact_load_config)
     data_dir = tmp_path / "data"
     run_res = runner.invoke(
         app,

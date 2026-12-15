@@ -127,6 +127,67 @@ def _validate_zip_member_name(raw_name: str) -> str | None:
     raise DataIngestionError(msg)
 
 
+def _collect_validated_zip_members(
+    archive: zipfile.ZipFile,
+    dataset_cfg: DatasetConfig,
+) -> list[tuple[zipfile.ZipInfo, str]]:
+    """Validate zip member names, symlinks, and uncompressed size limits."""
+    infos = archive.infolist()
+    if len(infos) > dataset_cfg.max_zip_members:
+        msg = f"Zip member count ({len(infos)}) exceeds limit ({dataset_cfg.max_zip_members})"
+        raise DataIngestionError(msg)
+
+    selected: list[tuple[zipfile.ZipInfo, str]] = []
+    total_bytes = 0
+    for info in infos:
+        mode = info.external_attr >> 16
+        if stat.S_ISLNK(mode):
+            msg = f"Refusing symlink member in zip archive: {info.filename!r}"
+            raise DataIngestionError(msg)
+
+        basename = _validate_zip_member_name(info.filename)
+        if basename is None:
+            continue
+
+        if info.file_size > dataset_cfg.max_zip_member_bytes:
+            msg = (
+                f"Zip member {info.filename!r} uncompressed size ({info.file_size}) "
+                f"exceeds limit ({dataset_cfg.max_zip_member_bytes})"
+            )
+            raise DataIngestionError(msg)
+
+        total_bytes += info.file_size
+        if total_bytes > dataset_cfg.max_zip_total_bytes:
+            msg = (
+                f"Zip total uncompressed size ({total_bytes}) exceeds limit "
+                f"({dataset_cfg.max_zip_total_bytes})"
+            )
+            raise DataIngestionError(msg)
+
+        selected.append((info, basename))
+    return selected
+
+
+def validate_deap_zip(zip_path: Path, dataset_cfg: DatasetConfig) -> tuple[list[str], bool]:
+    """Validate a DEAP zip archive without extracting files to disk."""
+    if not zip_path.is_file() or zip_path.is_symlink():
+        msg = f"DEAP zip archive not found or is a symlink: {zip_path}"
+        raise DataIngestionError(msg)
+
+    try:
+        with zipfile.ZipFile(zip_path, mode="r") as archive:
+            members = _collect_validated_zip_members(archive, dataset_cfg)
+    except DataIngestionError:
+        raise
+    except (zipfile.BadZipFile, OSError) as exc:
+        msg = f"Failed to inspect DEAP zip archive {zip_path}: {exc}"
+        raise DataIngestionError(msg) from exc
+
+    dat_names = sorted(name for _, name in members if name != "participant_ratings.csv")
+    has_ratings = any(name == "participant_ratings.csv" for _, name in members)
+    return dat_names, has_ratings
+
+
 def extract_deap_zip(
     zip_path: Path,
     dest_dir: Path,
@@ -140,43 +201,10 @@ def extract_deap_zip(
     dest_dir.mkdir(parents=True, exist_ok=True)
     extracted_dats: list[Path] = []
     ratings_path: Path | None = None
-    total_bytes = 0
 
     try:
         with zipfile.ZipFile(zip_path, mode="r") as archive:
-            infos = archive.infolist()
-            if len(infos) > dataset_cfg.max_zip_members:
-                msg = (
-                    f"Zip member count ({len(infos)}) exceeds limit "
-                    f"({dataset_cfg.max_zip_members})"
-                )
-                raise DataIngestionError(msg)
-
-            for info in infos:
-                mode = info.external_attr >> 16
-                if stat.S_ISLNK(mode):
-                    msg = f"Refusing symlink member in zip archive: {info.filename!r}"
-                    raise DataIngestionError(msg)
-
-                basename = _validate_zip_member_name(info.filename)
-                if basename is None:
-                    continue
-
-                if info.file_size > dataset_cfg.max_zip_member_bytes:
-                    msg = (
-                        f"Zip member {info.filename!r} uncompressed size ({info.file_size}) "
-                        f"exceeds limit ({dataset_cfg.max_zip_member_bytes})"
-                    )
-                    raise DataIngestionError(msg)
-
-                total_bytes += info.file_size
-                if total_bytes > dataset_cfg.max_zip_total_bytes:
-                    msg = (
-                        f"Zip total uncompressed size ({total_bytes}) exceeds limit "
-                        f"({dataset_cfg.max_zip_total_bytes})"
-                    )
-                    raise DataIngestionError(msg)
-
+            for info, basename in _collect_validated_zip_members(archive, dataset_cfg):
                 target = dest_dir / basename
                 with archive.open(info, mode="r") as src, target.open("wb") as dst:
                     copied = 0
@@ -242,6 +270,19 @@ class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
+def _require_deap_credentials(env: Mapping[str, str] | None = None) -> tuple[str, str]:
+    active_env = env if env is not None else os.environ
+    user = active_env.get("DEAP_USER", "").strip()
+    password = active_env.get("DEAP_PASS", "").strip()
+    if not user or not password:
+        msg = (
+            "Missing DEAP_USER or DEAP_PASS environment variables required for --source-url. "
+            "Use --source /path/to/data_preprocessed_python.zip or --synthetic instead."
+        )
+        raise DataIngestionError(msg)
+    return user, password
+
+
 def download_deap_archive(
     url: str,
     dest_zip: Path,
@@ -252,15 +293,7 @@ def download_deap_archive(
 ) -> Path:
     """Download a DEAP zip archive via HTTPS Basic Auth using env credentials only."""
     _validate_https_download_url(url, dataset_cfg.allowed_download_hosts)
-    active_env = env if env is not None else os.environ
-    user = active_env.get("DEAP_USER", "").strip()
-    password = active_env.get("DEAP_PASS", "").strip()
-    if not user or not password:
-        msg = (
-            "Missing DEAP_USER or DEAP_PASS environment variables required for --source-url. "
-            "Use --source /path/to/data_preprocessed_python.zip or --synthetic instead."
-        )
-        raise DataIngestionError(msg)
+    user, password = _require_deap_credentials(env)
 
     token = base64.b64encode(f"{user}:{password}".encode()).decode("ascii")
     request = urllib.request.Request(
@@ -508,6 +541,7 @@ class DeapAdapter:
         kms_key_arn: str | None = None,
         aws_region: str | None = None,
         clock: Callable[[], str] | None = None,
+        expected_synthetic_subjects: int | None = None,
     ) -> None:
         self._raw_dir = raw_dir
         self._cfg = dataset_cfg
@@ -518,6 +552,7 @@ class DeapAdapter:
         self._kms_key_arn = kms_key_arn
         self._aws_region = aws_region
         self._clock = clock or _utc_now_iso
+        self._expected_synthetic_subjects = expected_synthetic_subjects
         self._ratings_cache: dict[str, dict[int, CsvRatingEntry]] | None = None
 
     def channel_metadata(self) -> ChannelMetadata:
@@ -535,6 +570,109 @@ class DeapAdapter:
         candidate = self._raw_dir / "participant_ratings.csv"
         return candidate if candidate.is_file() else None
 
+    def _validate_subject_count(self, count: int, location: str) -> None:
+        if self._source_type == "synthetic":
+            if not (self._cfg.min_synthetic_subjects <= count <= self._cfg.max_synthetic_subjects):
+                msg = (
+                    f"Synthetic subject count {count} outside "
+                    f"[{self._cfg.min_synthetic_subjects}, {self._cfg.max_synthetic_subjects}]"
+                )
+                raise DataIngestionError(msg)
+        elif count != self._cfg.expected_subjects:
+            msg = (
+                f"Expected {self._cfg.expected_subjects} DEAP .dat files in {location}, "
+                f"found {count}"
+            )
+            raise DataIngestionError(msg)
+
+    def _onboard_dry_run(
+        self,
+        source_path: Path | None,
+        s3_uri: str | None,
+    ) -> ProvenanceManifest:
+        if self._ratings_csv_path is not None:
+            if not self._ratings_csv_path.is_file():
+                msg = f"Ratings CSV file not found: {self._ratings_csv_path}"
+                raise DataIngestionError(msg)
+            parse_participant_ratings_csv(
+                self._ratings_csv_path,
+                expected_trials=self._cfg.expected_trials_per_subject,
+            )
+
+        if self._source_url is not None:
+            _validate_https_download_url(self._source_url, self._cfg.allowed_download_hosts)
+            _require_deap_credentials()
+            parsed = urlparse(self._source_url)
+            mapping_mode: StimulusMappingMode = (
+                "ratings_csv"
+                if (self._ratings_csv_path is not None or self._cfg.require_stimulus_mapping)
+                else "identity_override"
+            )
+            return ProvenanceManifest(
+                dataset=self._cfg.name,
+                version=self._cfg.version,
+                onboarded_at_utc=self._clock(),
+                source_type=self._source_type,
+                source_label=f"{parsed.hostname}{parsed.path}",
+                stimulus_mapping_mode=mapping_mode,
+                file_count=self._cfg.expected_subjects,
+                files={},
+                s3_uri=s3_uri,
+            )
+
+        if source_path is not None and source_path.is_file() and source_path.suffix.lower() == ".zip":
+            dat_names, has_ratings_in_zip = validate_deap_zip(source_path, self._cfg)
+            if not dat_names:
+                msg = f"No DEAP sXX.dat files found in {source_path}"
+                raise DataIngestionError(msg)
+            self._validate_subject_count(len(dat_names), str(source_path))
+            has_ratings = self._ratings_csv_path is not None or has_ratings_in_zip
+            if not has_ratings and self._cfg.require_stimulus_mapping:
+                msg = (
+                    f"Missing participant_ratings.csv in {source_path}. "
+                    "Supply --ratings-csv or include participant_ratings.csv in the DEAP zip."
+                )
+                raise DataIngestionError(msg)
+            zip_mapping: StimulusMappingMode = (
+                "ratings_csv" if has_ratings else "identity_override"
+            )
+            return ProvenanceManifest(
+                dataset=self._cfg.name,
+                version=self._cfg.version,
+                onboarded_at_utc=self._clock(),
+                source_type=self._source_type,
+                source_label=source_path.name,
+                stimulus_mapping_mode=zip_mapping,
+                file_count=len(dat_names),
+                files={},
+                s3_uri=s3_uri,
+            )
+
+        if source_path is None and self._source_type == "synthetic":
+            synth_count = (
+                self._expected_synthetic_subjects
+                if self._expected_synthetic_subjects is not None
+                else self._cfg.min_synthetic_subjects
+            )
+            self._validate_subject_count(synth_count, str(self._raw_dir))
+            synth_mapping: StimulusMappingMode = (
+                "ratings_csv" if self._cfg.require_stimulus_mapping else "identity_override"
+            )
+            return ProvenanceManifest(
+                dataset=self._cfg.name,
+                version=self._cfg.version,
+                onboarded_at_utc=self._clock(),
+                source_type=self._source_type,
+                source_label=self._raw_dir.name,
+                stimulus_mapping_mode=synth_mapping,
+                file_count=synth_count,
+                files={},
+                s3_uri=s3_uri,
+            )
+
+        msg = f"Unsupported DEAP source path: {source_path}"
+        raise DataIngestionError(msg)
+
     def onboard(
         self,
         source_path: Path | None,
@@ -543,20 +681,23 @@ class DeapAdapter:
         dry_run: bool = False,
     ) -> ProvenanceManifest:
         """Validate/unpack raw DEAP files, write provenance.json, and optionally sync to S3."""
-        self._raw_dir.mkdir(parents=True, exist_ok=True)
+        if dry_run and not (source_path is not None and source_path.is_dir()):
+            if source_path is not None or self._source_url is not None or self._source_type == "synthetic":
+                return self._onboard_dry_run(source_path, s3_uri)
+
+        if not dry_run:
+            self._raw_dir.mkdir(parents=True, exist_ok=True)
         source_label = self._raw_dir.name
 
         if self._source_url is not None:
             zip_dest = self._raw_dir / "data_preprocessed_python.zip"
-            if not dry_run:
-                download_deap_archive(self._source_url, zip_dest, self._cfg)
-                extract_deap_zip(zip_dest, self._raw_dir, self._cfg)
+            download_deap_archive(self._source_url, zip_dest, self._cfg)
+            extract_deap_zip(zip_dest, self._raw_dir, self._cfg)
             parsed = urlparse(self._source_url)
             source_label = f"{parsed.hostname}{parsed.path}"
         elif source_path is not None:
             if source_path.is_file() and source_path.suffix.lower() == ".zip":
-                if not dry_run:
-                    extract_deap_zip(source_path, self._raw_dir, self._cfg)
+                extract_deap_zip(source_path, self._raw_dir, self._cfg)
                 source_label = source_path.name
             elif source_path.is_dir():
                 source_label = source_path.name
@@ -579,23 +720,7 @@ class DeapAdapter:
             msg = f"No DEAP sXX.dat files found in {self._raw_dir}"
             raise DataIngestionError(msg)
 
-        if self._source_type == "synthetic":
-            if not (
-                self._cfg.min_synthetic_subjects
-                <= len(dat_files)
-                <= self._cfg.max_synthetic_subjects
-            ):
-                msg = (
-                    f"Synthetic subject count {len(dat_files)} outside "
-                    f"[{self._cfg.min_synthetic_subjects}, {self._cfg.max_synthetic_subjects}]"
-                )
-                raise DataIngestionError(msg)
-        elif len(dat_files) != self._cfg.expected_subjects:
-            msg = (
-                f"Expected {self._cfg.expected_subjects} DEAP .dat files in {self._raw_dir}, "
-                f"found {len(dat_files)}"
-            )
-            raise DataIngestionError(msg)
+        self._validate_subject_count(len(dat_files), str(self._raw_dir))
 
         for dat_file in dat_files:
             if dat_file.stat().st_size == 0:

@@ -26,6 +26,7 @@ from samav.data.schemas import (
     Quadrant,
     SourceType,
 )
+from samav.data.windowing import compute_window_slices
 from samav.errors import DataVerificationError
 from samav.utils.provenance import get_git_sha
 
@@ -299,6 +300,16 @@ def verify_dataset(
         expected_subjects * dataset_cfg.expected_trials_per_subject * expected_windows_per_trial
     )
     expected_baseline_end = dataset_cfg.baseline_sec * dataset_cfg.sample_rate_hz
+    expected_slice_by_idx = {
+        ws.window_idx: (ws.start_sample, ws.end_sample)
+        for ws in compute_window_slices(
+            total_samples=dataset_cfg.expected_samples_per_trial,
+            baseline_end_sample=expected_baseline_end,
+            sample_rate_hz=dataset_cfg.sample_rate_hz,
+            window_sec=dataset_cfg.window_sec,
+            step_sec=dataset_cfg.step_sec,
+        )
+    }
     expected_shape = (
         dataset_cfg.expected_trials_per_subject,
         len(dataset_cfg.channels),
@@ -418,6 +429,42 @@ def verify_dataset(
                     f"{dataset_cfg.expected_trials_per_subject}"
                 )
 
+            seen_pairs: set[tuple[int, int]] = set()
+            trial_to_stim: dict[int, int] = {}
+            valid_slice_rows: list[ManifestRow] = []
+            for row in subj_rows:
+                row_slice_ok = True
+                if not (0 <= row.trial_idx < dataset_cfg.expected_trials_per_subject):
+                    errors.append(
+                        f"window_id={row.window_id} trial_idx={row.trial_idx} out of range "
+                        f"[0, {dataset_cfg.expected_trials_per_subject})"
+                    )
+                    row_slice_ok = False
+                expected_bounds = expected_slice_by_idx.get(row.window_idx)
+                if expected_bounds is None or (row.start_sample, row.end_sample) != expected_bounds:
+                    errors.append(
+                        f"window_id={row.window_id} bounds ({row.start_sample}, {row.end_sample}) "
+                        f"for window_idx={row.window_idx} do not match expected {expected_bounds}"
+                    )
+                    row_slice_ok = False
+                pair = (row.trial_idx, row.window_idx)
+                if pair in seen_pairs:
+                    errors.append(
+                        f"Subject {subject_id} duplicate (trial_idx, window_idx)={pair}"
+                    )
+                else:
+                    seen_pairs.add(pair)
+                prev_stim = trial_to_stim.get(row.trial_idx)
+                if prev_stim is not None and prev_stim != row.stimulus_id:
+                    errors.append(
+                        f"Subject {subject_id} trial_idx={row.trial_idx} maps to multiple "
+                        f"stimulus_ids ({prev_stim}, {row.stimulus_id})"
+                    )
+                else:
+                    trial_to_stim[row.trial_idx] = row.stimulus_id
+                if row_slice_ok:
+                    valid_slice_rows.append(row)
+
             unique_paths = {r.signal_path for r in subj_rows}
             if len(unique_paths) != 1:
                 errors.append(f"Subject {subject_id} references multiple signal paths")
@@ -444,7 +491,7 @@ def verify_dataset(
                     if signals.dtype != np.float32:
                         errors.append(f"{rel_path} dtype {signals.dtype} != float32")
                         continue
-                    for row in subj_rows:
+                    for row in valid_slice_rows:
                         baseline = signals[row.trial_idx, :, : row.baseline_end_sample]
                         window = signals[row.trial_idx, :, row.start_sample : row.end_sample]
                         row_nan, row_flat, row_valid = inspect_window_health(
