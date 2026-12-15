@@ -1,0 +1,18 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature doc-rework P1-S02"
+
+--- OUTPUT ---
+Updated [docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md) and marked all four review items in [.sdlc/doc_review/P1-S02.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S02.md) as `accepted` (with `action status` left `open` for `doc-rework-verify`).
+
+### Applied Documentation Changes
+- **DOC-1 (`med`, accepted):** Replaced all `SAMAV_*` wildcards in [docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md#L66) (`#L66`, `#L118`, `#L160`) with the exact variable names (`SAMAV_ENV`, `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_MODEL_ALIAS`, `SAMAV_MLFLOW_TIMEOUT_SEC`) and explicitly distinguished them from the `P1-S01` variables in root [.env.example](file:///E:/dev/samav/.env.example) (`SAMAV_PROJECT_NAME`, `SAMAV_SEED`, `SAMAV_LOG_LEVEL`, `SAMAV_ROOT_DIR`, `SAMAV_DATA_DIR`, `SAMAV_OUTPUT_DIR`, `SAMAV_GIT_SHA`).
+- **DOC-2 (`med`, accepted):** Updated `POSTGRES_PASSWORD`, `MLOPS_S3_BUCKET`, and `KMS_KEY_ARN` in [docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md#L78-L81) to reference `infra/control-plane/.env.example` explicitly, and clarified the split between root [.env.example](file:///E:/dev/samav/.env.example) and [infra/control-plane/.env.example](file:///E:/dev/samav/infra/control-plane/.env.example) at [docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md#L66).
+- **DOC-3 (`low`, accepted):** Updated the DVC commands in "How to Use" ([docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md#L141), [docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md#L154), [docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md#L213-L215)) to `uv run --frozen --group mlops dvc ...`, matching [scripts/control_plane.py](file:///E:/dev/samav/scripts/control_plane.py#L574) and the `[dependency-groups] mlops` definition in [pyproject.toml](file:///E:/dev/samav/pyproject.toml#L33-L36).
+- **DOC-4 (`low`, accepted):** Split the `samav.cloud` module inventory entries in [docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md#L40-L41) so [src/samav/cloud/ports.py](file:///E:/dev/samav/src/samav/cloud/ports.py) and [src/samav/cloud/__init__.py](file:///E:/dev/samav/src/samav/cloud/__init__.py) are documented as exporting `ControlPlaneCloudPort` and its DTOs without importing `aws_adapter` or `boto3`, while [src/samav/cloud/aws_adapter.py](file:///E:/dev/samav/src/samav/cloud/aws_adapter.py) is documented separately as exporting `AwsControlPlaneAdapter`.
+
+### Rejected Items
+- None.
+
+### Ready for `doc-rework-verify`
+- `DOC-1`, `DOC-2`, `DOC-3`, and `DOC-4` in [.sdlc/doc_review/P1-S02.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S02.md) are `accepted` / `open` and ready for `/feature doc-rework-verify P1-S02`.
+
+STATUS: EXIT 0 (107.0s)
