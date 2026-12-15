@@ -39,3 +39,42 @@ Use `scripts/docker_verify.py` to automatically resolve `SAMAV_GIT_SHA`, build `
 uv run python scripts/docker_verify.py --dry-run
 uv run python scripts/docker_verify.py
 ```
+
+## Cloud Storage, DVC & MLflow Control Plane (`P1-S02`)
+
+Verify MLflow tracking locally (SQLite, zero AWS credentials required):
+
+```bash
+uv run python scripts/verify_tracking.py --local --format json
+```
+
+Provision and manage the `dev` control plane (`t4g.medium` ARM64 + SSE-KMS S3 + DVC) with zero manual ID lookups:
+
+```bash
+uv run python scripts/control_plane.py bootstrap --region us-east-1
+uv run python scripts/control_plane.py apply --env dev
+uv run python scripts/control_plane.py sync-dvc --env dev
+uv run python scripts/control_plane.py deploy-stack --env dev
+uv run python scripts/control_plane.py tunnel --env dev
+```
+
+Stop and start the `dev` control plane overnight so EC2 never idles unnecessarily:
+
+```bash
+uv run python scripts/control_plane.py stop --env dev
+uv run python scripts/control_plane.py start --env dev
+uv run python scripts/control_plane.py status --env dev
+```
+
+Underlying AWS CLI equivalents (auto-invoked via `control_plane.py`):
+
+```bash
+aws ec2 stop-instances --instance-ids <ec2_instance_id> --region us-east-1
+aws ec2 start-instances --instance-ids <ec2_instance_id> --region us-east-1
+```
+
+Once the SSM tunnel is active, verify remote MLflow + S3 artifact tracking:
+
+```bash
+uv run python scripts/verify_tracking.py --format json
+```

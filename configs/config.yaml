@@ -1,6 +1,7 @@
 defaults:
   - paths: local
   - experiment: smoke
+  - tracking: mlflow
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}

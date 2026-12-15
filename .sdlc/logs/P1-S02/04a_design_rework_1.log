@@ -1,0 +1,23 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S02"
+
+--- OUTPUT ---
+Completed `design-rework` for **`P1-S02`**. Updated [P1-S02.md](file:///E:/dev/samav/.specs/features/design/P1-S02.md) (bumped to `v1.1`), [P1-S02.md (design review)](file:///E:/dev/samav/.sdlc/design_review/P1-S02.md), and [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`Status`: `Design Updated`, `2026-12-15`).
+
+### Accepted Updates (9 of 9)
+- **D-1 (`high`):** Added explicit DNS (`UDP/TCP 53`) and Amazon Time Sync NTP (`UDP 123` to `169.254.169.123/32`) egress rules alongside HTTPS `443`, plus optional `vpc_id`/`subnet_id` variables in `infra/modules/control_plane/` (§5.1).
+- **D-2 (`high`):** Specified idempotent AL2023 EC2 bootstrap (`user_data` + `deploy-stack` verification) for Docker + Compose v2, switched nightly backup scheduling from `cron` to native AL2023 `systemd` units (`samav-pg-backup.service` + `samav-pg-backup.timer` at `02:00 UTC`), and required `backup_pg.sh` to set deterministic `PATH`, `cd /opt/samav/control-plane`, and source `.env` (§5.1, §5.2, §6.1).
+- **D-3 (`high`):** Added explicit `budgets.amazonaws.com` KMS key policy (`kms:GenerateDataKey*`, `kms:Decrypt` scoped by `aws:SourceAccount`) in `infra/modules/storage/` and `aws_sns_topic_policy` (`sns:Publish` scoped by `aws:SourceAccount`) in `infra/modules/control_plane/` (§5.1).
+- **D-4 (`med`):** Specified that `tests/test_repo_hygiene.py` skips the `infra/control-plane/.env.example` check cleanly via `pytest.skip(...)` when `REPO_ROOT / "infra"` is absent in `Dockerfile.base` container builds, while always executing on the host (§8.1).
+- **D-5 (`med`):** Added **§4.4 Cloud Control Plane Port (`src/samav/cloud/ports.py`)** defining strict Pydantic DTOs, `ControlPlaneCloudPort` Protocol methods, bounded SSM polling (`300s` / `2.0s` / `150` attempts), mandatory SSE-KMS `ExtraArgs` on `control-plane-deploy/` uploads, fail-fast `CloudInfraError` preconditions when EC2 is not `running`, and the exact `-var` inputs (`shared_raw_bucket_arn`, `bootstrap_kms_key_arn`, `aws_region`) injected into `infra/envs/*` by `scripts/control_plane.py apply` (§4.4, §5.1, §6.1).
+- **D-6 (`med`):** Specified `secrets.token_hex(32)` (64 lowercase hex chars, URL-safe and `$`-free) for `POSTGRES_PASSWORD` generation (DEC-06, §6.1).
+- **D-7 (`med`):** Reconciled tracking contracts: `TrackedRunRequest.tracking` now defaults to `config.tracking` and canonically updates `effective_config = request.config.model_copy(update={"tracking": effective_tracking})` before hashing/YAML serialization; added `normalize_model_alias(alias: str) -> ModelAlias` for `set_model_alias` while keeping `TrackingConfig.model_registry_alias: ModelAlias` and `resolve_alias_for_env(env: SamavEnv) -> ModelAlias` strict; required validating both `default_tags` and `request.tags` against `RESERVED_PROVENANCE_TAGS`; and documented safe per-client/locked timeout application without unsafely mutating global `os.environ` (§4.1, §4.3).
+- **D-8 (`med`):** Committed to strict `mlflow` SDK isolation exclusively in `src/samav/tracking/_mlflow_adapter.py` (zero direct `mlflow` imports even in `tests/`) by adding `TrackedRunRecord`, `TrackingBackend.get_run()`, and `get_tracked_run()` for offline SQLite read-back assertions (§3.2, §4.3, §8.1).
+- **D-9 (`low`):** Updated `types-boto3` to `types-boto3[ec2,s3,ssm]>=1.35.0,<2.0` (DEC-02, §2), added placeholder S3 remote URLs in tracked `.dvc/config` (§1.1), documented `urlparse` `"::1"` hostname matching and percent-encoded `sqlite:///` paths (§4.1), bounded `--workers 2` in `docker-compose.yml` (§5.2), and expanded the §2 MLflow 3.18.1 build spike to verify `--allowed-hosts` and per-client timeouts.
+
+### Rejected Comments
+- None.
+
+### Ready for `design-rework-verify`
+All 9 items (`D-1` through `D-9`) are marked `accepted` with `action status: open` in [P1-S02.md](file:///E:/dev/samav/.sdlc/design_review/P1-S02.md). Run `/feature design-rework-verify P1-S02` to independently verify and close them.
+
+STATUS: EXIT 0 (202.3s)

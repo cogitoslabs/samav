@@ -1,0 +1,8 @@
+env: ${oc.env:SAMAV_ENV,dev}
+tracking_uri: ${oc.env:SAMAV_MLFLOW_TRACKING_URI,http://127.0.0.1:5000}
+experiment_name: ${oc.env:SAMAV_MLFLOW_EXPERIMENT,samav-phase1}
+model_registry_alias: ${oc.env:SAMAV_MODEL_ALIAS,candidate}
+http_request_timeout_seconds: ${oc.decode:${oc.env:SAMAV_MLFLOW_TIMEOUT_SEC,30}}
+default_tags:
+  story_id: "P1-S02"
+  dataset: "synthetic"

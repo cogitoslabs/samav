@@ -1,0 +1,27 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S02"
+
+--- OUTPUT ---
+Verified [P1-S02.md](file:///E:/dev/samav/.specs/features/design/P1-S02.md) (v1.1) against [current-feature.md](file:///E:/dev/samav/.specs/current-feature.md) and all review comments in [P1-S02.md](file:///E:/dev/samav/.sdlc/design_review/P1-S02.md).
+
+### Verification Summary
+
+- **Closed:** `9` (`D-1` through `D-9`)
+- **Open:** `0`
+
+| Comment | Severity | Status | Verified In Design Spec |
+| :--- | :--- | :--- | :--- |
+| `D-1` | `high` | `closed` | §5.1 adds explicit DNS (UDP/TCP 53), HTTPS (TCP 443), and NTP (UDP 123) egress rules plus optional `vpc_id`/`subnet_id` variables. |
+| `D-2` | `high` | `closed` | §5.1, §5.2, and §6.1 specify AL2023 Docker + Compose v2 bootstrap, native `systemd` timer (`samav-pg-backup.service`/`.timer`), and `backup_pg.sh` `PATH`/`cd`/`.env` sourcing. |
+| `D-3` | `high` | `closed` | §5.1 adds both `aws_sns_topic_policy` (`sns:Publish`) and KMS key policy (`kms:GenerateDataKey*`, `kms:Decrypt`) for `budgets.amazonaws.com` scoped by `aws:SourceAccount`. |
+| `D-4` | `med` | `closed` | §8.1 specifies skipping the `infra/control-plane/.env.example` check cleanly via `pytest.skip(...)` when `infra/` is absent in `Dockerfile.base`. |
+| `D-5` | `med` | `closed` | §4.4, §5.1, §6.1, and §8.1 define `ControlPlaneCloudPort`, strict Pydantic DTOs, bounded SSM polling, mandatory SSE-KMS staging `ExtraArgs`, stopped-instance fail-fast checks, and exact `infra/envs/*` `-var` inputs. |
+| `D-6` | `med` | `closed` | DEC-06 and §6.1 specify `secrets.token_hex(32)` (64 lowercase hex chars, URL-safe and `$`-free). |
+| `D-7` | `med` | `closed` | §4.1 and §4.3 align `TrackedRunRequest.tracking` canonical override derivation, `normalize_model_alias(alias: str) -> ModelAlias`, non-global timeout handling, and `RESERVED_PROVENANCE_TAGS` validation for both `default_tags` and `request.tags`. |
+| `D-8` | `med` | `closed` | §3.2, §4.3, and §8.1 commit to zero `mlflow` imports in `tests/` via `TrackedRunRecord`, `TrackingBackend.get_run()`, and `get_tracked_run()`. |
+| `D-9` | `low` | `closed` | DEC-02, §1.1, §2, §4.1, and §5.2 tighten `types-boto3[ec2,s3,ssm]`, placeholder `.dvc/config` URLs, IPv6 loopback (`::1`) & percent-encoded SQLite URIs, and `--workers 2` / `--allowed-hosts` spike verification. |
+
+### Final Verdict
+
+**Design verified — ready for build**
+
+STATUS: EXIT 0 (126.5s)

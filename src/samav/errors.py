@@ -15,3 +15,11 @@ class SeedValidationError(SamavError):
 
 class ProvenanceError(SamavError):
     """Raised when provenance inputs (explicit git SHA env or config payload) are malformed."""
+
+
+class TrackingError(SamavError):
+    """Raised when MLflow tracking setup, logging, or registry alias validation fails."""
+
+
+class CloudInfraError(SamavError):
+    """Raised when AWS cloud infrastructure, SSM, S3, or EC2 operations fail."""

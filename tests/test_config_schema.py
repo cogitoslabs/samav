@@ -9,12 +9,16 @@ from pydantic import ValidationError
 
 from samav.config.loader import ConfigLoadRequest, load_config, validate_config_mapping
 from samav.config.schema import (
+    ENV_DEFAULT_ALIAS,
     MAX_CLI_OVERRIDES,
     MAX_CONFIG_FILES,
     MAX_CONFIG_YAML_BYTES,
     MAX_OVERRIDE_LENGTH,
     MAX_SEED,
+    MAX_TRACKING_TAGS,
+    MAX_TRACKING_TIMEOUT_SECONDS,
     SamavConfig,
+    TrackingConfig,
 )
 from samav.errors import ConfigValidationError
 
@@ -44,6 +48,13 @@ def test_load_live_configs_and_smoke_experiment() -> None:
     assert cfg.log_level == "INFO"
     assert cfg.experiment.name == "smoke"
     assert cfg.experiment.dry_run_check is True
+    assert cfg.tracking is not None
+    assert cfg.tracking.env == "dev"
+    assert cfg.tracking.tracking_uri == "http://127.0.0.1:5000"
+    assert cfg.tracking.experiment_name == "samav-phase1"
+    assert cfg.tracking.model_registry_alias == "candidate"
+    assert cfg.tracking.http_request_timeout_seconds == 30
+    assert cfg.tracking.default_tags == {"story_id": "P1-S02", "dataset": "synthetic"}
 
 
 def test_load_valid_offline_fixture() -> None:
@@ -250,3 +261,102 @@ def test_env_example_parity_with_configs() -> None:
         env_example_vars.add(key.strip())
 
     assert env_example_vars == config_env_vars
+
+
+def test_tracking_config_uri_and_tag_validation() -> None:
+    """TrackingConfig enforces TLS/loopback URIs, zero credentials, and bounded tags."""
+    for valid_uri in (
+        "https://mlflow.internal.example.com",
+        "http://127.0.0.1:5000",
+        "http://localhost:5000",
+        "http://[::1]:5000",
+        "sqlite:///C:/tmp/mlflow.db",
+        "file:///tmp/mlruns",
+    ):
+        cfg = TrackingConfig(
+            env="dev",
+            tracking_uri=valid_uri,
+            experiment_name="samav-phase1",
+            model_registry_alias=ENV_DEFAULT_ALIAS["dev"],
+            http_request_timeout_seconds=30,
+        )
+        assert cfg.tracking_uri == valid_uri
+
+    for bad_uri in (
+        "http://mlflow.example.com:5000",
+        "http://0.0.0.0:5000",
+        "https:///missing-host",
+        "https://user:secret@mlflow.example.com",
+        "https://mlflow.example.com/with space",
+        "https://mlflow.example.com/\x00bad",
+        "ftp://mlflow.example.com",
+        "file://",
+        "sqlite://relative-bad",
+    ):
+        with pytest.raises(ValidationError):
+            TrackingConfig(
+                env="dev",
+                tracking_uri=bad_uri,
+                experiment_name="samav-phase1",
+                model_registry_alias="candidate",
+                http_request_timeout_seconds=30,
+            )
+
+    too_many_tags = {f"tag_{i}": "ok" for i in range(MAX_TRACKING_TAGS + 1)}
+    with pytest.raises(ValidationError):
+        TrackingConfig(
+            env="dev",
+            tracking_uri="http://127.0.0.1:5000",
+            experiment_name="samav-phase1",
+            model_registry_alias="candidate",
+            http_request_timeout_seconds=30,
+            default_tags=too_many_tags,
+        )
+
+    for bad_tags in (
+        {"bad key": "val"},
+        {"ok": "   "},
+        {"ok": "bad\nval"},
+        {"ok": "x" * 257},
+    ):
+        with pytest.raises(ValidationError):
+            TrackingConfig(
+                env="dev",
+                tracking_uri="http://127.0.0.1:5000",
+                experiment_name="samav-phase1",
+                model_registry_alias="candidate",
+                http_request_timeout_seconds=30,
+                default_tags=bad_tags,
+            )
+
+    for bad_timeout in (True, 0, MAX_TRACKING_TIMEOUT_SECONDS + 1):
+        with pytest.raises(ValidationError):
+            TrackingConfig(
+                env="dev",
+                tracking_uri="http://127.0.0.1:5000",
+                experiment_name="samav-phase1",
+                model_registry_alias="candidate",
+                http_request_timeout_seconds=bad_timeout,
+            )
+
+
+def test_tracking_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify SAMAV_ENV and SAMAV_MLFLOW_* env variables override tracking YAML defaults."""
+    monkeypatch.setenv("SAMAV_ENV", "qa")
+    monkeypatch.setenv("SAMAV_MLFLOW_TRACKING_URI", "https://mlflow.qa.example.com")
+    monkeypatch.setenv("SAMAV_MLFLOW_EXPERIMENT", "samav-qa")
+    monkeypatch.setenv("SAMAV_MODEL_ALIAS", "staging")
+    monkeypatch.setenv("SAMAV_MLFLOW_TIMEOUT_SEC", "45")
+
+    cfg = load_config(ConfigLoadRequest(config_dir=LIVE_CONFIG_DIR))
+    assert cfg.tracking is not None
+    assert cfg.tracking.env == "qa"
+    assert cfg.tracking.tracking_uri == "https://mlflow.qa.example.com"
+    assert cfg.tracking.experiment_name == "samav-qa"
+    assert cfg.tracking.model_registry_alias == "staging"
+    assert cfg.tracking.http_request_timeout_seconds == 45
+
+    for bad_timeout_env in ("true", "0", "301"):
+        monkeypatch.setenv("SAMAV_MLFLOW_TIMEOUT_SEC", bad_timeout_env)
+        with pytest.raises(ConfigValidationError):
+            load_config(ConfigLoadRequest(config_dir=LIVE_CONFIG_DIR))

@@ -1,0 +1,11 @@
+[core]
+    remote = dev
+['remote "dev"']
+    url = s3://samav-mlops-dev-placeholder/dvc-cache
+    sse = aws:kms
+['remote "qa"']
+    url = s3://samav-mlops-qa-placeholder/dvc-cache
+    sse = aws:kms
+['remote "prod"']
+    url = s3://samav-mlops-prod-placeholder/dvc-cache
+    sse = aws:kms

@@ -45,6 +45,65 @@ jobs:
       - name: Run dry-run JSON smoke check
         run: uv run python scripts/smoke_check.py --dry-run --format json experiment=smoke
 
+      - name: Run local MLflow tracking verification
+        run: uv run python scripts/verify_tracking.py --local --format json
+
+      - name: Run control-plane CLI dry-run check
+        run: uv run python scripts/control_plane.py status --env dev --dry-run
+
+  terraform-validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v4
+        with:
+          terraform_version: "1.17.0"
+          terraform_wrapper: false
+
+      - name: Check Terraform formatting
+        run: terraform fmt -check -recursive infra
+
+      - name: Validate bootstrap and all environment stacks
+        run: |
+          for dir in infra/bootstrap infra/envs/dev infra/envs/qa infra/envs/prod; do
+            echo "Validating ${dir}"
+            terraform -chdir="${dir}" init -backend=false -input=false
+            terraform -chdir="${dir}" validate
+          done
+
+  dvc-and-compose-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up uv and Python 3.12
+        uses: astral-sh/setup-uv@v10
+        with:
+          python-version: "3.12"
+          enable-cache: true
+
+      - name: Install locked dependencies with mlops group
+        run: uv sync --frozen --group mlops
+
+      - name: Validate DVC remote configuration
+        run: uv run dvc config --list
+
+      - name: Validate control-plane Docker Compose configuration
+        env:
+          POSTGRES_DB: mlflow
+          POSTGRES_USER: mlflow
+          POSTGRES_PASSWORD: ci-dummy-password
+          MLOPS_S3_BUCKET: ci-dummy-bucket
+          KMS_KEY_ARN: arn:aws:kms:us-east-1:000000000000:key/ci-dummy
+          AWS_REGION: us-east-1
+        run: docker compose -f infra/control-plane/docker-compose.yml config -q
+
   container-check:
     runs-on: ubuntu-latest
     timeout-minutes: 15

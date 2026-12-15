@@ -16,6 +16,8 @@ CLOUD_VENDOR_PREFIXES = (
     "google.cloud",
     "azure",
 )
+ALLOWED_BOTO_FILE = (REPO_ROOT / "src" / "samav" / "cloud" / "aws_adapter.py").resolve()
+ALLOWED_MLFLOW_FILE = (REPO_ROOT / "src" / "samav" / "tracking" / "_mlflow_adapter.py").resolve()
 
 
 def _iter_python_files() -> list[Path]:
@@ -68,14 +70,28 @@ def test_no_type_ignore_comments() -> None:
                     )
 
 
-def test_no_cloud_vendor_sdks_in_p1_s01() -> None:
-    """Ensure Day-0 P1-S01 code does not import deferred cloud vendor SDKs."""
+def test_cloud_vendor_sdks_isolated_to_cloud_adapter() -> None:
+    """Ensure boto3/botocore are imported ONLY in src/samav/cloud/aws_adapter.py."""
     for py_file in _iter_python_files():
+        resolved = py_file.resolve()
         modules = _extract_imported_modules(py_file)
         for vendor in CLOUD_VENDOR_PREFIXES:
+            if resolved == ALLOWED_BOTO_FILE and vendor in ("boto3", "botocore"):
+                continue
             assert not _has_prefix(modules, vendor), (
-                f"Deferred cloud SDK {vendor!r} imported in {py_file}"
+                f"Cloud SDK {vendor!r} imported outside aws_adapter.py in {py_file}"
             )
+
+
+def test_mlflow_sdk_isolated_to_tracking_adapter() -> None:
+    """Ensure mlflow is imported ONLY in src/samav/tracking/_mlflow_adapter.py."""
+    for py_file in _iter_python_files():
+        if py_file.resolve() == ALLOWED_MLFLOW_FILE:
+            continue
+        modules = _extract_imported_modules(py_file)
+        assert not _has_prefix(modules, "mlflow"), (
+            f"MLflow SDK imported outside _mlflow_adapter.py in {py_file}"
+        )
 
 
 def test_layer_dag_isolation_ast() -> None:
@@ -91,6 +107,8 @@ def test_layer_dag_isolation_ast() -> None:
         src_root / "__init__.py",
         src_root / "config" / "schema.py",
         src_root / "config" / "__init__.py",
+        src_root / "cloud" / "ports.py",
+        src_root / "cloud" / "__init__.py",
     ):
         mods = _extract_imported_modules(hydra_free_file)
         for forbidden in (
@@ -99,6 +117,7 @@ def test_layer_dag_isolation_ast() -> None:
             "samav.config.loader",
             "samav.utils",
             "samav.smoke",
+            "samav.cloud.aws_adapter",
             "scripts",
             "tests",
         ):
@@ -111,18 +130,31 @@ def test_layer_dag_isolation_ast() -> None:
         for forbidden in ("hydra", "samav.config.loader", "samav.smoke", "scripts", "tests"):
             assert not _has_prefix(mods, forbidden), f"{util_file} must not import {forbidden}"
 
+    tracking_client_mods = _extract_imported_modules(src_root / "tracking" / "mlflow_client.py")
+    for forbidden in ("hydra", "samav.config.loader", "samav.smoke", "samav.cloud", "scripts"):
+        assert not _has_prefix(tracking_client_mods, forbidden), (
+            f"mlflow_client.py must not import {forbidden}"
+        )
+
     loader_mods = _extract_imported_modules(src_root / "config" / "loader.py")
     for forbidden in ("samav.utils", "samav.smoke", "scripts", "tests"):
         assert not _has_prefix(loader_mods, forbidden)
 
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
-        for forbidden in ("scripts", "smoke_check", "docker_verify", "tests"):
+        for forbidden in (
+            "scripts",
+            "smoke_check",
+            "docker_verify",
+            "verify_tracking",
+            "control_plane",
+            "tests",
+        ):
             assert not _has_prefix(mods, forbidden), f"{src_file} must not import {forbidden}"
 
 
 def test_runtime_import_isolation_subprocesses() -> None:
-    """Verify importing schema or utils never loads hydra transitively into sys.modules."""
+    """Verify importing schema, utils, cloud ports, or tracking never loads heavy SDKs."""
     schema_probe = subprocess.run(
         [
             sys.executable,
@@ -130,7 +162,9 @@ def test_runtime_import_isolation_subprocesses() -> None:
             (
                 "import sys, samav, samav.config.schema; "
                 "assert 'hydra' not in sys.modules; "
-                "assert 'omegaconf' not in sys.modules"
+                "assert 'omegaconf' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules"
             ),
         ],
         capture_output=True,
@@ -145,7 +179,9 @@ def test_runtime_import_isolation_subprocesses() -> None:
             "-c",
             (
                 "import sys, samav.utils.seed, samav.utils.provenance; "
-                "assert 'hydra' not in sys.modules"
+                "assert 'hydra' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules"
             ),
         ],
         capture_output=True,
@@ -153,3 +189,21 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert utils_probe.returncode == 0, utils_probe.stderr
+
+    cloud_tracking_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.cloud, samav.cloud.ports, samav.tracking.mlflow_client; "
+                "assert 'hydra' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'samav.cloud.aws_adapter' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cloud_tracking_probe.returncode == 0, cloud_tracking_probe.stderr

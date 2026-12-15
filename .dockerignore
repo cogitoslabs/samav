@@ -20,6 +20,14 @@ build
 .specs
 .guidelines
 
+# Infrastructure & DVC local artifacts
+infra/
+.dvc/cache
+.dvc/tmp
+*.tfstate
+*.tfstate.*
+.terraform
+
 # Runtime outputs & tracking
 outputs
 multirun

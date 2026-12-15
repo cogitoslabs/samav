@@ -1,0 +1,24 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S02"
+
+--- OUTPUT ---
+Design review for **P1-S02** is complete and recorded in [P1-S02.md](file:///E:/dev/samav/.sdlc/design_review/P1-S02.md), reviewing [.specs/features/design/P1-S02.md](file:///E:/dev/samav/.specs/features/design/P1-S02.md) against [.specs/current-feature.md](file:///E:/dev/samav/.specs/current-feature.md), [.specs/Phase 1 Implementation Plan.md](file:///E:/dev/samav/.specs/Phase%201%20Implementation%20Plan.md), [.specs/Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md), [.specs/coding-standards.md](file:///E:/dev/samav/.specs/coding-standards.md), and the live `P1-S01` codebase.
+
+### Summary of Findings
+
+- **High (3):**
+  - **D-1:** EC2 Security Group allows HTTPS 443 egress only, blocking outbound DNS (UDP/TCP 53) and breaking SSM Agent registration, S3/KMS calls, and Docker/PyPI pulls.
+  - **D-2:** Missing AL2023 EC2 bootstrap (`user_data` / setup) for Docker, Docker Compose v2, and a `systemd` timer (or `cronie`, omitted on AL2023), plus `backup_pg.sh` does not set `cwd`, `PATH`, or source `.env` for non-interactive execution.
+  - **D-3:** Missing `aws_sns_topic_policy` and KMS key policy statements granting `budgets.amazonaws.com` `sns:Publish` and `kms:GenerateDataKey*`/`kms:Decrypt` for the KMS-encrypted SNS topic.
+- **Medium (5):**
+  - **D-4:** `tests/test_repo_hygiene.py` reading `infra/control-plane/.env.example` will fail in the `container-check` CI job because `.dockerignore` excludes `infra/` and `docker/Dockerfile.base` does not copy it.
+  - **D-5:** `ControlPlaneCloudPort` Protocol methods, DTOs, SSM polling timeouts, S3 SSE-KMS staging upload params, stopped-instance preconditions, and `infra/envs/*` `-var` inputs are unspecified.
+  - **D-6:** `POSTGRES_PASSWORD` generation alphabet is unspecified; raw base64/special chars (`$`, `/`, `@`, `:`, `#`, `%`) will break SQLAlchemy URI or Docker Compose `.env` interpolation (specify `secrets.token_hex(32)`).
+  - **D-7:** `TrackedRunRequest` duplicates `TrackingConfig` (creating config-hash/provenance drift risk), `set_model_alias` `@`-prefix normalization contradicts `alias: ModelAlias` under `mypy --strict`, and `MLFLOW_HTTP_REQUEST_TIMEOUT` scoping + `default_tags` reserved-key checks need clarification.
+  - **D-8:** `test_mlflow_sdk_isolated_to_tracking_adapter()` is undecided on whether `tests/test_mlflow_client.py` can import `mlflow` while `TrackingBackend` has no read-back method for SQLite integration assertions.
+- **Low (1):**
+  - **D-9:** Tighten `types-boto3[ec2,s3,ssm]` extras, tracked `.dvc/config` placeholder URL behavior, Windows SQLite URI percent-encoding + IPv6 `::1` hostname matching, and MLflow 3.18.1 `--allowed-hosts` / `--workers 2` in the build-time spike.
+
+### Final Verdict
+**Needs changes** — address `D-1` through `D-8` (and optionally `D-9`) in [.specs/features/design/P1-S02.md](file:///E:/dev/samav/.specs/features/design/P1-S02.md) via `/feature design-rework P1-S02` before proceeding to build.
+
+STATUS: EXIT 0 (250.3s)

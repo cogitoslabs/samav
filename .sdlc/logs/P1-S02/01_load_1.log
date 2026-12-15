@@ -1,0 +1,16 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature load P1-S02"
+
+--- OUTPUT ---
+Loaded **P1-S02** (*Day-0 Cloud Storage, Data Lineage & Tracking*) following the feature workflow:
+
+1. **Read project context:**
+   - [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md)
+   - [Phase 1 Implementation Plan.md](file:///E:/dev/samav/.specs/Phase%201%20Implementation%20Plan.md)
+   - [coding-standards.md](file:///E:/dev/samav/.specs/coding-standards.md)
+   - [changes.md](file:///E:/dev/samav/.guidelines/changes.md)
+2. **Loaded feature spec:** Copied the full specification from [P1-S02.md](file:///E:/dev/samav/.specs/features/P1-S02.md) into [current-feature.md](file:///E:/dev/samav/.specs/current-feature.md).
+3. **Updated change log:** Added `P1-S02` with status `Loaded` and date `2026-12-15` in [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L6).
+
+Next step: run `/feature design P1-S02` (or `/feature design`) to create the detailed implementation specification.
+
+STATUS: EXIT 0 (102.2s)

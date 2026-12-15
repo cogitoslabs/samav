@@ -6,6 +6,7 @@ from samav.utils.provenance import (
     UNKNOWN_GIT_SHA,
     get_git_sha,
     hash_config,
+    is_git_dirty,
 )
 from samav.utils.seed import SeedReport, create_numpy_rng, set_global_seed
 
@@ -17,5 +18,6 @@ __all__ = [
     "create_numpy_rng",
     "get_git_sha",
     "hash_config",
+    "is_git_dirty",
     "set_global_seed",
 ]

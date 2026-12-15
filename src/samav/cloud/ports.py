@@ -1,0 +1,103 @@
+"""Vendor-agnostic control-plane cloud port and strict Pydantic v2 DTOs."""
+
+from typing import Final, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from samav.config.schema import StrictPath
+
+SSM_COMMAND_TIMEOUT_SECONDS: Final[int] = 300
+SSM_POLL_INTERVAL_SECONDS: Final[float] = 2.0
+SSM_MAX_POLL_ATTEMPTS: Final[int] = 150
+DEPLOY_STAGING_PREFIX: Final[str] = "control-plane-deploy"
+
+InstanceState = Literal[
+    "pending",
+    "running",
+    "stopping",
+    "stopped",
+    "shutting-down",
+    "terminated",
+    "unknown",
+]
+SsmCommandState = Literal["Success", "Failed", "TimedOut", "Cancelled"]
+
+
+class InstanceRef(BaseModel):
+    """Reference to an EC2 control-plane instance in a specific AWS region."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    instance_id: str = Field(pattern=r"^i-[a-f0-9]{8,17}$")
+    region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")
+
+
+class InstanceStatus(BaseModel):
+    """Observed lifecycle state of the control-plane host."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    instance_id: str
+    region: str
+    state: InstanceState
+
+
+class DeployStagingUpload(BaseModel):
+    """Validated specification for uploading a deployment file to encrypted S3 staging."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    bucket: str = Field(min_length=3, max_length=63)
+    key: str = Field(min_length=1, max_length=512)
+    kms_key_arn: str = Field(min_length=20, max_length=256)
+    local_path: StrictPath
+    region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")
+
+
+class SsmCommandRequest(BaseModel):
+    """Validated shell command batch executed remotely over AWS SSM."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    instance: InstanceRef
+    commands: tuple[str, ...] = Field(min_length=1, max_length=64)
+    timeout_seconds: int = Field(
+        default=SSM_COMMAND_TIMEOUT_SECONDS,
+        ge=10,
+        le=SSM_COMMAND_TIMEOUT_SECONDS,
+    )
+
+
+class SsmCommandResult(BaseModel):
+    """Structured result of a completed SSM shell command."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    command_id: str
+    status: SsmCommandState
+    exit_code: int
+    stdout: str
+    stderr: str
+
+
+class ControlPlaneCloudPort(Protocol):
+    """Vendor-agnostic boundary for control-plane lifecycle and SSM deployment."""
+
+    def get_instance_status(self, ref: InstanceRef) -> InstanceStatus: ...
+
+    def start_instance(self, ref: InstanceRef) -> InstanceStatus: ...
+
+    def stop_instance(self, ref: InstanceRef) -> InstanceStatus: ...
+
+    def ensure_ssm_secure_string(
+        self,
+        *,
+        region: str,
+        name: str,
+        kms_key_arn: str,
+        value: str,
+    ) -> bool: ...
+
+    def upload_staging_object(self, upload: DeployStagingUpload) -> str: ...
+
+    def run_ssm_shell_command(self, request: SsmCommandRequest) -> SsmCommandResult: ...

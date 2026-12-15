@@ -27,9 +27,17 @@ REQUIRED_GITIGNORE_PATTERNS = {
     ".env",
     ".env.*",
     "!.env.example",
+    "!infra/control-plane/.env.example",
+    "infra/control-plane/.env",
     "*.pem",
     "*.key",
     ".aws/",
+    "*.tfstate",
+    "*.tfstate.*",
+    ".terraform/",
+    ".dvc/config.local",
+    ".dvc/tmp/",
+    ".dvc/cache/",
 }
 
 REQUIRED_DOCKERIGNORE_PATTERNS = {
@@ -39,6 +47,12 @@ REQUIRED_DOCKERIGNORE_PATTERNS = {
     ".sdlc",
     ".specs",
     ".guidelines",
+    "infra/",
+    ".dvc/cache",
+    ".dvc/tmp",
+    "*.tfstate",
+    "*.tfstate.*",
+    ".terraform",
     ".env",
     "!.env.example",
     "*.pem",
@@ -67,6 +81,19 @@ def _non_comment_lines(path: Path) -> set[str]:
     }
 
 
+def _parse_env_file(path: Path) -> dict[str, str]:
+    """Parse key=value pairs from a dotenv template file."""
+    parsed: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        key, sep, value = line.partition("=")
+        assert sep == "=", f"Malformed dotenv line in {path}: {raw_line!r}"
+        parsed[key.strip()] = value.strip()
+    return parsed
+
+
 def test_gitignore_and_dockerignore_contain_required_guards() -> None:
     """Static hygiene check runnable inside slim containers without git installed."""
     gitignore_lines = _non_comment_lines(REPO_ROOT / ".gitignore")
@@ -88,19 +115,37 @@ def test_env_example_contains_no_real_secrets() -> None:
         "SAMAV_DATA_DIR": {"./data"},
         "SAMAV_OUTPUT_DIR": {"./outputs"},
         "SAMAV_GIT_SHA": {""},
+        "SAMAV_ENV": {"dev"},
+        "SAMAV_MLFLOW_TRACKING_URI": {"http://127.0.0.1:5000"},
+        "SAMAV_MLFLOW_EXPERIMENT": {"samav-phase1"},
+        "SAMAV_MODEL_ALIAS": {"candidate"},
+        "SAMAV_MLFLOW_TIMEOUT_SEC": {"30"},
     }
-    parsed: dict[str, str] = {}
-    for raw_line in (REPO_ROOT / ".env.example").read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if not line or line.startswith("#"):
-            continue
-        key, sep, value = line.partition("=")
-        assert sep == "="
-        parsed[key.strip()] = value.strip()
-
+    parsed = _parse_env_file(REPO_ROOT / ".env.example")
     assert set(parsed.keys()) == set(safe_defaults.keys())
     for key, allowed in safe_defaults.items():
         assert parsed[key] in allowed, f"Unexpected non-placeholder value for {key}: {parsed[key]}"
+
+
+def test_control_plane_env_example_contains_no_real_secrets() -> None:
+    """Verify infra/control-plane/.env.example contains zero secrets when infra/ exists."""
+    infra_dir = REPO_ROOT / "infra"
+    if not infra_dir.is_dir():
+        pytest.skip("infra/ directory omitted in slim container builds")
+
+    safe_defaults = {
+        "POSTGRES_DB": {"mlflow"},
+        "POSTGRES_USER": {"mlflow"},
+        "POSTGRES_PASSWORD": {""},
+        "MLFLOW_PORT": {"5000"},
+        "MLOPS_S3_BUCKET": {""},
+        "KMS_KEY_ARN": {""},
+        "AWS_REGION": {"us-east-1"},
+    }
+    parsed = _parse_env_file(infra_dir / "control-plane" / ".env.example")
+    assert set(parsed.keys()) == set(safe_defaults.keys())
+    for key, allowed in safe_defaults.items():
+        assert parsed[key] in allowed, f"Unexpected value in control-plane .env.example: {key}"
 
 
 def test_gitignore_sandbox_blocks_biosignals_artifacts_and_secrets(tmp_path: Path) -> None:
@@ -112,6 +157,11 @@ def test_gitignore_sandbox_blocks_biosignals_artifacts_and_secrets(tmp_path: Pat
     sandbox.mkdir()
     shutil.copy2(REPO_ROOT / ".gitignore", sandbox / ".gitignore")
     shutil.copy2(REPO_ROOT / ".env.example", sandbox / ".env.example")
+    (sandbox / "infra" / "control-plane").mkdir(parents=True)
+    (sandbox / "infra" / "control-plane" / ".env.example").write_text(
+        "POSTGRES_PASSWORD=\n",
+        encoding="utf-8",
+    )
     (sandbox / "data" / "sub").mkdir(parents=True)
     (sandbox / "data" / ".gitkeep").write_text("", encoding="utf-8")
     (sandbox / ".aws").mkdir()
@@ -128,9 +178,16 @@ def test_gitignore_sandbox_blocks_biosignals_artifacts_and_secrets(tmp_path: Pat
         "model.pt",
         "model.onnx",
         ".env",
+        "infra/control-plane/.env",
         "id.pem",
         "api.key",
         ".aws/credentials",
+        "infra/envs/dev/terraform.tfstate",
+        "infra/envs/dev/terraform.tfstate.backup",
+        "infra/envs/dev/.terraform/provider",
+        ".dvc/config.local",
+        ".dvc/tmp/lock",
+        ".dvc/cache/ab/1234",
     ]
     for rel_path in dummy_ignored_paths:
         target = sandbox / rel_path
@@ -147,7 +204,12 @@ def test_gitignore_sandbox_blocks_biosignals_artifacts_and_secrets(tmp_path: Pat
         text=True,
     )
     reported = {line[3:].strip() for line in status.stdout.splitlines() if line.strip()}
-    assert reported == {".gitignore", ".env.example", "data/.gitkeep"}
+    assert reported == {
+        ".gitignore",
+        ".env.example",
+        "data/.gitkeep",
+        "infra/control-plane/.env.example",
+    }
 
     for rel_path in dummy_ignored_paths:
         ignored_check = subprocess.run(
@@ -161,7 +223,11 @@ def test_gitignore_sandbox_blocks_biosignals_artifacts_and_secrets(tmp_path: Pat
         rule_part = ignored_check.stdout.strip().split("\t", maxsplit=1)[0].split(":", 2)[-1]
         assert not rule_part.startswith("!"), f"Expected {rel_path} to be ignored, got {rule_part}"
 
-    for tracked_template in (".env.example", "data/.gitkeep"):
+    for tracked_template in (
+        ".env.example",
+        "data/.gitkeep",
+        "infra/control-plane/.env.example",
+    ):
         kept_check = subprocess.run(
             ["git", "check-ignore", "-v", tracked_template],
             cwd=sandbox,

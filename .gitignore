@@ -22,9 +22,19 @@ multirun/
 .env
 .env.*
 !.env.example
+!infra/control-plane/.env.example
+infra/control-plane/.env
 *.pem
 *.key
 .aws/
+
+# Terraform & DVC local state/caches
+*.tfstate
+*.tfstate.*
+.terraform/
+.dvc/config.local
+.dvc/tmp/
+.dvc/cache/
 
 # Python, virtualenvs, and tool caches
 .venv/

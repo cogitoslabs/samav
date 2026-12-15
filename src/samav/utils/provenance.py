@@ -29,14 +29,8 @@ def _format_sha(sha: str, *, short: bool) -> str:
     return normalized[:7] if short else normalized
 
 
-def get_git_sha(
-    repo_path: Path | None = None,
-    *,
-    short: bool = False,
-    env: Mapping[str, str] | None = None,
-    timeout_seconds: float = GIT_COMMAND_TIMEOUT_SECONDS,
-) -> str:
-    """Resolve the current Git SHA from env overrides or the SAMAV repository root."""
+def _validate_timeout_seconds(timeout_seconds: float) -> None:
+    """Ensure git command timeout is a finite positive number (rejecting booleans)."""
     if (
         isinstance(timeout_seconds, bool)
         or not isinstance(timeout_seconds, (int, float))
@@ -45,6 +39,32 @@ def get_git_sha(
     ):
         msg = f"timeout_seconds must be a finite positive number, got {timeout_seconds!r}"
         raise ProvenanceError(msg)
+
+
+def _resolve_git_repo_dir(repo_path: Path | None) -> Path | None:
+    """Resolve a valid directory containing the target Git repository, or None."""
+    if repo_path is not None:
+        target_dir = repo_path
+    else:
+        repo_candidate = Path(__file__).resolve().parents[3]
+        if not (repo_candidate / ".git").exists():
+            return None
+        target_dir = repo_candidate
+
+    if not target_dir.is_dir():
+        return None
+    return target_dir
+
+
+def get_git_sha(
+    repo_path: Path | None = None,
+    *,
+    short: bool = False,
+    env: Mapping[str, str] | None = None,
+    timeout_seconds: float = GIT_COMMAND_TIMEOUT_SECONDS,
+) -> str:
+    """Resolve the current Git SHA from env overrides or the SAMAV repository root."""
+    _validate_timeout_seconds(timeout_seconds)
 
     active_env: Mapping[str, str] = env if env is not None else os.environ
     for env_key in ("SAMAV_GIT_SHA", "GITHUB_SHA"):
@@ -56,15 +76,8 @@ def get_git_sha(
                 raise ProvenanceError(msg)
             return _format_sha(candidate_sha, short=short)
 
-    if repo_path is not None:
-        target_dir = repo_path
-    else:
-        repo_candidate = Path(__file__).resolve().parents[3]
-        if not (repo_candidate / ".git").exists():
-            return UNKNOWN_GIT_SHA
-        target_dir = repo_candidate
-
-    if not target_dir.is_dir():
+    target_dir = _resolve_git_repo_dir(repo_path)
+    if target_dir is None:
         return UNKNOWN_GIT_SHA
 
     try:
@@ -84,6 +97,35 @@ def get_git_sha(
         return _format_sha(stdout_sha, short=short)
 
     return UNKNOWN_GIT_SHA
+
+
+def is_git_dirty(
+    repo_path: Path | None = None,
+    *,
+    timeout_seconds: float = GIT_COMMAND_TIMEOUT_SECONDS,
+) -> bool | None:
+    """Return True if working tree has uncommitted changes, False if clean, None if unavailable."""
+    _validate_timeout_seconds(timeout_seconds)
+
+    target_dir = _resolve_git_repo_dir(repo_path)
+    if target_dir is None or not (target_dir / ".git").exists():
+        return None
+
+    try:
+        proc = subprocess.run(
+            ["git", "status", "--porcelain"],
+            cwd=target_dir,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout_seconds,
+        )
+    except (FileNotFoundError, OSError, subprocess.TimeoutExpired):
+        return None
+
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() != ""
 
 
 def _assert_max_depth(value: object, *, depth: int = 0) -> None:

@@ -1,0 +1,19 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S02"
+
+--- OUTPUT ---
+Design specification for **`P1-S02`** (`Day-0 Cloud Storage, Data Lineage & Tracking`) is complete.
+
+### Files Created / Updated
+- [P1-S02.md](file:///E:/dev/samav/.specs/features/design/P1-S02.md) — Full implementation design specification covering:
+  - **Verified External Contracts (2026-12-15):** Terraform `1.17.0` (`>=1.16.0`, `use_lockfile = true`), `hashicorp/aws` `6.75.0` (`~> 6.0`), `hashicorp/setup-terraform` `v4.0.1`, `mlflow` `3.18.1`, `dvc` `3.67.1` / `dvc-s3` `3.3.0`, `boto3` `1.45.0` / `types-boto3` `1.44.23`, `psycopg2-binary` `2.9.13` (`aarch64` wheel verified), and `postgres:18.7-alpine` (multi-arch `arm64`, PG 18 `/var/lib/postgresql` mount).
+  - **Modular Multi-Env Terraform (`infra/`):** `infra/bootstrap/` (state bucket + shared raw dataset bucket), reusable `infra/modules/storage/` and `infra/modules/control_plane/`, and isolated `infra/envs/{dev,qa,prod}/` stacks with KMS-encrypted S3, TLS+KMS bucket policies, zero-ingress SG, IMDSv2 `t4g.medium` EC2, and AWS Budgets + SNS alert.
+  - **Control Plane (`infra/control-plane/`):** Multi-arch non-root `Dockerfile.mlflow`, `docker-compose.yml` bound strictly to `127.0.0.1:5000`, `.env.example`, and atomic SSE-KMS `backup_pg.sh`.
+  - **Strict Typing & Provider Isolation:** `TrackingConfig` + `configs/tracking/mlflow.yaml` (backward-compatible with `P1-S01` fixtures and 1-to-1 `.env.example` parity), `is_git_dirty()` in `provenance.py`, `mlflow` isolated to `src/samav/tracking/_mlflow_adapter.py`, and `boto3` isolated to `src/samav/cloud/aws_adapter.py` (enforced by updated AST boundary tests).
+  - **Zero-Manual-Lookup CLIs:** `scripts/control_plane.py` (`bootstrap`, `apply`, `sync-dvc`, `deploy-stack`, `start`, `stop`, `status`, `tunnel` with `--dry-run` and non-dev safety guard) and `scripts/verify_tracking.py` (`--local` offline SQLite mode + remote smoke mode).
+  - **Offline Tests & CI:** Offline test plan for `test_mlflow_client.py`, `test_control_plane.py`, and updated hygiene/boundary/config tests, plus verbatim quality gate (`uv run ruff check . && uv run mypy && uv run pytest`) and zero-credential Terraform/DVC/Compose CI checks.
+- [changes.md](file:///E:/dev/samav/.guidelines/changes.md) — Updated `P1-S02` status to `Design Completed` (`2026-12-15`).
+
+### Next Step
+Run `/feature design-review P1-S02` to review the design before starting implementation.
+
+STATUS: EXIT 0 (337.9s)
