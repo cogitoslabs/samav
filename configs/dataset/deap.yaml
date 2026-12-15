@@ -1,0 +1,74 @@
+name: deap
+version: v1
+sample_rate_hz: 128
+expected_subjects: 32
+min_synthetic_subjects: 2
+max_synthetic_subjects: 32
+expected_trials_per_subject: 40
+expected_samples_per_trial: 8064
+baseline_sec: 3
+trial_sec: 60
+window_sec: 30
+step_sec: 10
+sam_min: 1.0
+sam_max: 9.0
+sam_cutoff: 5.0
+sam_high_inclusive: true
+neutral_band_low: 4.5
+neutral_band_high: 5.5
+flatline_std_epsilon: 1.0e-12
+require_stimulus_mapping: true
+ratings_match_atol: 1.0e-4
+raw_subdir: raw/deap
+processed_subdir: processed/deap
+synthetic_raw_subdir: synthetic/raw/deap
+synthetic_processed_subdir: synthetic/processed/deap
+raw_s3_prefix: deap/raw/v1
+max_zip_members: 64
+max_zip_member_bytes: 209715200
+max_zip_total_bytes: 4294967296
+max_manifest_bytes: 2097152
+download_timeout_seconds: 60
+dvc_status_timeout_seconds: 15
+terraform_timeout_seconds: 30
+lock_timeout_seconds: 10
+stale_lock_ttl_seconds: 3600
+ui_waveform_cache_entries: 4
+allowed_download_hosts:
+  - www.eecs.qmul.ac.uk
+  - eecs.qmul.ac.uk
+channels:
+  - { raw_index: 0, name: Fp1, modality: eeg }
+  - { raw_index: 1, name: AF3, modality: eeg }
+  - { raw_index: 2, name: F3, modality: eeg }
+  - { raw_index: 3, name: F7, modality: eeg }
+  - { raw_index: 4, name: FC5, modality: eeg }
+  - { raw_index: 5, name: FC1, modality: eeg }
+  - { raw_index: 6, name: C3, modality: eeg }
+  - { raw_index: 7, name: T7, modality: eeg }
+  - { raw_index: 8, name: CP5, modality: eeg }
+  - { raw_index: 9, name: CP1, modality: eeg }
+  - { raw_index: 10, name: P3, modality: eeg }
+  - { raw_index: 11, name: P7, modality: eeg }
+  - { raw_index: 12, name: PO3, modality: eeg }
+  - { raw_index: 13, name: O1, modality: eeg }
+  - { raw_index: 14, name: Oz, modality: eeg }
+  - { raw_index: 15, name: Pz, modality: eeg }
+  - { raw_index: 16, name: Fp2, modality: eeg }
+  - { raw_index: 17, name: AF4, modality: eeg }
+  - { raw_index: 18, name: Fz, modality: eeg }
+  - { raw_index: 19, name: F4, modality: eeg }
+  - { raw_index: 20, name: F8, modality: eeg }
+  - { raw_index: 21, name: FC6, modality: eeg }
+  - { raw_index: 22, name: FC2, modality: eeg }
+  - { raw_index: 23, name: Cz, modality: eeg }
+  - { raw_index: 24, name: C4, modality: eeg }
+  - { raw_index: 25, name: T8, modality: eeg }
+  - { raw_index: 26, name: CP6, modality: eeg }
+  - { raw_index: 27, name: CP2, modality: eeg }
+  - { raw_index: 28, name: P4, modality: eeg }
+  - { raw_index: 29, name: P8, modality: eeg }
+  - { raw_index: 30, name: PO4, modality: eeg }
+  - { raw_index: 31, name: O2, modality: eeg }
+  - { raw_index: 36, name: EDA, modality: eda }
+  - { raw_index: 38, name: PPG, modality: ppg }

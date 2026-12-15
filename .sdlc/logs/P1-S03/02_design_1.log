@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S03"
+
+--- OUTPUT ---
+Design specification for **P1-S03 (DEAP Canonicalization & Label Mapping)** is complete.
+
+### Updated Files
+- [P1-S03.md](file:///E:/dev/samav/.specs/features/design/P1-S03.md) — Detailed design specification covering:
+  - **Architecture & Boundaries:** Thin `DatasetAdapter` protocol (`samav.data.base`), dataset-agnostic `windowing.py` / `labels.py` / `concordance.py` / `verifier.py`, `ObjectStoragePort` in `samav.cloud.ports` implemented by `AwsObjectStorageAdapter` in `samav.cloud.aws_adapter` (preserving strict `boto3`/`mlflow` isolation and `mypy --strict` without `# type: ignore`).
+  - **Explicit Data Contracts:** Single-source-of-truth `configs/dataset/deap.yaml`, per-subject `float32` `.npz` archives (`(40, 34, 8064)`, `[0:384]` baseline preserved), 26-column PyArrow `manifest.parquet` (`< 2 MB`, `5,120` rows, `audit_*` evaluation-only LOSO median concordance), `provenance.json`, and `audit_report.json`.
+  - **Security, Bounds & Zero-Manual-Lookup:** Restricted `pickle.Unpickler` for DEAP `.dat` files, Zip Slip/Zip Bomb guards, HTTPS + allowlisted-host/redirect enforcement for env-authenticated downloads, streaming per-subject atomic writes with stale-file cleanup and lockfile, and automatic Terraform bootstrap output resolution for raw S3 bucket/KMS key.
+  - **CLI, UI & MLOps:** Installable `samav` Typer + Rich CLI (`samav data run deap`, `samav data verify deap`, `samav ui`), Streamlit + Plotly `01_deap_inspector.py` under `[dependency-groups] ui`, `dvc.yaml` stage, `dev` MLflow audit logging, and offline `moto`/synthetic CI tests.
+- [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L7) — Updated `P1-S03` status to `Design Completed` (`2026-12-15`).
+
+### Next Step
+Run `/feature design-review P1-S03` to review the design before implementation.
+
+STATUS: EXIT 0 (315.6s)

@@ -18,6 +18,7 @@ from samav.cloud.ports import (
     InstanceRef,
     InstanceState,
     InstanceStatus,
+    S3ObjectUploadRequest,
     SsmCommandRequest,
     SsmCommandResult,
     SsmCommandState,
@@ -262,3 +263,66 @@ class AwsControlPlaneAdapter:
             f"within {max_attempts} poll attempts"
         )
         raise CloudInfraError(msg)
+
+
+class AwsObjectStorageAdapter:
+    """AWS boto3 S3 implementation of ObjectStoragePort with SSE-KMS and SHA-256 metadata."""
+
+    def _s3(self, region: str) -> "S3Client":
+        return boto3.client("s3", region_name=region)
+
+    def head_object_sha256(
+        self,
+        bucket: str,
+        key: str,
+        *,
+        region: str,
+    ) -> str | None:
+        """Return remote sha256 object metadata if present, else None on 404/NoSuchKey."""
+        try:
+            resp = self._s3(region).head_object(Bucket=bucket, Key=key)
+        except ClientError as exc:
+            error_code = str(exc.response.get("Error", {}).get("Code", ""))
+            if error_code in {"404", "NoSuchKey", "NotFound"}:
+                return None
+            msg = f"Failed to head s3://{bucket}/{key} in {region}: {exc}"
+            raise CloudInfraError(msg) from exc
+        except BotoCoreError as exc:
+            msg = f"Failed to head s3://{bucket}/{key} in {region}: {exc}"
+            raise CloudInfraError(msg) from exc
+
+        metadata = resp.get("Metadata", {})
+        digest = metadata.get("sha256")
+        if isinstance(digest, str) and digest:
+            return digest.lower()
+        return None
+
+    def upload_object_kms(self, request: S3ObjectUploadRequest) -> str:
+        """Upload a local file to S3 with managed multipart, SSE-KMS, and sha256 metadata."""
+        if not request.local_path.is_file():
+            msg = f"Upload file does not exist: {request.local_path}"
+            raise CloudInfraError(msg)
+        size_bytes = request.local_path.stat().st_size
+        if size_bytes > request.max_bytes:
+            msg = (
+                f"Upload file {request.local_path} exceeds max_bytes "
+                f"({size_bytes} > {request.max_bytes})"
+            )
+            raise CloudInfraError(msg)
+
+        try:
+            self._s3(request.region).upload_file(
+                Filename=str(request.local_path),
+                Bucket=request.bucket,
+                Key=request.key,
+                ExtraArgs={
+                    "ServerSideEncryption": "aws:kms",
+                    "SSEKMSKeyId": request.kms_key_arn,
+                    "Metadata": {"sha256": request.sha256},
+                },
+            )
+        except (ClientError, BotoCoreError, OSError) as exc:
+            msg = f"Failed to upload s3://{request.bucket}/{request.key}: {exc}"
+            raise CloudInfraError(msg) from exc
+
+        return f"s3://{request.bucket}/{request.key}"

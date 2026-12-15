@@ -2,15 +2,14 @@
   "agents": {
     "carbon": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
     "neon": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "hydrogen": "agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p \"{prompt}\"",
-    "sonnet": "agy --model claude-sonnet-5-5-high --effort high --dangerously-skip-permissions -p \"{prompt}\""
+    "hydrogen": "agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
+    "sonnet": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\""
   },
   "task_agents": {
-    "01_load": "hydrogen",
     "02_design": "neon",
     "03_design_review": "sonnet",
     "04a_design_rework": "neon",
-    "04b_design_rework_verify": "sonnet",
+    "04b_design_rework_verify": "neon",
     "05_build": "hydrogen",
     "06a_test": "hydrogen",
     "06c_test_rework": "hydrogen",
@@ -24,6 +23,7 @@
     "11_doc_rework": "hydrogen",
     "12_doc_rework_verify": "hydrogen"
   },
+  "load_cmd": "python .sdlc/load_feature.py {feature}",
   "test_cmd": "uv run ruff check . && uv run mypy && uv run pytest",
   "timeout_sec": 900,
   "enable_git_checkpoints": true,
@@ -37,7 +37,6 @@
     "doc_review_file": ".sdlc/doc_review/{feature}.md"
   },
   "prompts": {
-    "01_load": "/feature load {feature}",
     "02_design": "/feature design {feature}",
     "03_design_review": "/feature design-review {feature}",
     "04a_design_rework": "/feature design-rework {feature}",
@@ -48,7 +47,7 @@
     "06d_test_rework_verify": "/feature test-rework-verify {feature}",
     "07_build_review": "/feature build-review {feature}",
     "08a_build_rework": "/feature build-rework {feature}",
-    "08b_retest": "/feature test {feature}",
+    "08b_retest": "/feature retest {feature}",
     "08d_build_rework_verify": "/feature build-rework-verify {feature}",
     "09_doc": "/feature doc {feature}",
     "10_doc_review": "/feature doc-review {feature}",
@@ -58,6 +57,7 @@
   "steps": {
     "01_load": {
       "phase": "Phase 1: Design",
+      "cmd": "load_cmd",
       "flag": "context_ready",
       "next": "02_design"
     },

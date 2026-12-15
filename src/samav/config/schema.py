@@ -1,11 +1,11 @@
 """Strict Pydantic v2 configuration schemas and domain bounds for SAMAV."""
 
 import re
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Final, Literal
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 SCHEMA_VERSION: Final[str] = "1.0"
 MIN_SEED: Final[int] = 0
@@ -26,6 +26,11 @@ _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", ":
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 SamavEnv = Literal["dev", "qa", "prod"]
 ModelAlias = Literal["candidate", "staging", "champion"]
+Modality = Literal["eeg", "eda", "ppg"]
+
+_HOSTNAME_REGEX: Final[re.Pattern[str]] = re.compile(
+    r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
+)
 
 ENV_DEFAULT_ALIAS: Final[dict[SamavEnv, ModelAlias]] = {
     "dev": "candidate",
@@ -56,6 +61,195 @@ def _parse_strict_path(value: object) -> Path:
 
 
 StrictPath = Annotated[Path, BeforeValidator(_parse_strict_path)]
+
+
+def _strict_sequence_to_tuple(value: object) -> object:
+    """Accept only list or tuple (rejecting str/bytes/mapping) and return an immutable tuple."""
+    if isinstance(value, (list, tuple)):
+        return tuple(value)
+    msg = f"Expected list or tuple, got {type(value).__name__}"
+    raise ValueError(msg)
+
+
+def _validate_safe_rel_posix_path(value: str, *, field_name: str) -> str:
+    """Validate a safe relative POSIX path with no leading slash, '..', or control chars."""
+    if not value or not value.strip():
+        msg = f"{field_name} must be non-empty"
+        raise ValueError(msg)
+    if "\x00" in value or any(ord(ch) < 32 for ch in value):
+        msg = f"{field_name} must not contain null bytes or control characters"
+        raise ValueError(msg)
+    if "\\" in value or value.startswith("/"):
+        msg = f"{field_name} must be a relative POSIX path, got {value!r}"
+        raise ValueError(msg)
+    parts = PurePosixPath(value).parts
+    if not parts or any(part in ("..", "") for part in parts):
+        msg = f"{field_name} must not contain traversal segments, got {value!r}"
+        raise ValueError(msg)
+    return value.strip("/")
+
+
+class DatasetChannelSpec(BaseModel):
+    """Single canonical channel mapping entry from raw index to named modality."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    raw_index: int = Field(ge=0)
+    name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    modality: Modality
+
+
+class DatasetConfig(BaseModel):
+    """Dataset canonicalization, label mapping, and security bounds configuration."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    version: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    sample_rate_hz: int = Field(ge=1)
+    expected_subjects: int = Field(ge=2)
+    min_synthetic_subjects: int = Field(ge=2)
+    max_synthetic_subjects: int = Field(ge=2)
+    expected_trials_per_subject: int = Field(ge=1)
+    expected_samples_per_trial: int = Field(ge=1)
+    baseline_sec: int = Field(ge=0)
+    trial_sec: int = Field(ge=1)
+    window_sec: int = Field(ge=1)
+    step_sec: int = Field(ge=1)
+    sam_min: float
+    sam_max: float
+    sam_cutoff: float
+    sam_high_inclusive: bool
+    neutral_band_low: float
+    neutral_band_high: float
+    flatline_std_epsilon: float = Field(gt=0.0)
+    require_stimulus_mapping: bool
+    ratings_match_atol: float = Field(gt=0.0)
+    raw_subdir: str
+    processed_subdir: str
+    synthetic_raw_subdir: str
+    synthetic_processed_subdir: str
+    raw_s3_prefix: str
+    max_zip_members: int = Field(ge=1)
+    max_zip_member_bytes: int = Field(ge=1)
+    max_zip_total_bytes: int = Field(ge=1)
+    max_manifest_bytes: int = Field(ge=1024)
+    download_timeout_seconds: int = Field(ge=1)
+    dvc_status_timeout_seconds: int = Field(ge=1)
+    terraform_timeout_seconds: int = Field(ge=1)
+    lock_timeout_seconds: int = Field(ge=1)
+    stale_lock_ttl_seconds: int = Field(ge=1)
+    ui_waveform_cache_entries: int = Field(ge=1)
+    allowed_download_hosts: Annotated[
+        tuple[str, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    channels: Annotated[
+        tuple[DatasetChannelSpec, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "DatasetConfig":
+        """Enforce temporal, label, channel, host, path, and operational bound invariants."""
+        if self.expected_samples_per_trial % self.sample_rate_hz != 0:
+            msg = "expected_samples_per_trial must be an exact multiple of sample_rate_hz"
+            raise ValueError(msg)
+        total_sec = self.expected_samples_per_trial // self.sample_rate_hz
+        if self.baseline_sec + self.trial_sec != total_sec:
+            msg = (
+                f"baseline_sec ({self.baseline_sec}) + trial_sec ({self.trial_sec}) "
+                f"must equal {total_sec}"
+            )
+            raise ValueError(msg)
+        if self.window_sec > self.trial_sec:
+            msg = "window_sec must be <= trial_sec"
+            raise ValueError(msg)
+        if (self.trial_sec - self.window_sec) % self.step_sec != 0:
+            msg = "(trial_sec - window_sec) must be evenly divisible by step_sec"
+            raise ValueError(msg)
+        if not (
+            2
+            <= self.min_synthetic_subjects
+            <= self.max_synthetic_subjects
+            <= self.expected_subjects
+        ):
+            msg = (
+                "Must satisfy 2 <= min_synthetic_subjects <= "
+                "max_synthetic_subjects <= expected_subjects"
+            )
+            raise ValueError(msg)
+        if not (
+            self.sam_min
+            < self.neutral_band_low
+            <= self.sam_cutoff
+            <= self.neutral_band_high
+            < self.sam_max
+        ):
+            msg = (
+                "Must satisfy sam_min < neutral_band_low <= sam_cutoff <= "
+                "neutral_band_high < sam_max"
+            )
+            raise ValueError(msg)
+        if self.max_zip_total_bytes < self.max_zip_member_bytes:
+            msg = "max_zip_total_bytes must be >= max_zip_member_bytes"
+            raise ValueError(msg)
+        if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
+            msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
+            raise ValueError(msg)
+
+        for field_name in (
+            "raw_subdir",
+            "processed_subdir",
+            "synthetic_raw_subdir",
+            "synthetic_processed_subdir",
+            "raw_s3_prefix",
+        ):
+            _validate_safe_rel_posix_path(getattr(self, field_name), field_name=field_name)
+
+        if self.synthetic_raw_subdir == self.raw_subdir:
+            msg = "synthetic_raw_subdir must differ from raw_subdir"
+            raise ValueError(msg)
+        if self.synthetic_processed_subdir == self.processed_subdir:
+            msg = "synthetic_processed_subdir must differ from processed_subdir"
+            raise ValueError(msg)
+
+        if not self.channels:
+            msg = "channels must be non-empty"
+            raise ValueError(msg)
+        seen_indices: set[int] = set()
+        seen_names: set[str] = set()
+        for ch in self.channels:
+            if ch.raw_index in seen_indices:
+                msg = f"Duplicate channel raw_index: {ch.raw_index}"
+                raise ValueError(msg)
+            if ch.name in seen_names:
+                msg = f"Duplicate channel name: {ch.name!r}"
+                raise ValueError(msg)
+            seen_indices.add(ch.raw_index)
+            seen_names.add(ch.name)
+
+        if not self.allowed_download_hosts:
+            msg = "allowed_download_hosts must be non-empty"
+            raise ValueError(msg)
+        for host in self.allowed_download_hosts:
+            if not _HOSTNAME_REGEX.fullmatch(host):
+                msg = (
+                    f"Invalid allowed_download_hosts entry {host!r}: "
+                    "expected lowercase hostname without scheme or path"
+                )
+                raise ValueError(msg)
+        return self
 
 
 class PathsConfig(BaseModel):
@@ -209,3 +403,4 @@ class SamavConfig(BaseModel):
     paths: PathsConfig
     experiment: ExperimentConfig
     tracking: TrackingConfig | None = None
+    dataset: DatasetConfig | None = None

@@ -17,6 +17,7 @@ CLOUD_VENDOR_PREFIXES = (
     "azure",
 )
 ALLOWED_BOTO_FILE = (REPO_ROOT / "src" / "samav" / "cloud" / "aws_adapter.py").resolve()
+ALLOWED_BOTO_TEST_FILE = (REPO_ROOT / "tests" / "test_deap_ingest.py").resolve()
 ALLOWED_MLFLOW_FILE = (REPO_ROOT / "src" / "samav" / "tracking" / "_mlflow_adapter.py").resolve()
 
 
@@ -71,12 +72,14 @@ def test_no_type_ignore_comments() -> None:
 
 
 def test_cloud_vendor_sdks_isolated_to_cloud_adapter() -> None:
-    """Ensure boto3/botocore are imported ONLY in src/samav/cloud/aws_adapter.py."""
+    """Ensure boto3/botocore are imported ONLY in aws_adapter.py (and moto test setup)."""
     for py_file in _iter_python_files():
         resolved = py_file.resolve()
         modules = _extract_imported_modules(py_file)
         for vendor in CLOUD_VENDOR_PREFIXES:
             if resolved == ALLOWED_BOTO_FILE and vendor in ("boto3", "botocore"):
+                continue
+            if resolved == ALLOWED_BOTO_TEST_FILE and vendor == "boto3":
                 continue
             assert not _has_prefix(modules, vendor), (
                 f"Cloud SDK {vendor!r} imported outside aws_adapter.py in {py_file}"
@@ -139,6 +142,40 @@ def test_layer_dag_isolation_ast() -> None:
     loader_mods = _extract_imported_modules(src_root / "config" / "loader.py")
     for forbidden in ("samav.utils", "samav.smoke", "scripts", "tests"):
         assert not _has_prefix(loader_mods, forbidden)
+
+    data_core_files = [
+        src_root / "data" / "schemas.py",
+        src_root / "data" / "base.py",
+        src_root / "data" / "windowing.py",
+        src_root / "data" / "labels.py",
+        src_root / "data" / "concordance.py",
+        src_root / "data" / "verifier.py",
+        src_root / "data" / "adapters" / "deap.py",
+        src_root / "data" / "adapters" / "deap_synthetic.py",
+    ]
+    for data_file in data_core_files:
+        mods = _extract_imported_modules(data_file)
+        for forbidden in (
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{data_file} must not import {forbidden}"
+
+    for non_ui_file in [
+        *sorted((src_root / "data").rglob("*.py")),
+        *sorted((src_root / "cli").rglob("*.py")),
+    ]:
+        mods = _extract_imported_modules(non_ui_file)
+        for forbidden in ("streamlit", "plotly"):
+            assert not _has_prefix(mods, forbidden), f"{non_ui_file} must not import {forbidden}"
 
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
@@ -207,3 +244,23 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert cloud_tracking_probe.returncode == 0, cloud_tracking_probe.stderr
+
+    data_core_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.data.schemas, samav.data.base, "
+                "samav.data.windowing, samav.data.labels, samav.data.concordance; "
+                "assert 'hydra' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert data_core_probe.returncode == 0, data_core_probe.stderr

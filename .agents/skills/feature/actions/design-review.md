@@ -3,14 +3,13 @@
 Critically reviews the feature design specification and records structured feedback for tracking and verification.
 
 ## Inputs
-- `.specs/Architecture Specification - Phase 1.md`
-- `.specs/Implementation Plan - Phase 1.md`
+- Relevant sections of `.specs/Solution Specificaiton.md` and `.specs/Phase 1 Implementation Plan.md` (search by heading/story ID; avoid full file reads)
 - `.specs/coding-standards.md`
 - `.specs/current-feature.md`
 - `.specs/features/design/[feature-name].md`
 
 ## Steps
-1. Read all inputs above to understand the system architecture, feature scope, and acceptance criteria.
+1. Read `.specs/current-feature.md`, `.specs/features/design/[feature-name].md`, `.specs/coding-standards.md`, and only the relevant sections of the Solution Spec / Implementation Plan.
 2. Review `.specs/features/design/[feature-name].md` against:
    - **Spec Alignment & Verified Contracts:** All requirements, error paths, and edge cases covered; external APIs/formats/library behavior verified or flagged as a spike; deviations recorded in a Decision Table.
    - **Data Contracts & Drift Protection:** Persisted/API schemas, keys, units, tie-breaking, and date/scope semantics enumerated; mirrors between layers protected by contract/drift tests.

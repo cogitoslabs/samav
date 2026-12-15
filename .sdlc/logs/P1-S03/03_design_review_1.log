@@ -1,0 +1,19 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S03"
+
+--- OUTPUT ---
+Now the design doc and existing review state.
+I reviewed the P1-S03 design and wrote the findings to [P1-S03.md](file:///E:/dev/samav/.sdlc/design_review/P1-S03.md). The verdict is **Needs changes**: the review found 1 high, 6 medium and 4 low issues. All are marked open.
+
+- **High, D-1:** The design assumes DEAP trials are stored in `Experiment_id` order (1–40), with no source or spike. I believe they are in per-subject presentation order, with the mapping only in `participant_ratings.csv`. I'm going from memory and did not confirm this against the official DEAP files. If the order differs, `stimulus_id`, the concordance fields and P1-S04's leave-stimulus-out splits would all be wrong.
+- **Medium, D-2 to D-7:**
+  - Synthetic and real data share the same raw and processed folders.
+  - Writes are atomic per file but not across the whole set of outputs, and the lock mechanism is undefined on Windows.
+  - Size and timeout limits are hardcoded, against the coding standards.
+  - The `dvc.yaml` stage has no default input and doesn't list the raw folder as a dependency.
+  - Several security details are missing: validating `signal_path`, `allow_pickle=False`, and limiting the UI's file-path input.
+  - The existing git SHA and config-hash helpers aren't reused.
+- **Low, D-8 to D-11:** float32 label-threshold drift, undefined verifier behaviour for invalid windows, cloud-resolution robustness, and strict-config and CI details to confirm at build.
+
+Next step is `/feature design-rework P1-S03`.
+
+STATUS: EXIT 0 (141.1s)

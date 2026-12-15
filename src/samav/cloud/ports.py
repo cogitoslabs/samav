@@ -101,3 +101,41 @@ class ControlPlaneCloudPort(Protocol):
     def upload_staging_object(self, upload: DeployStagingUpload) -> str: ...
 
     def run_ssm_shell_command(self, request: SsmCommandRequest) -> SsmCommandResult: ...
+
+
+class ObjectChecksum(BaseModel):
+    """Observed remote object checksum metadata from S3 HEAD."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    bucket: str
+    key: str
+    sha256: str | None
+
+
+class S3ObjectUploadRequest(BaseModel):
+    """Validated specification for an idempotent SSE-KMS S3 object upload."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    bucket: str = Field(min_length=3, max_length=63)
+    key: str = Field(min_length=1, max_length=512)
+    kms_key_arn: str = Field(min_length=20, max_length=256)
+    local_path: StrictPath
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")
+    max_bytes: int = Field(ge=1)
+
+
+class ObjectStoragePort(Protocol):
+    """Vendor-agnostic boundary for checksummed, encrypted object storage."""
+
+    def head_object_sha256(
+        self,
+        bucket: str,
+        key: str,
+        *,
+        region: str,
+    ) -> str | None: ...
+
+    def upload_object_kms(self, request: S3ObjectUploadRequest) -> str: ...

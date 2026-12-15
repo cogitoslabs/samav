@@ -23,3 +23,11 @@ class TrackingError(SamavError):
 
 class CloudInfraError(SamavError):
     """Raised when AWS cloud infrastructure, SSM, S3, or EC2 operations fail."""
+
+
+class DataIngestionError(SamavError):
+    """Raised when dataset onboarding, archive extraction, locking, or S3 sync fails."""
+
+
+class DataVerificationError(SamavError):
+    """Raised when dataset canonical schema, label mapping, or signal integrity fails."""

@@ -1,0 +1,23 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S03"
+
+--- OUTPUT ---
+Completed design rework for **`P1-S03`** across all 11 open review items (`D-1`–`D-11`):
+
+- **Updated [P1-S03.md](file:///E:/dev/samav/.specs/features/design/P1-S03.md) (v1.1):**
+  - **D-1 (`DEC-11`, §2, §4–§5, §7):** Removed the unverified trial-ordering assumption; added an EULA-time spike, explicit `participant_ratings.csv` ingestion/provenance, bijection + rating-consistency validation, shuffled synthetic permutations, and negative tests.
+  - **D-2 (`DEC-08`, §4–§6):** Isolated synthetic roots under `data/synthetic/{raw,processed}/deap/` (added `data/synthetic/` to `.gitignore`), added source-type overwrite refusal unless `--allow-source-type-change` is set, and made `verify_dataset()` read `source_type`/`expected_subjects` from `audit_report.json` (no raw-dir dependency).
+  - **D-3 (`DEC-09`, §5.2, §5.4):** Specified sibling staging-dir build with atomic `os.replace` swap (`manifest.parquet`/`audit_report.json` last, stale `.npz` cleanup post-swap), cross-platform `O_CREAT | O_EXCL` `.pipeline.lock` with timeout and stale-lock TTL recovery, and non-crashing CLI/UI locked handling.
+  - **D-4 (§4.1, `DEC-09`):** Moved all zip/manifest/timeout/lock/subject-range/UI-cache limits into `configs/dataset/deap.yaml` + `DatasetConfig` validators; reconciled `.dat` RAM footprint (~103 MB float64 + ~44 MB float32 + buffers) and dropped the unverified `< 150 MB` claim.
+  - **D-5 (§5.3, §6):** Defined default `--raw-dir` from config, updated `dvc.yaml` to pass `--raw-dir data/raw/deap` and declare `data/raw/deap` in `deps`, and added `dvc dag` / stage validation in CI.
+  - **D-6 (`DEC-05`, §5.2, §5.4, §7):** Enforced `^signals/s[0-9]{2}\.npz$` + containment/no-symlink checks, `np.load(..., allow_pickle=False)`, explicit `encoding="latin1"` + Python 2 pickle round-trip test, EULA-time allowlist spike, and loopback/workspace-confined UI local `.zip` input.
+  - **D-7 (§4.4, §5.2, §7):** Required reuse of `samav.utils.provenance` (`get_git_sha`, `hash_config`, `is_git_dirty`), avoided `RESERVED_PROVENANCE_TAGS`, noted `_flatten_mapping` list/tuple handling for `DatasetConfig`, and added `git_sha`/`config_hash` equality assertions in the offline MLflow test.
+  - **D-8 (§4.3, §5.2, §7):** Cast SAM ratings to `float32` before deriving bins/quadrants/neutral masks/concordance, had `verifier.py` recompute derived fields, and added a `4.9999999` boundary test.
+  - **D-9 (§4.3–§4.4, §5.2, §7):** Defined strict-fail vs. `--allow-invalid-windows` (`warnings` + count + `is_valid_signal` consistency) verifier semantics and documented subset-dependent `audit_*` metadata on `ManifestRow`.
+  - **D-10 (`DEC-04`, §5.2, §7):** Bounded `terraform output -json` with timeout and clean `DataIngestionError` handling per failure mode, specified boto3 managed multipart `upload_file` with size cap, and rejected `--source-url` userinfo credentials.
+  - **D-11 (`DEC-06`, §4.1, §6–§7):** Added strict `BeforeValidator` (`list` → immutable `tuple`) for OmegaConf compatibility, clarified CI ordering after `uv sync --frozen` with `--synthetic`, and documented `src/samav/ui` Ruff/Mypy coverage.
+- **Updated [P1-S03.md](file:///E:/dev/samav/.sdlc/design_review/P1-S03.md):** Marked `D-1`–`D-11` `acceptance status` as `accepted` (leaving `action status` as `open`).
+- **Updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md):** Set `P1-S03` status to `Design Updated` (`2026-12-15`).
+
+Next step: run `/feature design-rework-verify P1-S03` to verify the updates.
+
+STATUS: EXIT 0 (313.6s)

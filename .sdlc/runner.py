@@ -117,7 +117,7 @@ def git_checkpoint(message: str, state: FeatureState, cfg: Config, root: Path) -
 
 def _build_cmd(step_id: str, step: Config, feature: str, cfg: Config) -> str:
     if "cmd" in step:
-        return str(cfg[step["cmd"]])
+        return str(cfg[step["cmd"]]).format(feature=feature)
     fmt = {
         "feature": feature, **cfg.get("formats", {}),
         **{k: str(v).format(feature=feature) for k, v in cfg["paths"].items()},
@@ -276,9 +276,34 @@ def load_or_init_state(
     return _new_state(feature, dry_run, log_dir, start_from or default_start), state_file
 
 
+def _resolve_active_feature(root: Path) -> str:
+    """Derive the active feature ID from .specs/current-feature.md."""
+    current = root / ".specs" / "current-feature.md"
+    if not current.is_file():
+        raise ValueError(f"Active feature file not found: {current}")
+    text = current.read_text(encoding="utf-8")
+    if match := re.search(r'^story_id:\s*["\']?([A-Za-z0-9._-]+)["\']?\s*$', text, re.MULTILINE):
+        return match.group(1)
+    if match := re.search(r"^#\s+Feature Spec\s+([A-Za-z0-9._-]+)\b", text, re.MULTILINE):
+        return match.group(1)
+    raise ValueError("Could not determine active feature from .specs/current-feature.md; pass feature explicitly.")
+
+
+def run_feature_complete(feature_name: str | None, dry_run: bool, config_path: Path) -> int:
+    """Invoke .sdlc/complete_feature.py for the given or active feature."""
+    root = resolve_root(config_path)
+    feature = feature_name or _resolve_active_feature(root)
+    script = Path(__file__).with_name("complete_feature.py")
+    cmd = [sys.executable, str(script), feature]
+    if dry_run:
+        cmd.append("--dry-run")
+    return subprocess.run(cmd, cwd=root, check=False).returncode
+
+
 def run_pipeline(
     feature_name: str, dry_run: bool = False, pause_after_design: bool = False,
-    reset: bool = False, start_from: str | None = None, config_path: Path = DEFAULT_CONFIG,
+    till_design: bool = False, reset: bool = False, start_from: str | None = None,
+    config_path: Path = DEFAULT_CONFIG,
 ) -> None:
     """Execute the SDLC decision graph from current_step until completion or pause."""
     cfg: Config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -292,6 +317,10 @@ def run_pipeline(
             break
         dry_seen.add(step_id)
         step = cfg["steps"][step_id]
+        if till_design and step.get("pause_before") == "design":
+            checkpoint(state, {"status": "paused", "current_step": step_id}, state_file)
+            print(f"\nDesign complete. Stopping before '{step_id}' (--till-design).")
+            return
         if (
             pause_after_design and not dry_run and step.get("pause_before") == "design"
             and input("\nDesign complete. Enter to build, or 'q' to stop: ").strip().lower() == "q"
@@ -314,15 +343,24 @@ def run_pipeline(
 def main() -> None:
     """CLI entrypoint."""
     p = argparse.ArgumentParser(description="Run the multi-agent SDLC pipeline for a feature.")
-    p.add_argument("feature", help="Feature name (e.g., FS-01-01).")
+    p.add_argument("feature", nargs="?", help="Feature name (e.g., FS-01-01).")
     p.add_argument("--config", type=Path, default=DEFAULT_CONFIG, help="Path to config JSON.")
     p.add_argument("--dry-run", action="store_true", help="Print commands without executing.")
     p.add_argument("--pause-after-design", action="store_true", help="Pause before Build phase.")
+    p.add_argument("--till-design", action="store_true", help="Complete design and exit before Build.")
+    p.add_argument("--complete", action="store_true", help="Invoke complete_feature.py for the active feature.")
     p.add_argument("--start-from", help="Start or resume from a specific step ID (e.g., 05_build).")
     p.add_argument("--reset", action="store_true", help="Ignore saved state.json and restart.")
     a = p.parse_args()
     try:
-        run_pipeline(a.feature, a.dry_run, a.pause_after_design, a.reset, a.start_from, a.config)
+        if a.complete:
+            sys.exit(run_feature_complete(a.feature, a.dry_run, a.config))
+        if not a.feature:
+            p.error("the following arguments are required: feature")
+        run_pipeline(
+            a.feature, a.dry_run, a.pause_after_design, a.till_design,
+            a.reset, a.start_from, a.config,
+        )
     except Exception as exc:
         print(f"\n[FAILED] {exc}", file=sys.stderr)
         sys.exit(1)

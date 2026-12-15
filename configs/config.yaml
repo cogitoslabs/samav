@@ -2,6 +2,7 @@ defaults:
   - paths: local
   - experiment: smoke
   - tracking: mlflow
+  - dataset: deap
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}
