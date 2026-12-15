@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build-review P1-S02"
+
+--- OUTPUT ---
+Completed the build review for **`P1-S02`** and wrote structured feedback to [P1-S02.md](file:///E:/dev/samav/.sdlc/build_review/P1-S02.md).
+
+### Summary
+- **Verified offline checks:** `uv run ruff check . && uv run mypy && uv run pytest` passed (`102 passed`, `0 failed`), and `uv run dvc config --list` succeeded.
+- **Findings (`3 high`, `1 med`, `1 low`):**
+  1. **`B-1` (`high`)** — [test_control_plane.py](file:///E:/dev/samav/tests/test_control_plane.py) passes `repo_root=REPO_ROOT` in 7 CLI tests, which will fail with exit code `2` inside [Dockerfile.base](file:///E:/dev/samav/docker/Dockerfile.base) (`container-check` CI job) because [.dockerignore](file:///E:/dev/samav/.dockerignore#L24) excludes `infra/`.
+  2. **`B-2` (`high`)** — [main.tf](file:///E:/dev/samav/infra/modules/control_plane/main.tf#L219-L223) sets `http_put_response_hop_limit = 1` with IMDSv2 (`http_tokens = "required"`), preventing the containerized MLflow service in [docker-compose.yml](file:///E:/dev/samav/infra/control-plane/docker-compose.yml) (bridge network) from obtaining EC2 IAM credentials (`http_put_response_hop_limit = 2` is required).
+  3. **`B-3` (`high`)** — [control_plane.py](file:///E:/dev/samav/scripts/control_plane.py#L453-L462) omits `-backend-config=kms_key_id=<bootstrap_kms_arn>` during `terraform init` in `_handle_apply`, causing `AES256` state uploads that violate `tfstate_policy` in [main.tf](file:///E:/dev/samav/infra/bootstrap/main.tf#L106-L124).
+  4. **`B-4` (`med`)** — [control_plane.py](file:///E:/dev/samav/scripts/control_plane.py#L87-L99) runs `tunnel` (`aws ssm start-session`) through `_default_command_runner` with `capture_output=True`, suppressing interactive port-forwarding output.
+  5. **`B-5` (`low`)** — Minor operational resilience gaps: add `s3:AbortMultipartUpload` in [main.tf](file:///E:/dev/samav/infra/modules/control_plane/main.tf#L66-L74), pass `--frozen --group mlops` to `uv run` in `_handle_sync_dvc`, wait on `cloud-init status --wait` before `dnf` in `_build_remote_deploy_commands`, and validate `--instance-id` eagerly in `_resolve_instance_ref`.
+
+**Final Verdict:** `Needs changes`
+
+STATUS: EXIT 0 (340.0s)

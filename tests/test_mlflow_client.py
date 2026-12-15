@@ -8,13 +8,13 @@ import shutil
 import subprocess
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 import verify_tracking
 
 from samav.config.loader import ConfigLoadRequest, load_config
-from samav.config.schema import SamavConfig, TrackingConfig
+from samav.config.schema import SamavConfig, SamavEnv, TrackingConfig
 from samav.errors import ProvenanceError, TrackingError
 from samav.tracking import (
     MAX_ARTIFACT_BYTES,
@@ -508,6 +508,29 @@ def test_mlflow_backend_errors_batching_and_scoped_timeout(
 
         with pytest.raises(TrackingError, match="Failed to set model alias"):
             backend.set_registered_model_alias("missing-model", "candidate", "1")
+
+        # Existing active experiment is reused cleanly.
+        assert backend.get_or_create_experiment("batch-exp") == exp_id
+
+        # Deleted experiment is rejected with TrackingError.
+        del_exp_id = backend.get_or_create_experiment("deleted-exp")
+        backend._client.delete_experiment(del_exp_id)
+        with pytest.raises(TrackingError, match="deleted state"):
+            backend.get_or_create_experiment("deleted-exp")
+
+        # Real MlflowException wrapping for nonexistent run IDs across backend write methods.
+        temp_file = tmp_path / "note.txt"
+        temp_file.write_text("hi\n", encoding="utf-8")
+        with pytest.raises(TrackingError, match="Failed to start MLflow run"):
+            backend.start_run("999999", run_name="bad", tags={})
+        with pytest.raises(TrackingError, match="Failed to log parameters"):
+            backend.log_params("nonexistent-run-id", {"k": "v"})
+        with pytest.raises(TrackingError, match="Failed to log metric"):
+            backend.log_metric("nonexistent-run-id", "m", 1.0)
+        with pytest.raises(TrackingError, match="Failed to log artifact"):
+            backend.log_artifact("nonexistent-run-id", temp_file)
+        with pytest.raises(TrackingError, match="Failed to terminate MLflow run"):
+            backend.set_terminated("nonexistent-run-id", "FAILED")
     finally:
         backend.close()
 
@@ -563,3 +586,70 @@ def test_verify_tracking_text_format_and_error_exit(
             local=True,
             backend=incomplete_backend,
         )
+
+
+def test_tracking_edge_cases_tag_cap_scalars_and_cleanup_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Cover combined user tag cap, scalar formatting, artifact subpaths, and cleanup failures."""
+    cfg = _load_live_cfg()
+    assert cfg.tracking is not None
+    backend = _FakeTrackingBackend()
+
+    # Combined default_tags + request.tags > MAX_TRACKING_TAGS (32).
+    default_17 = {f"d_{idx}": "ok" for idx in range(17)}
+    request_17 = {f"r_{idx}": "ok" for idx in range(17)}
+    many_default_tracking = cfg.tracking.model_copy(update={"default_tags": default_17})
+    with (
+        pytest.raises(TrackingError, match="Combined user tags exceed"),
+        mlflow_run(
+            TrackedRunRequest(config=cfg, tracking=many_default_tracking, tags=request_17),
+            backend=backend,
+        ),
+    ):
+        pass
+
+    # Invalid request.tags and artifact_path variants.
+    sample_file = tmp_path / "sample.txt"
+    sample_file.write_text("ok\n", encoding="utf-8")
+    with mlflow_run(TrackedRunRequest(config=cfg), backend=backend) as run:
+        run.log_param("lr", 0.001)
+        run.log_param("optional_note", None)
+        recorded_params = backend.runs[run.summary.run_id]["params"]
+        assert isinstance(recorded_params, dict)
+        assert recorded_params["lr"] == "0.001"
+        assert recorded_params["optional_note"] == "null"
+
+        for bad_subpath in ("   ", "sub\n", "/abs/path"):
+            with pytest.raises(TrackingError):
+                run.log_artifact(sample_file, artifact_path=bad_subpath)
+
+    for bad_req_tags in ({"ok": "   "}, {"ok": "bad\nval"}, {"ok": "x" * 257}):
+        with (
+            pytest.raises(TrackingError),
+            mlflow_run(TrackedRunRequest(config=cfg, tags=bad_req_tags), backend=backend),
+        ):
+            pass
+
+    # Invalid env for resolve_alias_for_env.
+    with pytest.raises(TrackingError, match="Unsupported SAMAV environment"):
+        resolve_alias_for_env(cast(SamavEnv, "staging"))
+
+    # When set_terminated("FAILED") fails during cleanup, original error propagates.
+    def _fail_terminate(
+        self: _FakeTrackingBackend,
+        run_id: str,
+        status: Literal["FINISHED", "FAILED"],
+    ) -> None:
+        raise TrackingError("cannot terminate")
+
+    monkeypatch.setattr(_FakeTrackingBackend, "set_terminated", _fail_terminate)
+    with (
+        caplog.at_level(logging.ERROR, logger="samav.tracking.mlflow_client"),
+        pytest.raises(RuntimeError, match="inner-failure"),
+        mlflow_run(TrackedRunRequest(config=cfg), backend=backend),
+    ):
+        raise RuntimeError("inner-failure")
+    assert "Failed to mark MLflow run" in caplog.text

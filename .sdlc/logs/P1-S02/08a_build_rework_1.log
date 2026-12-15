@@ -1,0 +1,30 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build-rework P1-S02"
+
+--- OUTPUT ---
+root agent idle; waiting for 2 background task(s) to finish
+Running the Terraform validation (`infra/bootstrap`, `infra/envs/{dev,qa,prod}`) and full Python quality gate (`ruff`, `mypy`, `pytest`); waiting for completion.
+Reworked `P1-S02` to address all five build-review findings (`B-1` through `B-5`) in [P1-S02.md](file:///E:/dev/samav/.sdlc/build_review/P1-S02.md).
+
+### Summary of Changes
+
+- **Accepted Review Items (`B-1` – `B-5`, `action status` left `open` for `build-rework-verify`):**
+  - **B-1 ([test_control_plane.py](file:///E:/dev/samav/tests/test_control_plane.py)):** Added a `fake_repo_root` fixture providing isolated `infra/bootstrap`, `infra/envs/{dev,qa,prod}`, and `infra/control-plane/{Dockerfile.mlflow,docker-compose.yml,backup_pg.sh}` stubs for the 7 CLI tests so they pass inside `docker/Dockerfile.base` where `infra/` is excluded by `.dockerignore`. Added `test_live_infra_layout_matches_cli_expectations` guarded by `if not (REPO_ROOT / "infra").is_dir(): pytest.skip(...)`.
+  - **B-2 ([main.tf](file:///E:/dev/samav/infra/modules/control_plane/main.tf#L220-L224)):** Updated `http_put_response_hop_limit = 2` on `aws_instance.control_plane` so Dockerized MLflow can reach IMDSv2 IAM credentials across the Docker bridge hop.
+  - **B-3 ([control_plane.py](file:///E:/dev/samav/scripts/control_plane.py#L473-L483)):** Added `-backend-config=kms_key_id={bootstrap_kms_arn}` to `terraform init` in `_handle_apply` (and asserted it in `test_sync_dvc_and_lifecycle_with_mocked_terraform`).
+  - **B-4 ([control_plane.py](file:///E:/dev/samav/scripts/control_plane.py#L88-L119), [control_plane.py](file:///E:/dev/samav/scripts/control_plane.py#L880-L883)):** Added `_run_subprocess(..., capture_output=...)` and `_default_interactive_runner` (`capture_output=False`) so `_handle_tunnel` runs `aws ssm start-session` with inherited stdio when using the default runner while keeping `terraform output` captured and `_run_checked` safe when `stdout`/`stderr` are `None` (covered by `test_tunnel_uses_inherited_stdio_with_default_runner`).
+  - **B-5 ([main.tf](file:///E:/dev/samav/infra/modules/control_plane/main.tf#L66-L75), [control_plane.py](file:///E:/dev/samav/scripts/control_plane.py)):**
+    1. Added `"s3:AbortMultipartUpload"` to `EnvBucketObjectRW` in `infra/modules/control_plane/main.tf`.
+    2. Updated `_handle_sync_dvc` to run `("uv", "run", "--frozen", "--group", "mlops", "dvc", ...)`.
+    3. Added `cloud-init status --wait >/dev/null 2>&1 || true` before Docker checks/installation in `_build_remote_deploy_commands`.
+    4. Added `_validate_instance_id` (`INSTANCE_ID_PATTERN`) and called it eagerly before `read_terraform_outputs` in `_resolve_instance_ref` and `_handle_deploy_stack`.
+- **Test Failures Fixed:** None (`test_results/P1-S02.md` had 0 failing rows prior to rework).
+
+### Verification Results
+
+- `uv run ruff format --check .`: passed (`30 files already formatted`).
+- `uv run ruff check .`: passed (`All checks passed!`).
+- `uv run mypy`: passed (`Success: no issues found in 27 source files`).
+- `uv run pytest`: passed (`104 passed, 1 warning in 24.27s`, third-party `SADeprecationWarning` from MLflow SQLAlchemy store).
+- `terraform fmt -check -recursive infra` & `terraform -chdir=... init -backend=false -input=false && terraform -chdir=... validate` (`infra/bootstrap`, `infra/envs/dev`, `infra/envs/qa`, `infra/envs/prod`): passed (`Success! The configuration is valid.` on all 4 stacks).
+
+STATUS: EXIT 0 (304.6s)

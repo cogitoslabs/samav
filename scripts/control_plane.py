@@ -39,6 +39,7 @@ CommandRunner = Callable[[tuple[str, ...], Path | None], subprocess.CompletedPro
 DEFAULT_REGION: Final[str] = "us-east-1"
 DEFAULT_MLFLOW_PORT: Final[int] = 5000
 REGION_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z]{2}-[a-z]+-[0-9]$")
+INSTANCE_ID_PATTERN: Final[re.Pattern[str]] = re.compile(r"^i-[a-f0-9]{8,17}$")
 BUCKET_PATTERN: Final[re.Pattern[str]] = re.compile(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$")
 KMS_ARN_PATTERN: Final[re.Pattern[str]] = re.compile(
     r"^arn:aws:kms:[a-z]{2}-[a-z]+-[0-9]:[0-9]{12}:key/[A-Za-z0-9-]+$"
@@ -84,16 +85,18 @@ def _default_cloud_port() -> ControlPlaneCloudPort:
     return AwsControlPlaneAdapter()
 
 
-def _default_command_runner(
+def _run_subprocess(
     command: tuple[str, ...],
     cwd: Path | None,
+    *,
+    capture_output: bool,
 ) -> subprocess.CompletedProcess[str]:
-    """Execute a subprocess command with bounded capture and clean FileNotFound handling."""
+    """Execute a subprocess command with optional capture and clean FileNotFound handling."""
     try:
         return subprocess.run(
             list(command),
             cwd=cwd,
-            capture_output=True,
+            capture_output=capture_output,
             text=True,
             check=False,
         )
@@ -105,12 +108,36 @@ def _default_command_runner(
         raise CloudInfraError(msg) from exc
 
 
+def _default_command_runner(
+    command: tuple[str, ...],
+    cwd: Path | None,
+) -> subprocess.CompletedProcess[str]:
+    """Execute a subprocess command with bounded capture."""
+    return _run_subprocess(command, cwd, capture_output=True)
+
+
+def _default_interactive_runner(
+    command: tuple[str, ...],
+    cwd: Path | None,
+) -> subprocess.CompletedProcess[str]:
+    """Execute an interactive foreground subprocess with inherited stdio."""
+    return _run_subprocess(command, cwd, capture_output=False)
+
+
 def _validate_region(region: str) -> str:
     """Validate an AWS region string."""
     if not REGION_PATTERN.fullmatch(region):
         msg = f"Invalid AWS region {region!r}: expected format like 'us-east-1'"
         raise ConfigValidationError(msg)
     return region
+
+
+def _validate_instance_id(instance_id: str) -> str:
+    """Validate an EC2 instance ID."""
+    if not INSTANCE_ID_PATTERN.fullmatch(instance_id):
+        msg = f"Invalid EC2 instance ID {instance_id!r}: expected format like 'i-0123456789abcdef0'"
+        raise ConfigValidationError(msg)
+    return instance_id
 
 
 def _validate_bucket_name(bucket: str) -> str:
@@ -158,7 +185,9 @@ def _run_checked(
     """Run a CLI command and raise CloudInfraError if exit code is non-zero."""
     proc = runner(command, cwd)
     if proc.returncode != 0:
-        detail = proc.stderr.strip() or proc.stdout.strip() or f"exit {proc.returncode}"
+        stderr_text = (proc.stderr or "").strip()
+        stdout_text = (proc.stdout or "").strip()
+        detail = stderr_text or stdout_text or f"exit {proc.returncode}"
         msg = f"Command failed ({proc.returncode}): {shlex.join(command)} -> {detail[:400]}"
         raise CloudInfraError(msg)
     return proc
@@ -270,6 +299,7 @@ def _build_remote_deploy_commands(
     script_lines = [
         "set -euo pipefail",
         "export PATH=/usr/local/bin:/usr/bin:/bin",
+        "cloud-init status --wait >/dev/null 2>&1 || true",
         "if ! command -v docker >/dev/null 2>&1; then dnf install -y docker; fi",
         "systemctl enable --now docker",
         "mkdir -p /usr/local/lib/docker/cli-plugins /opt/samav/control-plane",
@@ -459,6 +489,7 @@ def _handle_apply(
             "-reconfigure",
             f"-backend-config=bucket={tfstate_bucket}",
             f"-backend-config=region={region}",
+            f"-backend-config=kms_key_id={bootstrap_kms_arn}",
         ),
         (
             "terraform",
@@ -540,12 +571,13 @@ def _handle_sync_dvc(
     _validate_region(region)
 
     remote_url = f"s3://{bucket}/dvc-cache"
+    dvc_prefix = ("uv", "run", "--frozen", "--group", "mlops", "dvc")
     cmds: tuple[tuple[str, ...], ...] = (
-        ("uv", "run", "dvc", "remote", "modify", "--local", env, "url", remote_url),
-        ("uv", "run", "dvc", "remote", "modify", "--local", env, "sse", "aws:kms"),
-        ("uv", "run", "dvc", "remote", "modify", "--local", env, "sse_kms_key_id", kms_key_arn),
-        ("uv", "run", "dvc", "remote", "modify", "--local", env, "region", region),
-        ("uv", "run", "dvc", "remote", "default", "--local", env),
+        (*dvc_prefix, "remote", "modify", "--local", env, "url", remote_url),
+        (*dvc_prefix, "remote", "modify", "--local", env, "sse", "aws:kms"),
+        (*dvc_prefix, "remote", "modify", "--local", env, "sse_kms_key_id", kms_key_arn),
+        (*dvc_prefix, "remote", "modify", "--local", env, "region", region),
+        (*dvc_prefix, "remote", "default", "--local", env),
     )
     if not dry_run:
         for cmd in cmds:
@@ -575,12 +607,12 @@ def _resolve_instance_ref(
     runner: CommandRunner,
 ) -> InstanceRef:
     """Resolve and strictly validate EC2 InstanceRef from overrides or Terraform outputs."""
+    if instance_id_override is not None:
+        _validate_instance_id(instance_id_override)
+    if region_override is not None:
+        _validate_region(region_override)
     if instance_id_override is not None and region_override is not None:
-        try:
-            return InstanceRef(instance_id=instance_id_override, region=region_override)
-        except ValidationError as exc:
-            msg = f"Invalid instance reference: {exc}"
-            raise ConfigValidationError(msg) from exc
+        return InstanceRef(instance_id=instance_id_override, region=region_override)
 
     env_dir = repo_root / "infra" / "envs" / env
     env_outputs = read_terraform_outputs(env_dir, runner=runner, allow_empty_in_dry_run=dry_run)
@@ -667,6 +699,8 @@ def _handle_deploy_stack(
     runner: CommandRunner,
     cloud_port: ControlPlaneCloudPort | None,
 ) -> ControlPlaneActionResult:
+    if instance_id_override is not None:
+        _validate_instance_id(instance_id_override)
     if bucket_override is not None:
         _validate_bucket_name(bucket_override)
     if kms_key_arn_override is not None:
@@ -861,7 +895,8 @@ def _handle_tunnel(
         )
         raise CloudInfraError(msg)
 
-    _run_checked(tunnel_cmd, cwd=repo_root, runner=runner)
+    tunnel_runner = _default_interactive_runner if runner is _default_command_runner else runner
+    _run_checked(tunnel_cmd, cwd=repo_root, runner=tunnel_runner)
     return ControlPlaneActionResult(
         action="tunnel",
         env=env,

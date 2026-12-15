@@ -68,6 +68,7 @@ data "aws_iam_policy_document" "control_plane_least_privilege" {
     actions = [
       "s3:GetObject",
       "s3:PutObject",
+      "s3:AbortMultipartUpload",
       "s3:DeleteObject",
     ]
     resources = ["${var.mlops_bucket_arn}/*"]
@@ -219,7 +220,7 @@ resource "aws_instance" "control_plane" {
   metadata_options {
     http_endpoint               = "enabled"
     http_tokens                 = "required"
-    http_put_response_hop_limit = 1
+    http_put_response_hop_limit = 2
   }
 
   root_block_device {
