@@ -1,0 +1,11 @@
+CMD: agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p "/feature doc P1-S03"
+
+--- OUTPUT ---
+Created [P1-S03.md](file:///E:/dev/samav/docs/P1-S03.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`Status: Docs Completed`, `2026-12-15`).
+
+### Summary of Documentation (`docs/P1-S03.md`)
+- **Plain-Language Overview & Glossary:** Covers DEAP canonicalization (`signals/s01.npz`–`s32.npz`, `manifest.parquet`), SAM binarization, neutral-band masks, evaluation-only LOSO concordance (`audit_*`), `DatasetAdapter`, `ObjectStoragePort`, and the SAMAV Workbench UI.
+- **Verified Code & Config Exactness:** Documents exact environment variables (`DEAP_USER`, `DEAP_PASS`, `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, `SAMAV_AWS_REGION`, `SAMAV_UI_HOST`, `SAMAV_DATA_DIR`, `SAMAV_SEED`), concrete local default paths (`data/raw/deap`, `data/processed/deap`, `data/synthetic/raw/deap`, `data/synthetic/processed/deap`), CLI exit codes (`0`/`1`), and exact Streamlit UI titles/controls from [main.py](file:///E:/dev/samav/src/samav/cli/main.py), [app.py](file:///E:/dev/samav/src/samav/ui/app.py), and [01_deap_inspector.py](file:///E:/dev/samav/src/samav/ui/pages/01_deap_inspector.py).
+- **How to Use & Verification:** Opens with the `Parameters That Cannot Be Set Automatically (Configure First)` table, followed by `uv run` local synthetic checks, real DEAP onboarding (local `.zip`, automated Terraform-resolved S3/KMS, and cross-platform `--source-url` commands), DVC stage validation, and test results cited from [P1-S03.md](file:///E:/dev/samav/.sdlc/test_results/P1-S03.md) (`139 passed, 0 failed, 1 warning`, `ruff check .`, `mypy` across `47` source files).
+
+STATUS: EXIT 0 (158.5s)

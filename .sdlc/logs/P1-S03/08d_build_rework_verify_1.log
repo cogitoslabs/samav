@@ -1,0 +1,15 @@
+CMD: agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p "/feature build-rework-verify P1-S03"
+
+--- OUTPUT ---
+Verified all rework changes in commit `6e8bfba` against [P1-S03.md](file:///E:/dev/samav/.sdlc/build_review/P1-S03.md):
+
+- **B-1 (`closed`)**: [deap.py](file:///E:/dev/samav/src/samav/data/adapters/deap.py) adds `_onboard_dry_run` and `validate_deap_zip`, validating `--source-url` scheme/credentials, `--source <zip>` contents, and `--synthetic` subject bounds without requiring pre-extracted `.dat` files in `raw_dir`.
+- **B-2 (`closed`)**: [verifier.py](file:///E:/dev/samav/src/samav/data/verifier.py) validates `0 <= row.trial_idx < expected_trials_per_subject`, exact `(start_sample, end_sample)` bounds against `compute_window_slices(...)`, `(trial_idx, window_idx)` uniqueness, and per-subject `trial_idx -> stimulus_id` consistency before slicing.
+- **B-3 (`closed`)**: [01_deap_inspector.py](file:///E:/dev/samav/src/samav/ui/pages/01_deap_inspector.py) moves `@st.cache_data` to module-level `_cached_load_subject_signals` and tracks `deap_last_scope` in `st.session_state` to clear stale `deap_last_error` and `deap_last_banner` on scope change.
+- **B-4 (`closed`)**: [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py) guards the atomic swap into `processed_dir` and MLflow logging on `audit_report.passed`.
+- **B-5 (`closed`)**: [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py) replaces `dict[str, object]` with `@dataclass(frozen=True, slots=True) class _PendingWindow`, and the DEAP/CLI tests use smaller `DatasetConfig` overrides for non-full-shape unit tests (`uv run pytest tests/test_deap_ingest.py tests/test_deap_canonical.py tests/test_cli_verify.py tests/test_ui_inspector.py -q` passed all 32 tests in 26s; `uv run mypy src/samav/data src/samav/ui` passed with 0 issues).
+
+**Counts:** 5 closed, 0 open
+Fixes verified
+
+STATUS: EXIT 0 (126.3s)
