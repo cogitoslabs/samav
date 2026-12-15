@@ -8,9 +8,9 @@
   "task_agents": {
     "01_load": "hydrogen",
     "02_design": "neon",
-    "03_design_review": "neon",
+    "03_design_review": "sonnet",
     "04a_design_rework": "neon",
-    "04b_design_rework_verify": "neon",
+    "04b_design_rework_verify": "sonnet",
     "05_build": "hydrogen",
     "06a_test": "hydrogen",
     "06c_test_rework": "hydrogen",

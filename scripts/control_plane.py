@@ -314,6 +314,19 @@ def _build_remote_deploy_commands(
             "fi"
         ),
         (
+            'BUILDX_VER="v0.39.1"; '
+            "if [ ! -x /usr/local/lib/docker/cli-plugins/docker-buildx ] || "
+            "! /usr/local/lib/docker/cli-plugins/docker-buildx version 2>/dev/null "
+            '| grep -q "${BUILDX_VER}"; then '
+            'ARCH="$(uname -m)"; '
+            '[ "$ARCH" = "aarch64" ] && BARCH="arm64" || BARCH="amd64"; '
+            'curl -fsSL "https://github.com/docker/buildx/releases/download/'
+            '${BUILDX_VER}/buildx-${BUILDX_VER}.linux-${BARCH}" '
+            "-o /usr/local/lib/docker/cli-plugins/docker-buildx; "
+            "chmod 0755 /usr/local/lib/docker/cli-plugins/docker-buildx; "
+            "fi"
+        ),
+        (
             f"aws s3 cp {shlex.quote(s3_prefix)}/Dockerfile.mlflow "
             "/opt/samav/control-plane/Dockerfile.mlflow "
             f"--region {shlex.quote(region)}"

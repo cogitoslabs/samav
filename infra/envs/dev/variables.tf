@@ -6,7 +6,7 @@ variable "env" {
 variable "aws_region" {
   description = "AWS region for the environment stack."
   type        = string
-  default     = "us-east-1"
+  default     = "ap-south-1"
 }
 
 variable "shared_raw_bucket_arn" {

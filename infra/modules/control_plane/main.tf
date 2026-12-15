@@ -248,6 +248,18 @@ resource "aws_instance" "control_plane" {
         -o /usr/local/lib/docker/cli-plugins/docker-compose
       chmod 0755 /usr/local/lib/docker/cli-plugins/docker-compose
     fi
+    BUILDX_VER="v0.39.1"
+    if [ ! -x /usr/local/lib/docker/cli-plugins/docker-buildx ] || ! /usr/local/lib/docker/cli-plugins/docker-buildx version 2>/dev/null | grep -q "$${BUILDX_VER}"; then
+      ARCH="$(uname -m)"
+      if [ "$ARCH" = "aarch64" ]; then
+        BUILDX_ARCH="arm64"
+      else
+        BUILDX_ARCH="amd64"
+      fi
+      curl -fsSL "https://github.com/docker/buildx/releases/download/$${BUILDX_VER}/buildx-$${BUILDX_VER}.linux-$${BUILDX_ARCH}" \
+        -o /usr/local/lib/docker/cli-plugins/docker-buildx
+      chmod 0755 /usr/local/lib/docker/cli-plugins/docker-buildx
+    fi
   EOF
 
   tags = {
