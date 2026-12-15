@@ -1,0 +1,13 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature doc P1-S02"
+
+--- OUTPUT ---
+Created developer documentation for `P1-S02` and updated the project change log:
+
+- **[docs/P1-S02.md](file:///E:/dev/samav/docs/P1-S02.md)**:
+  - Plain-language overview and glossary covering Terraform (`>= 1.16.0`), `hashicorp/aws` (`~> 6.0` / `6.75.0`), DVC (`>= 3.67.1`, `dvc-s3`), MLflow (`3.18.1`), PostgreSQL (`18.7-alpine`), AWS SSM, SSE-KMS, IMDSv2, `ControlPlaneCloudPort`, and `TrackingBackend`.
+  - Architecture, module inventory, AST/subprocess boundary isolation, `TrackingConfig`/`mlflow_run` validation bounds, exact environment variables across local runs, EC2 containers, and CI, plus CLI exit codes and output schemas for [scripts/control_plane.py](file:///E:/dev/samav/scripts/control_plane.py) and [scripts/verify_tracking.py](file:///E:/dev/samav/scripts/verify_tracking.py).
+  - **Parameters That Cannot Be Set Automatically (Configure First)** table followed by cross-platform (`bash`/`zsh` and Windows PowerShell 5.1) local/CI verification commands and zero-manual-lookup `control_plane.py` provisioning, DVC sync, stack deployment, SSM tunneling, and EC2 stop/start workflows.
+  - Verification summary from [.sdlc/test_results/P1-S02.md](file:///E:/dev/samav/.sdlc/test_results/P1-S02.md) (`107 passed`, `97%` coverage on `src/samav`, `ruff` and `mypy --strict` clean, plus Terraform/DVC/Docker Compose checks), `git diff --name-status main...HEAD` file inventory, and **Limitations & Known Issues**.
+- **[.guidelines/changes.md](file:///E:/dev/samav/.guidelines/changes.md#L6)**: Updated `P1-S02` status to `Docs Completed` with date `2026-12-15`.
+
+STATUS: EXIT 0 (238.7s)

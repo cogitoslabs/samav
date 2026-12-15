@@ -1,0 +1,31 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build-rework-verify P1-S02"
+
+--- OUTPUT ---
+Verified all accepted build review fixes for `P1-S02` in [P1-S02.md](file:///E:/dev/samav/.sdlc/build_review/P1-S02.md):
+
+### Item Verification
+- **B-1 (`closed`)**: [test_control_plane.py](file:///E:/dev/samav/tests/test_control_plane.py#L28-L39) now uses an isolated `fake_repo_root` (`tmp_path`) fixture for all CLI tests, and live `REPO_ROOT / "infra"` checks in [test_live_infra_layout_matches_cli_expectations](file:///E:/dev/samav/tests/test_control_plane.py#L883-L898) and [test_control_plane_missing_outputs_missing_files_and_compose_security_guards](file:///E:/dev/samav/tests/test_control_plane.py#L1021-L1033) skip cleanly when `infra/` is omitted (matching [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py#L131-L135)).
+- **B-2 (`closed`)**: [infra/modules/control_plane/main.tf](file:///E:/dev/samav/infra/modules/control_plane/main.tf#L220-L224) sets `http_put_response_hop_limit = 2` on `aws_instance.control_plane` so Dockerized MLflow can retrieve IMDSv2 credentials across the bridge network.
+- **B-3 (`closed`)**: [_handle_apply](file:///E:/dev/samav/scripts/control_plane.py#L483-L493) passes `-backend-config=kms_key_id={bootstrap_kms_arn}` during `terraform init`, verified in [test_sync_dvc_and_lifecycle_with_mocked_terraform](file:///E:/dev/samav/tests/test_control_plane.py#L318-L320).
+- **B-4 (`closed`)**: [_handle_tunnel](file:///E:/dev/samav/scripts/control_plane.py#L898-L899) selects `_default_interactive_runner` (`capture_output=False`) when `runner is _default_command_runner`, [_run_checked](file:///E:/dev/samav/scripts/control_plane.py#L185-L193) guards `None` `stdout`/`stderr`, and [test_tunnel_uses_inherited_stdio_with_default_runner](file:///E:/dev/samav/tests/test_control_plane.py#L810-L880) verifies inherited stdio and error handling.
+- **B-5 (`closed`)**:
+  1. `EnvBucketObjectRW` in [infra/modules/control_plane/main.tf](file:///E:/dev/samav/infra/modules/control_plane/main.tf#L65-L75) includes `s3:AbortMultipartUpload`.
+  2. [_handle_sync_dvc](file:///E:/dev/samav/scripts/control_plane.py#L574-L581) runs `uv run --frozen --group mlops dvc`, asserted in [test_control_plane_bootstrap_text_overrides_and_json_errors](file:///E:/dev/samav/tests/test_control_plane.py#L758-L760).
+  3. [_build_remote_deploy_commands](file:///E:/dev/samav/scripts/control_plane.py#L299-L304) waits with `cloud-init status --wait >/dev/null 2>&1 || true` before `docker`/`dnf` checks, asserted in [test_deploy_stack_end_to_end_with_fake_port](file:///E:/dev/samav/tests/test_control_plane.py#L268-L270).
+  4. [_resolve_instance_ref](file:///E:/dev/samav/scripts/control_plane.py#L609-L615) and [_handle_deploy_stack](file:///E:/dev/samav/scripts/control_plane.py#L702-L709) validate `--instance-id` before `read_terraform_outputs`, asserted in [test_malformed_terraform_json_and_invalid_overrides_rejected](file:///E:/dev/samav/tests/test_control_plane.py#L408-L420).
+
+### Verification Checks Run
+- `uv run ruff format --check .`: `30 files already formatted`
+- `uv run ruff check .`: `All checks passed!`
+- `uv run mypy`: `Success: no issues found in 27 source files`
+- `uv run pytest`: `107 passed, 1 warning in 21.03s` (upstream MLflow `SADeprecationWarning`)
+- `terraform fmt -check -recursive infra` & `terraform init -backend=false -input=false && terraform validate` across `infra/bootstrap`, `infra/envs/dev`, `infra/envs/qa`, `infra/envs/prod`: `Success! The configuration is valid.` for all 4 stacks
+- `uv run --frozen --group mlops dvc config --list`: passed (`core.remote=dev`, `dev`/`qa`/`prod` remotes with `sse=aws:kms`)
+- `docker compose -f infra/control-plane/docker-compose.yml config -q` (with dummy env vars): passed
+- `uv run python scripts/verify_tracking.py --local --format json` & `uv run python scripts/control_plane.py status --env dev --dry-run`: both exited `0` (note: local Docker daemon was not running, so `docker_verify.py` container build/run was not executed here).
+
+### Summary & Verdict
+- **Counts:** `5` closed, `0` open (out of 5 items in [P1-S02.md](file:///E:/dev/samav/.sdlc/build_review/P1-S02.md)).
+- **Final Verdict:** `Fixes verified`
+
+STATUS: EXIT 0 (256.8s)
