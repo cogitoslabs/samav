@@ -1,0 +1,13 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature doc-rework P1-S04"
+
+--- OUTPUT ---
+Completed doc rework for **P1-S04** across [P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md) and [P1-S04.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S04.md):
+
+- **DOC-1 (`accepted`, `action status: open`):** Updated Option 3 Step 4 in [P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L182-L187) to run `dvc commit splits`, `dvc status`, and `dvc push -r dev` (avoiding `dvc repro splits` overwriting the MLflow-logged `split_audit.json`), and moved offline `dvc repro -s splits` into a separate **Option 4** section ([P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L193-L202)).
+- **DOC-2 (`accepted`, `action status: open`):** Updated the Environment Variables table ([P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L72-L77)) to include `docker/Dockerfile.base` and `GITHUB_SHA` fallback for `SAMAV_GIT_SHA`, and full Local CLI, UI (`02_split_auditor.py`), Container, and CI (`load_config()`) scopes for `SAMAV_ENV`, `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_MODEL_ALIAS`, and `SAMAV_MLFLOW_TIMEOUT_SEC`.
+- **DOC-3 (`accepted`, `action status: open`):** Replaced `;` chaining in the Windows PowerShell 5.1 quality gate snippet ([P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L121-L127)) with `$LASTEXITCODE -eq 0` guards so earlier command failures are not masked.
+- **DOC-4 (`accepted`, `action status: open`):** Clarified `"Fold count (k)"` bounds in [P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L90) to note that subject clamping (`max_value=min(64, available_subjects)`, `min(splits_cfg.k_folds, available_subjects)`) applies only when a manifest exists with `available_subjects >= 3`, falling back to `max_value=64` and `splits_cfg.k_folds` (`5`) otherwise.
+
+Next step: run `/feature doc-rework-verify P1-S04`.
+
+STATUS: EXIT 0 (97.5s)

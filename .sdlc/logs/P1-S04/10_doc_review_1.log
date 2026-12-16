@@ -1,0 +1,16 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature doc-review P1-S04"
+
+--- OUTPUT ---
+Completed the documentation review for `P1-S04` and wrote the findings to [P1-S04.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S04.md).
+
+### Summary of Review ([docs/P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md))
+
+- **Final Verdict:** **Needs changes** (`1` medium, `3` low)
+- **`DOC-1` (`med`):** In **Option 3** ([docs/P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L175-L185)), running `uv run --frozen --group mlops dvc repro splits` immediately after `uv run samav splits generate deap` re-executes `splits.cmd` from [dvc.yaml](file:///E:/dev/samav/dvc.yaml#L10-L17) (`--skip-cloud --skip-dvc`), overwriting `data/splits/deap/split_audit.json` (diverging from the copy just logged to MLflow) and potentially re-running upstream `canonicalize_deap` when `data/processed/deap` was generated outside `dvc repro`. Use `dvc commit` before `dvc push -r dev` (as in [docs/P1-S03.md](file:///E:/dev/samav/docs/P1-S03.md#L193-L198)), or separate `dvc repro splits` into an offline DVC workflow.
+- **`DOC-2` (`low`):** The Environment Variables table ([docs/P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L67-L77)) omits `docker/Dockerfile.base` (`ARG SAMAV_GIT_SHA`) and `GITHUB_SHA` ([provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py#L70)) for `SAMAV_GIT_SHA`, and narrows the five `SAMAV_*` MLflow/tracking variables to `Local CLI` even though `load_config()` validates them in CI, containers, and [02_split_auditor.py](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py#L397-L422).
+- **`DOC-3` (`low`):** The PowerShell 5.1 command line ([docs/P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L123)) chains commands with `;`, which does not halt on `ruff`/`mypy` failure.
+- **`DOC-4` (`low`):** The UI `Fold count (k)` clamp description ([docs/P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md#L90)) omits the `available_subjects >= 3` guard in [02_split_auditor.py](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py#L375-L385).
+
+**Checks verified during review:** `uv run --frozen --group mlops dvc dag`, `uv run --frozen --group mlops dvc stage list`, `uv run ruff format --check .`, and `uv run ruff check .` all exited `0`, and `git diff --name-only a1f9bde..HEAD` matched the documented file inventory.
+
+STATUS: EXIT 0 (233.1s)
