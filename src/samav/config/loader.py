@@ -151,3 +151,16 @@ def load_config(request: ConfigLoadRequest) -> SamavConfig:
         normalized_mapping[key] = value
 
     return validate_config_mapping(normalized_mapping)
+
+
+def resolve_default_config_dir() -> Path:
+    """Resolve the Hydra configs directory for both editable and installed-wheel layouts."""
+    repo_candidate = Path(__file__).resolve().parents[3] / "configs"
+    if repo_candidate.is_dir():
+        return repo_candidate
+    cwd = Path.cwd().resolve()
+    for base in (cwd, *cwd.parents):
+        candidate = base / "configs"
+        if candidate.is_dir():
+            return candidate
+    return cwd / "configs"

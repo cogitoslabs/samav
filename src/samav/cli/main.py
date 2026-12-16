@@ -12,7 +12,7 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from samav.config.loader import ConfigLoadRequest, load_config
+from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
 from samav.data.schemas import DatasetAuditReport
 from samav.data.verifier import verify_dataset
@@ -148,8 +148,7 @@ def run_deap_cmd(
         )
         raise typer.Exit(code=1)
 
-    default_config_dir = Path(__file__).resolve().parents[3] / "configs"
-    resolved_config_dir = config_dir if config_dir is not None else default_config_dir
+    resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
     try:
         config = load_config(ConfigLoadRequest(config_dir=resolved_config_dir))
         result = run_deap_pipeline(
@@ -223,8 +222,7 @@ def verify_deap_cmd(
     ] = "text",
 ) -> None:
     """Read-only integrity verification of canonical DEAP outputs."""
-    default_config_dir = Path(__file__).resolve().parents[3] / "configs"
-    resolved_config_dir = config_dir if config_dir is not None else default_config_dir
+    resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
     try:
         config = load_config(ConfigLoadRequest(config_dir=resolved_config_dir))
         if config.dataset is None:

@@ -11,7 +11,7 @@ import streamlit as st
 from numpy.typing import NDArray
 from plotly.subplots import make_subplots
 
-from samav.config.loader import ConfigLoadRequest, load_config
+from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import DatasetConfig, SamavConfig
 from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
 from samav.data.verifier import (
@@ -50,8 +50,7 @@ def _cached_load_subject_signals(
 
 
 def _load_deap_config() -> tuple[SamavConfig, DatasetConfig]:
-    default_config_dir = Path(__file__).resolve().parents[4] / "configs"
-    cfg = load_config(ConfigLoadRequest(config_dir=default_config_dir))
+    cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
     if cfg.dataset is None:
         msg = "SamavConfig.dataset is missing from Hydra configuration."
         raise SamavError(msg)
