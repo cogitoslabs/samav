@@ -232,7 +232,12 @@ def read_terraform_outputs(
         msg = f"Terraform stack directory does not exist: {stack_dir}"
         raise ConfigValidationError(msg)
 
-    proc = runner(("terraform", f"-chdir={stack_dir}", "output", "-json"), None)
+    try:
+        proc = runner(("terraform", f"-chdir={stack_dir}", "output", "-json"), None)
+    except CloudInfraError:
+        if allow_empty_in_dry_run:
+            return {}
+        raise
     if proc.returncode != 0:
         if allow_empty_in_dry_run:
             return {}
