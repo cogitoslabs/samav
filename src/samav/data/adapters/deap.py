@@ -362,6 +362,7 @@ def parse_participant_ratings_csv(
         raise DataIngestionError(msg)
 
     by_subject: dict[str, dict[int, CsvRatingEntry]] = {}
+    seen_trials_by_subject: dict[str, set[int]] = {}
     required_cols = {
         "Participant_id",
         "Trial",
@@ -373,7 +374,7 @@ def parse_participant_ratings_csv(
     }
 
     try:
-        with csv_path.open("r", encoding="utf-8", newline="") as handle:
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
             reader = csv.DictReader(handle)
             fieldnames = set(reader.fieldnames or [])
             missing = required_cols - fieldnames
@@ -401,12 +402,24 @@ def parse_participant_ratings_csv(
                     raise DataIngestionError(msg)
 
                 subj_map = by_subject.setdefault(subject_id, {})
-                if trial_idx in subj_map:
+                seen_trials = seen_trials_by_subject.setdefault(subject_id, set())
+                if trial_idx in seen_trials:
                     msg = f"Duplicate (Participant_id={pid}, Trial={trial_one_based}) in ratings CSV"
                     raise DataIngestionError(msg)
-                subj_map[trial_idx] = CsvRatingEntry(
+                seen_trials.add(trial_idx)
+
+                # DEAP data_preprocessed_python sXX.dat trials are ordered by Experiment_id (1..N),
+                # not presentation Trial order, so index subj_map by experiment_id - 1.
+                exp_idx = experiment_id - 1
+                if exp_idx in subj_map:
+                    msg = (
+                        f"participant_ratings.csv subject {subject_id} Experiment_id values do not "
+                        f"form a bijection over 1..{expected_trials}"
+                    )
+                    raise DataIngestionError(msg)
+                subj_map[exp_idx] = CsvRatingEntry(
                     subject_id=subject_id,
-                    trial_idx=trial_idx,
+                    trial_idx=exp_idx,
                     stimulus_id=experiment_id,
                     valence=float(row["Valence"]),
                     arousal=float(row["Arousal"]),
@@ -871,18 +884,32 @@ class DeapAdapter:
             )
             if subj_ratings is not None:
                 entry = subj_ratings[trial_idx]
-                for rating_name, dat_val, csv_val in (
-                    ("Valence", valence, entry.valence),
-                    ("Arousal", arousal, entry.arousal),
-                    ("Dominance", dominance, entry.dominance),
-                    ("Liking", liking, entry.liking),
+                atol = self._cfg.ratings_match_atol
+                # Some DEAP data_preprocessed_python .dat files store Valence/Arousal as
+                # (9.0 - rating) on high-rating trials (which can even produce 0.0 < sam_min),
+                # while participant_ratings.csv retains the true [1.0, 9.0] SAM ratings.
+                # Accept either exact match or (9.0 - csv) for Valence/Arousal, and use the
+                # authoritative participant_ratings.csv values for downstream TrialRating.
+                for rating_name, dat_val, csv_val, allow_nine_complement in (
+                    ("Valence", valence, entry.valence, True),
+                    ("Arousal", arousal, entry.arousal, True),
+                    ("Dominance", dominance, entry.dominance, False),
+                    ("Liking", liking, entry.liking, False),
                 ):
-                    if abs(dat_val - csv_val) > self._cfg.ratings_match_atol:
+                    matches_direct = abs(dat_val - csv_val) <= atol
+                    matches_inverted = (
+                        allow_nine_complement and abs(dat_val - (9.0 - csv_val)) <= atol
+                    )
+                    if not (matches_direct or matches_inverted):
                         msg = (
                             f"Rating mismatch for {subject_id} trial_idx={trial_idx} "
                             f"{rating_name}: .dat={dat_val} vs csv={csv_val}"
                         )
                         raise DataIngestionError(msg)
+                valence = entry.valence
+                arousal = entry.arousal
+                dominance = entry.dominance
+                liking = entry.liking
                 stimulus_id = entry.stimulus_id
             else:
                 stimulus_id = trial_idx + 1

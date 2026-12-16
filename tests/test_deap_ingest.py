@@ -396,3 +396,63 @@ def test_dry_run_on_empty_raw_dir_all_sources(
     url_manifest = url_adapter.onboard(source_path=None, s3_uri=None, dry_run=True)
     assert url_manifest.file_count == 2
     assert not url_raw.exists()
+
+
+def test_parse_participant_ratings_csv_utf8_bom(tmp_path: Path) -> None:
+    cfg = _load_dataset_cfg()
+    raw_dir = tmp_path / "raw_deap"
+    generate_synthetic_deap_raw(raw_dir, cfg, num_subjects=2, seed=11)
+    csv_path = raw_dir / "participant_ratings.csv"
+    csv_path.write_bytes(b"\xef\xbb\xbf" + csv_path.read_bytes())
+
+    parsed = parse_participant_ratings_csv(
+        csv_path,
+        expected_trials=cfg.expected_trials_per_subject,
+    )
+    assert set(parsed.keys()) == {"s01", "s02"}
+    assert len(parsed["s01"]) == cfg.expected_trials_per_subject
+
+
+def test_load_subject_accepts_inverted_valence_arousal_and_uses_csv_ratings(
+    tmp_path: Path,
+) -> None:
+    cfg = _load_dataset_cfg()
+    raw_dir = tmp_path / "raw_deap"
+    generate_synthetic_deap_raw(raw_dir, cfg, num_subjects=2, seed=13)
+
+    # Set s01 Experiment_id=1 (index 0 in .dat) CSV Valence=9.0, Arousal=7.6,
+    # and invert Valence/Arousal in s01.dat to (9.0 - csv) = (0.0, 1.4).
+    dat_path = raw_dir / "s01.dat"
+    data, labels = load_deap_dat_file(dat_path)
+    labels[0, 0] = 0.0
+    labels[0, 1] = 1.4
+    with dat_path.open("wb") as handle:
+        pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+
+    csv_path = raw_dir / "participant_ratings.csv"
+    lines = csv_path.read_text(encoding="utf-8").splitlines()
+    for idx in range(1, len(lines)):
+        parts = lines[idx].split(",")
+        if parts[0] == "1" and parts[2] == "1":
+            parts[3] = "9.000000"
+            parts[4] = "7.600000"
+            parts[5] = f"{labels[0, 2]:.6f}"
+            parts[6] = f"{labels[0, 3]:.6f}"
+            lines[idx] = ",".join(parts)
+            break
+    csv_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    adapter = DeapAdapter(raw_dir=raw_dir, dataset_cfg=cfg, source_type="synthetic")
+    record = adapter.load_subject("s01")
+    assert record.ratings[0].stimulus_id == 1
+    assert record.ratings[0].valence == pytest.approx(9.0)
+    assert record.ratings[0].arousal == pytest.approx(7.6)
+
+    # Dominance should NOT accept 9.0 - csv inversion.
+    labels[0, 2] = 9.0 - float(labels[0, 2])
+    if abs(labels[0, 2] - 4.5) < 0.01:
+        labels[0, 2] = 1.0
+    with dat_path.open("wb") as handle:
+        pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+    with pytest.raises(DataIngestionError, match="Rating mismatch"):
+        adapter.load_subject("s01")

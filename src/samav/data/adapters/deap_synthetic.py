@@ -57,14 +57,17 @@ def generate_synthetic_deap_raw(
 
         for trial_idx in range(n_trials):
             exp_id = int(perm[trial_idx])
-            base_v = float(stim_base_v[exp_id - 1])
-            base_a = float(stim_base_a[exp_id - 1])
+            exp_idx = exp_id - 1
+            base_v = float(stim_base_v[exp_idx])
+            base_a = float(stim_base_a[exp_idx])
             # Inject realistic inter-subject variance (including neutral band & discordance).
             v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
             a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
             d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
             liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
-            labels[trial_idx] = (v, a, d, liking)
+            # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+            # Experiment_id - 1.
+            labels[exp_idx] = (v, a, d, liking)
 
             # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
             alpha_amp = 10.0 if a < 5.0 else 5.0
@@ -75,18 +78,18 @@ def generate_synthetic_deap_raw(
             eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
             eeg = eeg_alpha + eeg_beta + eeg_noise
             eeg[:, :baseline_end] *= 0.7
-            data[trial_idx, :32, :] = eeg
+            data[exp_idx, :32, :] = eeg
 
             # Unused peripheral channels populated with low-amplitude noise.
-            data[trial_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
-            data[trial_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
-            data[trial_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+            data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+            data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+            data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
 
             # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
             tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
             bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
             phasic = 2.0e4 * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
-            data[trial_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+            data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
 
             # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
             hr_hz = 1.05 + 0.08 * (a / 9.0)
@@ -95,7 +98,7 @@ def generate_synthetic_deap_raw(
                 + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
                 + rng.normal(0.0, 0.05, size=n_samples)
             )
-            data[trial_idx, 38, :] = ppg
+            data[exp_idx, 38, :] = ppg
 
             csv_rows.append(
                 [

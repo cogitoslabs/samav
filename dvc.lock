@@ -1,0 +1,25 @@
+schema: '2.0'
+stages:
+  canonicalize_deap:
+    cmd: uv run samav data run deap --raw-dir data/raw/deap --skip-cloud
+    deps:
+    - path: configs/dataset/deap.yaml
+      hash: md5
+      md5: 12c3b31435ff6bf74820a45d7d6afe16
+      size: 2583
+    - path: data/raw/deap
+      hash: md5
+      md5: 43965abd125c3ec1eec001f43cac855c.dir
+      size: 3303114764
+      nfiles: 34
+    - path: src/samav/data
+      hash: md5
+      md5: f5d2c255c26b9688a9740fbeb2d66859.dir
+      size: 238766
+      nfiles: 22
+    outs:
+    - path: data/processed/deap
+      hash: md5
+      md5: f6f281f36251a39c67e7f5307c017eb6.dir
+      size: 1283150164
+      nfiles: 34

@@ -15,6 +15,7 @@ from samav.config.loader import ConfigLoadRequest, load_config
 from samav.config.schema import DatasetConfig, SamavConfig
 from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
 from samav.data.verifier import (
+    check_dvc_status,
     load_audit_report,
     load_manifest_table,
     load_subject_signals,
@@ -57,8 +58,12 @@ def _load_deap_config() -> tuple[SamavConfig, DatasetConfig]:
     return cfg, cfg.dataset
 
 
-def _render_health_cards(processed_dir: Path) -> None:
+def _render_health_cards(processed_dir: Path, dataset_cfg: DatasetConfig) -> None:
     report = load_audit_report(processed_dir)
+    live_dvc_status, live_dvc_warning = check_dvc_status(
+        processed_dir,
+        timeout_seconds=dataset_cfg.dvc_status_timeout_seconds,
+    )
     if report.passed:
         st.success(f"DEAP verification PASSED ({report.source_type})")
     else:
@@ -66,7 +71,14 @@ def _render_health_cards(processed_dir: Path) -> None:
         for err in report.errors:
             st.error(err)
 
-    for warn in report.warnings:
+    warnings = [
+        warn
+        for warn in report.warnings
+        if not warn.startswith("dvc status ") and not warn.startswith("dvc binary not installed")
+    ]
+    if live_dvc_warning is not None:
+        warnings.append(live_dvc_warning)
+    for warn in warnings:
         st.warning(warn)
 
     c1, c2, c3, c4, c5 = st.columns(5)
@@ -77,7 +89,7 @@ def _render_health_cards(processed_dir: Path) -> None:
         "NaN/Inf | Flatlines",
         f"{report.nan_inf_count} | {report.flatline_channel_count}",
     )
-    c5.metric("DVC / S3", f"{report.dvc_status} / {report.s3_raw_sync_status}")
+    c5.metric("DVC / S3", f"{live_dvc_status} / {report.s3_raw_sync_status}")
 
 
 def _render_label_audit_tab(rows: list[dict[str, object]], dataset_cfg: DatasetConfig) -> None:
@@ -393,7 +405,7 @@ def main() -> None:
         return
 
     try:
-        _render_health_cards(processed_dir)
+        _render_health_cards(processed_dir, dataset_cfg)
         table = load_manifest_table(processed_dir)
         rows = table.to_pylist()
     except SamavError as exc:
