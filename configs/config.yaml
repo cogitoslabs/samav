@@ -3,6 +3,7 @@ defaults:
   - experiment: smoke
   - tracking: mlflow
   - dataset: deap
+  - splits: default
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}

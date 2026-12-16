@@ -27,6 +27,8 @@ LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 SamavEnv = Literal["dev", "qa", "prod"]
 ModelAlias = Literal["candidate", "staging", "champion"]
 Modality = Literal["eeg", "eda", "ppg"]
+SplitProtocol = Literal["loso", "lso", "bi_disjoint"]
+BiDisjointMode = Literal["diagonal", "full_grid"]
 
 _HOSTNAME_REGEX: Final[re.Pattern[str]] = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
@@ -386,6 +388,76 @@ class TrackingConfig(BaseModel):
         return validated
 
 
+class SplitsConfig(BaseModel):
+    """Leak-free split generation, verification, and UI bounds configuration."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    seed: int = Field(ge=MIN_SEED, le=MAX_SEED)
+    k_folds: int = Field(ge=3, le=64)
+    loso_folds: int | None = Field(default=None, ge=3, le=64)
+    lso_folds: int | None = Field(default=None, ge=3, le=64)
+    bi_disjoint_folds: int | None = Field(default=None, ge=3, le=64)
+    bi_disjoint_mode: BiDisjointMode
+    protocols: Annotated[
+        tuple[SplitProtocol, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    splits_subdir: str
+    synthetic_splits_subdir: str
+    require_both_classes: bool
+    max_split_parquet_bytes: int = Field(ge=1024)
+    max_manifest_bytes: int = Field(ge=1024)
+    max_audit_json_bytes: int = Field(ge=1024)
+    ui_heatmap_cache_entries: int = Field(ge=1)
+    lock_timeout_seconds: int = Field(ge=1)
+    stale_lock_ttl_seconds: int = Field(ge=1)
+    dvc_status_timeout_seconds: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "SplitsConfig":
+        """Enforce protocol uniqueness, safe relative paths, and lock TTL bounds."""
+        if not self.protocols:
+            msg = "protocols must be non-empty"
+            raise ValueError(msg)
+        if len(set(self.protocols)) != len(self.protocols):
+            msg = "protocols must contain unique entries"
+            raise ValueError(msg)
+        if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
+            msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
+            raise ValueError(msg)
+
+        splits_norm = _validate_safe_rel_posix_path(
+            self.splits_subdir,
+            field_name="splits_subdir",
+        )
+        synth_norm = _validate_safe_rel_posix_path(
+            self.synthetic_splits_subdir,
+            field_name="synthetic_splits_subdir",
+        )
+        if splits_norm == synth_norm:
+            msg = "synthetic_splits_subdir must differ from splits_subdir"
+            raise ValueError(msg)
+        return self
+
+    def folds_for_protocol(self, protocol: SplitProtocol, override: int | None = None) -> int:
+        """Resolve fold count for a protocol, applying an optional uniform override."""
+        if override is not None:
+            return override
+        if protocol == "loso" and self.loso_folds is not None:
+            return self.loso_folds
+        if protocol == "lso" and self.lso_folds is not None:
+            return self.lso_folds
+        if protocol == "bi_disjoint" and self.bi_disjoint_folds is not None:
+            return self.bi_disjoint_folds
+        return self.k_folds
+
+
 class SamavConfig(BaseModel):
     """Root validated runtime configuration for SAMAV."""
 
@@ -404,3 +476,4 @@ class SamavConfig(BaseModel):
     experiment: ExperimentConfig
     tracking: TrackingConfig | None = None
     dataset: DatasetConfig | None = None
+    splits: SplitsConfig | None = None

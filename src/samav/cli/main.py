@@ -1,22 +1,33 @@
-"""Unified Typer + Rich CLI (`samav data run`, `samav data verify`, `samav ui`)."""
+"""Unified Typer + Rich CLI (`samav data ...`, `samav splits ...`, `samav ui`)."""
 
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
-from typing import Annotated, Literal
+from statistics import fmean
+from typing import Annotated, Final, Literal
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
+from samav.config.schema import SAFE_IDENTIFIER_PATTERN
 from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
 from samav.data.schemas import DatasetAuditReport
 from samav.data.verifier import verify_dataset
 from samav.errors import SamavError
+from samav.splits.pipeline import (
+    SplitsPipelineRequest,
+    resolve_split_roots,
+    resolve_splits_config,
+    run_splits_pipeline,
+)
+from samav.splits.schemas import SplitAuditReport
+from samav.splits.verifier import verify_splits_dir
 
 app = typer.Typer(
     name="samav",
@@ -26,12 +37,15 @@ app = typer.Typer(
 data_app = typer.Typer(help="Dataset onboarding, canonicalization, and verification commands.")
 run_app = typer.Typer(help="Run dataset canonicalization pipelines.")
 verify_app = typer.Typer(help="Verify canonical dataset outputs.")
+splits_app = typer.Typer(help="Leak-free split generation and verification commands.")
 
 app.add_typer(data_app, name="data")
 data_app.add_typer(run_app, name="run")
 data_app.add_typer(verify_app, name="verify")
+app.add_typer(splits_app, name="splits")
 
 _console = Console()
+_SAFE_DATASET_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 
 
 def _render_audit_table(report: DatasetAuditReport, *, title: str) -> None:
@@ -252,6 +266,237 @@ def verify_deap_cmd(
         typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
     else:
         _render_audit_table(report, title="DEAP Verification Report")
+
+    if not report.passed:
+        raise typer.Exit(code=1)
+
+
+def _validate_dataset_arg(dataset: str) -> str:
+    if not _SAFE_DATASET_REGEX.fullmatch(dataset):
+        _console.print(
+            f"[red]ERROR:[/red] Invalid dataset identifier {dataset!r}: "
+            f"must match {SAFE_IDENTIFIER_PATTERN}"
+        )
+        raise typer.Exit(code=1)
+    return dataset
+
+
+def _render_split_audit_table(report: SplitAuditReport, *, title: str) -> None:
+    status_style = "bold green" if report.passed else "bold red"
+    table = Table(title=title)
+    table.add_column("Protocol", style="cyan")
+    table.add_column("Folds", justify="right")
+    table.add_column("Train Mean", justify="right")
+    table.add_column("Val Mean", justify="right")
+    table.add_column("Test Mean", justify="right")
+    table.add_column("Excluded Mean", justify="right")
+    table.add_column("Total Leaks", justify="right")
+    table.add_column("SHA-256")
+    table.add_column("Status")
+
+    for protocol, summary in sorted(report.protocols.items()):
+        total_leaks = (
+            summary.window_leaks
+            + summary.trial_leaks
+            + summary.subject_leaks
+            + summary.stimulus_leaks
+        )
+        if summary.folds:
+            train_mean = f"{fmean(f.train.window_count for f in summary.folds):.1f}"
+            val_mean = f"{fmean(f.val.window_count for f in summary.folds):.1f}"
+            test_mean = f"{fmean(f.test.window_count for f in summary.folds):.1f}"
+            excl_mean = f"{fmean(f.excluded_window_count for f in summary.folds):.1f}"
+        else:
+            train_mean = val_mean = test_mean = excl_mean = "-"
+        proto_status = (
+            "[bold green]PASS[/bold green]" if summary.passed else "[bold red]FAIL[/bold red]"
+        )
+        table.add_row(
+            protocol,
+            str(summary.num_folds),
+            train_mean,
+            val_mean,
+            test_mean,
+            excl_mean,
+            str(total_leaks),
+            summary.split_sha256[:12],
+            proto_status,
+        )
+
+    _console.print(table)
+    _console.print(
+        f"Overall: [{status_style}]{'PASS' if report.passed else 'FAIL'}[/{status_style}] | "
+        f"Dataset: {report.dataset} ({'synthetic' if report.is_synthetic else 'real'}) | "
+        f"Seed: {report.seed} | Mode: {report.bi_disjoint_mode} | DVC: {report.dvc_status}"
+    )
+    for warning in report.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warning}")
+    for err in report.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+@splits_app.command("generate")
+def splits_generate_cmd(
+    dataset: Annotated[
+        str,
+        typer.Argument(help="Dataset identifier (e.g., deap)."),
+    ],
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Use isolated synthetic processed & split roots."),
+    ] = False,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Override processed manifest directory."),
+    ] = None,
+    splits_dir: Annotated[
+        Path | None,
+        typer.Option("--splits-dir", help="Override output split manifests directory."),
+    ] = None,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override base data directory."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configs directory."),
+    ] = None,
+    k_folds: Annotated[
+        int | None,
+        typer.Option(
+            "--k-folds",
+            min=3,
+            max=64,
+            help="Uniformly override k-folds across protocols.",
+        ),
+    ] = None,
+    override: Annotated[
+        list[str] | None,
+        typer.Option("-o", "--override", help="Repeatable Hydra config override."),
+    ] = None,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip MLflow logging for offline runs."),
+    ] = False,
+    skip_dvc: Annotated[
+        bool,
+        typer.Option("--skip-dvc", help="Skip running dvc status check."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate manifest and fold bounds without writing splits."),
+    ] = False,
+) -> None:
+    """Generate and verify leak-free LOSO, LSO, and Bi-Disjoint split manifests."""
+    _validate_dataset_arg(dataset)
+    resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    try:
+        config = load_config(
+            ConfigLoadRequest(
+                config_dir=resolved_config_dir,
+                overrides=tuple(override or ()),
+            )
+        )
+        result = run_splits_pipeline(
+            SplitsPipelineRequest(
+                config=config,
+                dataset=dataset,
+                data_dir=data_dir,
+                processed_dir=processed_dir,
+                splits_dir=splits_dir,
+                synthetic=synthetic,
+                k_folds_override=k_folds,
+                skip_cloud=skip_cloud,
+                skip_dvc=skip_dvc,
+                dry_run=dry_run,
+            )
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    _render_split_audit_table(
+        result.audit_report,
+        title=f"Split Generation Summary ({dataset})",
+    )
+    if result.mlflow_run_id:
+        _console.print(f"MLflow Run ID: [cyan]{result.mlflow_run_id}[/cyan]")
+    if not result.audit_report.passed:
+        raise typer.Exit(code=1)
+
+
+@splits_app.command("verify")
+def splits_verify_cmd(
+    dataset: Annotated[
+        str,
+        typer.Argument(help="Dataset identifier (e.g., deap)."),
+    ],
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Verify isolated synthetic split manifests."),
+    ] = False,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Override processed manifest directory."),
+    ] = None,
+    splits_dir: Annotated[
+        Path | None,
+        typer.Option("--splits-dir", help="Override split manifests directory."),
+    ] = None,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override base data directory."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configs directory."),
+    ] = None,
+    skip_dvc: Annotated[
+        bool,
+        typer.Option("--skip-dvc", help="Skip running dvc status check."),
+    ] = False,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json."),
+    ] = "text",
+) -> None:
+    """Read-only leakage gate verification across generated split manifests."""
+    _validate_dataset_arg(dataset)
+    resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    try:
+        config = load_config(ConfigLoadRequest(config_dir=resolved_config_dir))
+        splits_cfg = resolve_splits_config(config)
+        resolved_processed, resolved_splits = resolve_split_roots(
+            config=config,
+            splits_cfg=splits_cfg,
+            dataset=dataset,
+            synthetic=synthetic,
+            data_dir=data_dir,
+            processed_dir=processed_dir,
+            splits_dir=splits_dir,
+        )
+        max_manifest_bytes = (
+            config.dataset.max_manifest_bytes
+            if config.dataset is not None
+            else splits_cfg.max_manifest_bytes
+        )
+        report = verify_splits_dir(
+            resolved_processed,
+            resolved_splits,
+            splits_cfg,
+            dataset=dataset,
+            is_synthetic=synthetic,
+            max_manifest_bytes=max_manifest_bytes,
+            check_dvc=not skip_dvc,
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_split_audit_table(report, title=f"Split Verification Report ({dataset})")
 
     if not report.passed:
         raise typer.Exit(code=1)

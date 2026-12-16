@@ -1,0 +1,15 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S04"
+
+--- OUTPUT ---
+Created the detailed design specification for **P1-S04 (Leak-Free Split Engine & CI Leakage Gate)** in [P1-S04.md](file:///E:/dev/samav/.specs/features/design/P1-S04.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Design Completed` (`2026-12-16`).
+
+### Key Design Highlights
+- **Pure NumPy + PyArrow Split Engine (`DEC-02`, `DEC-03`):** Deterministic group partitioning via `np.random.SeedSequence(seed).spawn(2)` and explicit `pyarrow.Schema` Parquet I/O (zero `scikit-learn`/`pandas` runtime coupling; duck-typed `pandas.DataFrame` interop on `assert_no_leakage`). Strict `3 <= k <= N` enforcement with explicit `--k-folds` support for the 4-subject synthetic CI fixture.
+- **Structural Audit-Column Isolation (`DEC-05`):** `generator.py` projects only `("window_id", "subject_id", "stimulus_id", "trial_idx")` and `verifier.py` projects only non-`audit_*` label columns.
+- **Hard Leakage Gate & Canonical Digests (`DEC-04`, `DEC-08`):** `assert_no_leakage` raises `LeakageError` (added to [errors.py](file:///E:/dev/samav/src/samav/errors.py)) on window, trial, subject, stimulus, coverage, empty-role, or binary-class-balance violations, and records canonical row-sorted SHA-256 digests + `manifest_sha256` in `split_audit.json`.
+- **Safe Concurrency, Isolation & MLOps (`DEC-01`, `DEC-06`, `DEC-07`, `DEC-09`):** Backward-compatible `SplitsConfig` in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py) (`configs/splits/default.yaml`), isolated `data/splits/` vs `data/synthetic/splits/` roots, `O_CREAT | O_EXCL` lockfile + staging-dir atomic swap, `dvc.yaml` `splits` stage, protocol-isolated MLflow logging, dataset-agnostic `samav splits generate/verify <dataset>` CLI, and zero-logic Streamlit Page 2 (`02_split_auditor.py`).
+
+### Next Step
+Run `/feature design-review P1-S04` to review the design before moving to implementation.
+
+STATUS: EXIT 0 (351.5s)

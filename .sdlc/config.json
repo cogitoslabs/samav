@@ -2,7 +2,7 @@
   "agents": {
     "carbon": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
     "neon": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "hydrogen": "agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
+    "hydrogen": "agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p \"{prompt}\"",
     "sonnet": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\""
   },
   "task_agents": {

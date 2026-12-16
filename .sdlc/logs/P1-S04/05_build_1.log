@@ -1,0 +1,40 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build P1-S04"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the full `pytest` suite (`uv run pytest`); waiting for it to finish.
+Running the full `pytest` suite (`uv run pytest`) after fixing the `pandas` module detection and test fixtures; waiting for completion.
+Running the synthetic DEAP canonicalization, split generation, and split verification smoke commands (`samav data run` -> `samav splits generate` -> `samav splits verify`).
+Implemented **P1-S04 (Leak-Free Split Engine & CI Leakage Gate)** on branch `feat/P1-S04` and updated [.guidelines/changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Build in Progress`.
+
+### Implemented Changes
+
+- **Errors, Locking & Config:**
+  - Added `SplitGenerationError` and `LeakageError` to [errors.py](file:///E:/dev/samav/src/samav/errors.py).
+  - Extracted cross-platform `O_CREAT | O_EXCL` locking with stale-lock recovery into [locking.py](file:///E:/dev/samav/src/samav/utils/locking.py) and refactored [data/pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py) to reuse it.
+  - Added `SplitsConfig` and `SamavConfig.splits` to [schema.py](file:///E:/dev/samav/src/samav/config/schema.py), created [default.yaml](file:///E:/dev/samav/configs/splits/default.yaml), and registered `- splits: default` in [config.yaml](file:///E:/dev/samav/configs/config.yaml).
+- **Split Engine, Leakage Gate & Orchestrator (`src/samav/splits/`):**
+  - [schemas.py](file:///E:/dev/samav/src/samav/splits/schemas.py): Strict Pydantic v2 `SplitRow`, `RoleClassStats`, `FoldAuditSummary`, `ProtocolAuditSummary`, `SplitAuditReport`, `FoldHeatmapData`, and `SPLIT_ARROW_SCHEMA`.
+  - [generator.py](file:///E:/dev/samav/src/samav/splits/generator.py): Pure NumPy + PyArrow `partition_groups` and `generate_protocol_split` supporting `loso`, `lso`, and `bi_disjoint` (`diagonal` and `full_grid` modes) with strict `3 <= k <= N` validation and non-audit column projection.
+  - [verifier.py](file:///E:/dev/samav/src/samav/splits/verifier.py): `assert_no_leakage`, canonical row-sorted `compute_split_sha256`, `load_manifest_for_splits`, `verify_splits_dir`, `build_fold_heatmap_data`, and `compute_fold_class_balance` (with duck-typed `pandas.DataFrame` support).
+  - [pipeline.py](file:///E:/dev/samav/src/samav/splits/pipeline.py) & [__init__.py](file:///E:/dev/samav/src/samav/splits/__init__.py): `run_splits_pipeline` with sibling lockfile, `--dry-run`, whole-directory atomic swap, isolated synthetic split roots, and optional `mlflow_client` logging.
+- **CLI, DVC, CI & Workbench UI:**
+  - Extended [main.py](file:///E:/dev/samav/src/samav/cli/main.py) with `samav splits generate <dataset>` and `samav splits verify <dataset>`.
+  - Added `data/splits/` to [.gitignore](file:///E:/dev/samav/.gitignore), added the `splits` stage to [dvc.yaml](file:///E:/dev/samav/dvc.yaml), and added synthetic split generation/verification smoke checks to [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+  - Added [02_split_auditor.py](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py) and updated [app.py](file:///E:/dev/samav/src/samav/ui/app.py) with leakage gate cards, Subject × Stimulus Plotly heatmap, and grouped class-balance chart.
+- **Tests:**
+  - Added [test_splits_generator.py](file:///E:/dev/samav/tests/test_splits_generator.py), [test_leakage_gate.py](file:///E:/dev/samav/tests/test_leakage_gate.py), and [test_ui_split_auditor.py](file:///E:/dev/samav/tests/test_ui_split_auditor.py), and updated [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py), [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py), and [test_config_schema.py](file:///E:/dev/samav/tests/test_config_schema.py).
+
+### Verification Results
+
+- `uv run ruff format --check .` — passed (`51 files already formatted`).
+- `uv run ruff check .` — passed (`All checks passed!`).
+- `uv run mypy` — passed (`Success: no issues found in 57 source files`).
+- `uv run pytest` — passed (`156 passed, 1 warning in 49.97s`, offline tests + SQLite MLflow warning).
+- `uv run dvc dag` / `uv run dvc stage list` — passed (`canonicalize_deap` -> `splits`).
+- Smoke CLI (`samav data run deap --synthetic --subjects 4 --skip-cloud --skip-dvc` -> `samav splits generate deap --synthetic --k-folds 4 --skip-cloud --skip-dvc` -> `samav splits verify deap --synthetic --skip-dvc`) — passed (`0` leaks across `loso`, `lso`, `bi_disjoint`).
+- Live Streamlit Agent API check on `split_auditor` — `health: ok`, `status: ready`, `exceptions: []`, `plotly_charts: 2`, zero console warnings.
+
+Would you like me to proceed with `/feature test P1-S04` or commit the changes?
+
+STATUS: EXIT 0 (819.5s)
