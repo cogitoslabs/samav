@@ -31,9 +31,7 @@ def _compact_load_config(req: ConfigLoadRequest) -> SamavConfig:
     return cfg.model_copy(update={"dataset": compact_ds})
 
 
-def test_cli_synthetic_run_and_verify_json(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_cli_synthetic_run_and_verify_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("samav.cli.main.load_config", _compact_load_config)
     data_dir = tmp_path / "data"
     run_res = runner.invoke(
