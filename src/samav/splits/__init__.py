@@ -23,6 +23,7 @@ from samav.splits.schemas import (
 from samav.splits.verifier import (
     assert_no_leakage,
     build_fold_heatmap_data,
+    build_fold_inspection_view,
     compute_fold_class_balance,
     compute_split_sha256,
     load_manifest_for_splits,
@@ -45,6 +46,7 @@ __all__ = [
     "SplitsPipelineResult",
     "assert_no_leakage",
     "build_fold_heatmap_data",
+    "build_fold_inspection_view",
     "compute_fold_class_balance",
     "compute_split_sha256",
     "generate_protocol_split",

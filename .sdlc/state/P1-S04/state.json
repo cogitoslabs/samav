@@ -2,7 +2,7 @@
   "feature": "P1-S04",
   "dry_run": false,
   "log_dir": "E:/dev/samav/.sdlc/logs/P1-S04",
-  "current_step": "06b_verify_build",
+  "current_step": "08c_verify_fixes",
   "status": "running",
   "visit_counts": {
     "01_load": 1,
@@ -11,13 +11,20 @@
     "04a_design_rework": 1,
     "04b_design_rework_verify": 1,
     "05_build": 1,
-    "06a_test": 1
+    "06a_test": 1,
+    "06b_verify_build": 1,
+    "07_build_review": 1,
+    "08a_build_rework": 1,
+    "08b_retest": 1
   },
   "retry_counts": {
     "03_design_review": 1,
     "04b_design_rework_verify": 0,
     "05_build": 0,
-    "06a_test": 0
+    "06a_test": 0,
+    "06b_verify_build": 0,
+    "07_build_review": 1,
+    "08b_retest": 0
   },
   "completed_steps": [
     "01_load",
@@ -26,9 +33,15 @@
     "04a_design_rework",
     "04b_design_rework_verify",
     "05_build",
-    "06a_test"
+    "06a_test",
+    "06b_verify_build",
+    "07_build_review",
+    "08a_build_rework",
+    "08b_retest"
   ],
-  "git_commits": [],
+  "git_commits": [
+    "chore(P1-S04): green build before AI review"
+  ],
   "human_overrides": [],
   "context_ready": true,
   "design_ready": true,
@@ -36,5 +49,9 @@
   "design_updated": true,
   "design_verified": true,
   "build_ready": true,
-  "tests_done": true
+  "tests_done": true,
+  "build_verified": true,
+  "build_review_done": false,
+  "feedback_applied": true,
+  "retest_done": true
 }

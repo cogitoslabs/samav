@@ -473,3 +473,116 @@ def test_dataset_agnostic_non_deap_pipeline(tmp_path: Path) -> None:
     assert res.splits_dir == data_dir / "splits" / "mahnob"
     assert res.audit_report.passed is True
     assert set(res.audit_report.protocols.keys()) == {"loso", "lso", "bi_disjoint"}
+
+
+def test_pipeline_validates_manifest_before_dry_run_rejects_symlinks_and_checks_dvc_post_swap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify B-2 (manifest validation in dry_run), B-3 (symlink guards), B-4 (post-swap DVC)."""
+    cfg = _compact_config()
+    data_dir = tmp_path / "data"
+    proc_dir = data_dir / "processed" / "deap"
+    proc_dir.mkdir(parents=True)
+
+    # B-2: null subject_id and conflicting (subject_id, trial_idx) fail dry_run cleanly.
+    valid_manifest = _make_manifest_table(num_subjects=8, num_stimuli=40)
+    null_rows = valid_manifest.to_pylist()
+    null_rows[0]["subject_id"] = None
+    null_tbl = pa.Table.from_pylist(null_rows)
+    pq.write_table(null_tbl, proc_dir / "manifest.parquet", compression="zstd")
+
+    with pytest.raises(SplitGenerationError, match="null values"):
+        run_splits_pipeline(
+            SplitsPipelineRequest(
+                config=cfg,
+                dataset="deap",
+                data_dir=data_dir,
+                skip_cloud=True,
+                skip_dvc=True,
+                dry_run=True,
+            )
+        )
+
+    conflict_rows = valid_manifest.to_pylist()
+    # Flip stimulus_id on the second window of trial 0 for s01.
+    conflict_rows[1]["stimulus_id"] = int(conflict_rows[0]["stimulus_id"]) + 1
+    conflict_cols = {
+        field.name: pa.array([row[field.name] for row in conflict_rows], type=field.type)
+        for field in MANIFEST_ARROW_SCHEMA
+    }
+    pq.write_table(
+        pa.Table.from_arrays(list(conflict_cols.values()), schema=MANIFEST_ARROW_SCHEMA),
+        proc_dir / "manifest.parquet",
+        compression="zstd",
+    )
+    with pytest.raises(SplitGenerationError, match="conflicting stimuli"):
+        run_splits_pipeline(
+            SplitsPipelineRequest(
+                config=cfg,
+                dataset="deap",
+                data_dir=data_dir,
+                skip_cloud=True,
+                skip_dvc=True,
+                dry_run=True,
+            )
+        )
+
+    # Restore valid manifest for B-3 and B-4 checks.
+    pq.write_table(valid_manifest, proc_dir / "manifest.parquet", compression="zstd")
+
+    # B-3: Reject symlinked processed_dir and splits_dir.
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(Path, "is_symlink", lambda self: self == proc_dir or orig_is_symlink(self))
+    with pytest.raises(SplitGenerationError, match="Refusing symlink processed directory"):
+        run_splits_pipeline(
+            SplitsPipelineRequest(
+                config=cfg,
+                dataset="deap",
+                data_dir=data_dir,
+                skip_cloud=True,
+                skip_dvc=True,
+            )
+        )
+
+    splits_dir = data_dir / "splits" / "deap"
+    monkeypatch.setattr(
+        Path, "is_symlink", lambda self: self == splits_dir or orig_is_symlink(self)
+    )
+    with pytest.raises(SplitGenerationError, match="Refusing symlink splits directory"):
+        run_splits_pipeline(
+            SplitsPipelineRequest(
+                config=cfg,
+                dataset="deap",
+                data_dir=data_dir,
+                skip_cloud=True,
+                skip_dvc=True,
+            )
+        )
+    monkeypatch.setattr(Path, "is_symlink", orig_is_symlink)
+
+    # B-4: check_dvc_status runs AFTER atomic swap so splits_dir already contains new files.
+    observed_files_during_dvc: list[bool] = []
+
+    def _fake_dvc_status(target_dir: Path, *, timeout_seconds: int) -> tuple[str, str | None]:
+        del timeout_seconds
+        observed_files_during_dvc.append(
+            (target_dir / "loso.parquet").is_file() and (target_dir / "split_audit.json").is_file()
+        )
+        return "synced", None
+
+    monkeypatch.setattr("samav.splits.pipeline.check_dvc_status", _fake_dvc_status)
+    res = run_splits_pipeline(
+        SplitsPipelineRequest(
+            config=cfg,
+            dataset="deap",
+            data_dir=data_dir,
+            skip_cloud=True,
+            skip_dvc=False,
+        ),
+        clock=lambda: "2026-12-16T00:00:00+00:00",
+    )
+    assert observed_files_during_dvc == [True]
+    assert res.audit_report.dvc_status == "synced"
+    persisted = json.loads((res.splits_dir / "split_audit.json").read_text(encoding="utf-8"))
+    assert persisted["dvc_status"] == "synced"

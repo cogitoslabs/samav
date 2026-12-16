@@ -310,16 +310,15 @@ def _pairwise_entity_leaks(
     return leaks
 
 
-def assert_no_leakage(
-    manifest_df: object,
+def _evaluate_protocol_leakage(
+    manifest_map: dict[int, _ManifestWindowInfo],
     split_df: object,
     protocol: SplitProtocol,
     *,
     require_both_classes: bool = True,
     file_bytes: int = 0,
 ) -> ProtocolAuditSummary:
-    """Verify window disjointness, trial integrity, protocol disjointness, and class balance."""
-    manifest_map = _extract_manifest_map(manifest_df)
+    """Evaluate all leakage and class-balance invariants without raising on fold-level leaks."""
     split_table, by_fold = _extract_split_rows(
         split_df,
         expected_protocol=protocol,
@@ -448,9 +447,6 @@ def assert_no_leakage(
             )
         )
 
-    if errors:
-        raise LeakageError("; ".join(errors))
-
     return ProtocolAuditSummary(
         protocol=protocol,
         filename=f"{protocol}.parquet",
@@ -461,10 +457,32 @@ def assert_no_leakage(
         trial_leaks=trial_leaks,
         subject_leaks=subject_leaks,
         stimulus_leaks=stimulus_leaks,
-        passed=True,
-        errors=(),
+        passed=not errors,
+        errors=tuple(errors),
         folds=tuple(fold_summaries),
     )
+
+
+def assert_no_leakage(
+    manifest_df: object,
+    split_df: object,
+    protocol: SplitProtocol,
+    *,
+    require_both_classes: bool = True,
+    file_bytes: int = 0,
+) -> ProtocolAuditSummary:
+    """Verify window disjointness, trial integrity, protocol disjointness, and class balance."""
+    manifest_map = _extract_manifest_map(manifest_df)
+    summary = _evaluate_protocol_leakage(
+        manifest_map,
+        split_df,
+        protocol,
+        require_both_classes=require_both_classes,
+        file_bytes=file_bytes,
+    )
+    if not summary.passed:
+        raise LeakageError("; ".join(summary.errors))
+    return summary
 
 
 def load_manifest_for_splits(
@@ -548,6 +566,7 @@ def verify_splits_dir(
     )
 
     manifest_table: pa.Table | None = None
+    manifest_map: dict[int, _ManifestWindowInfo] | None = None
     manifest_sha256 = _EMPTY_SHA256
     manifest_window_count = 0
     manifest_subject_count = 0
@@ -614,7 +633,7 @@ def verify_splits_dir(
             )
             continue
 
-        if manifest_table is None:
+        if manifest_map is None:
             err = f"Cannot verify {split_path.name} without a valid manifest.parquet"
             protocol_summaries[protocol] = _failed_protocol_summary(
                 protocol,
@@ -625,14 +644,16 @@ def verify_splits_dir(
 
         try:
             split_table = pq.read_table(split_path)
-            summary = assert_no_leakage(
-                manifest_table,
+            summary = _evaluate_protocol_leakage(
+                manifest_map,
                 split_table,
                 protocol,
                 require_both_classes=splits_cfg.require_both_classes,
                 file_bytes=file_bytes,
             )
             protocol_summaries[protocol] = summary
+            if not summary.passed:
+                errors.extend(summary.errors)
         except (OSError, pa.ArrowException, LeakageError) as exc:
             err = str(exc)
             errors.append(err)
@@ -717,18 +738,12 @@ def verify_splits_dir(
     )
 
 
-def build_fold_heatmap_data(
-    manifest_table: pa.Table,
-    split_table: pa.Table,
+def _build_fold_heatmap_from_parsed(
+    manifest_map: dict[int, _ManifestWindowInfo],
+    by_fold: dict[int, list[tuple[int, str]]],
     fold_id: int,
 ) -> FoldHeatmapData:
-    """Build Subject x Stimulus role-code and window-count matrices for a single fold."""
-    manifest_map = _extract_manifest_map(manifest_table)
-    _, by_fold = _extract_split_rows(
-        split_table,
-        expected_protocol=None,
-        manifest_map=manifest_map,
-    )
+    """Build Subject x Stimulus role-code and window-count matrices from parsed fold rows."""
     if fold_id not in by_fold:
         msg = f"Requested fold_id={fold_id} not present in split table"
         raise LeakageError(msg)
@@ -767,18 +782,12 @@ def build_fold_heatmap_data(
     )
 
 
-def compute_fold_class_balance(
-    manifest_table: pa.Table,
-    split_table: pa.Table,
+def _compute_fold_class_balance_from_parsed(
+    manifest_map: dict[int, _ManifestWindowInfo],
+    by_fold: dict[int, list[tuple[int, str]]],
     fold_id: int,
 ) -> dict[str, RoleClassStats]:
-    """Return train/val/test RoleClassStats for one fold."""
-    manifest_map = _extract_manifest_map(manifest_table)
-    _, by_fold = _extract_split_rows(
-        split_table,
-        expected_protocol=None,
-        manifest_map=manifest_map,
-    )
+    """Compute train/val/test RoleClassStats from parsed fold rows."""
     if fold_id not in by_fold:
         msg = f"Requested fold_id={fold_id} not present in split table"
         raise LeakageError(msg)
@@ -791,3 +800,51 @@ def compute_fold_class_balance(
     return {
         role: _compute_role_stats(role_windows[role], manifest_map) for role in ACTIVE_SPLIT_ROLES
     }
+
+
+def build_fold_inspection_view(
+    manifest_table: pa.Table,
+    split_table: pa.Table,
+    fold_id: int,
+) -> tuple[FoldHeatmapData, dict[str, RoleClassStats]]:
+    """Build fold heatmap and role class-balance stats from a single manifest/split parse."""
+    manifest_map = _extract_manifest_map(manifest_table)
+    _, by_fold = _extract_split_rows(
+        split_table,
+        expected_protocol=None,
+        manifest_map=manifest_map,
+    )
+    return (
+        _build_fold_heatmap_from_parsed(manifest_map, by_fold, fold_id),
+        _compute_fold_class_balance_from_parsed(manifest_map, by_fold, fold_id),
+    )
+
+
+def build_fold_heatmap_data(
+    manifest_table: pa.Table,
+    split_table: pa.Table,
+    fold_id: int,
+) -> FoldHeatmapData:
+    """Build Subject x Stimulus role-code and window-count matrices for a single fold."""
+    manifest_map = _extract_manifest_map(manifest_table)
+    _, by_fold = _extract_split_rows(
+        split_table,
+        expected_protocol=None,
+        manifest_map=manifest_map,
+    )
+    return _build_fold_heatmap_from_parsed(manifest_map, by_fold, fold_id)
+
+
+def compute_fold_class_balance(
+    manifest_table: pa.Table,
+    split_table: pa.Table,
+    fold_id: int,
+) -> dict[str, RoleClassStats]:
+    """Return train/val/test RoleClassStats for one fold."""
+    manifest_map = _extract_manifest_map(manifest_table)
+    _, by_fold = _extract_split_rows(
+        split_table,
+        expected_protocol=None,
+        manifest_map=manifest_map,
+    )
+    return _compute_fold_class_balance_from_parsed(manifest_map, by_fold, fold_id)

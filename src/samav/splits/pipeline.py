@@ -1,6 +1,7 @@
 """Orchestrated split generation pipeline with locking, atomic swap, and MLflow logging."""
 
 import json
+import os
 import shutil
 import uuid
 from collections.abc import Callable
@@ -12,13 +13,13 @@ import pyarrow.parquet as pq
 from pydantic import BaseModel, ConfigDict, Field
 
 from samav.config.schema import SAFE_IDENTIFIER_PATTERN, SamavConfig, SplitProtocol, SplitsConfig
-from samav.data.schemas import DvcStatus
 from samav.data.verifier import check_dvc_status, utc_now_iso
 from samav.errors import LeakageError, SplitGenerationError
 from samav.splits.generator import generate_protocol_split
 from samav.splits.schemas import ProtocolAuditSummary, SplitAuditReport
 from samav.splits.verifier import (
     MANIFEST_VERIFY_COLUMNS,
+    _extract_manifest_map,
     assert_no_leakage,
     load_manifest_for_splits,
 )
@@ -153,8 +154,39 @@ def _log_splits_to_mlflow(
         return handle.summary.run_id
 
 
+def _write_audit_json_atomic(
+    target_path: Path,
+    audit_report: SplitAuditReport,
+    *,
+    max_audit_json_bytes: int,
+) -> None:
+    """Serialize SplitAuditReport, enforce byte cap, and atomically replace target_path."""
+    payload = json.dumps(audit_report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n"
+    payload_bytes = payload.encode("utf-8")
+    if len(payload_bytes) > max_audit_json_bytes:
+        msg = (
+            f"split_audit.json size ({len(payload_bytes)} bytes) exceeds cap "
+            f"({max_audit_json_bytes} bytes)"
+        )
+        raise SplitGenerationError(msg)
+
+    tmp_path = target_path.parent / f".{target_path.name}.{uuid.uuid4().hex}.tmp"
+    try:
+        tmp_path.write_bytes(payload_bytes)
+        os.replace(tmp_path, target_path)
+    except OSError as exc:
+        msg = f"Failed writing {target_path}: {exc}"
+        raise SplitGenerationError(msg) from exc
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+
+
 def _atomic_swap_directory(staging_dir: Path, splits_dir: Path, dataset: str) -> None:
     """Atomically replace splits_dir with staging_dir using a sibling backup."""
+    if splits_dir.is_symlink():
+        msg = f"Refusing symlink splits directory: {splits_dir}"
+        raise SplitGenerationError(msg)
     backup_dir = splits_dir.parent / f".{dataset}.old-{uuid.uuid4().hex}"
     moved_existing = False
     try:
@@ -192,6 +224,12 @@ def run_splits_pipeline(
         splits_dir=request.splits_dir,
     )
     max_manifest_bytes = _effective_max_manifest_bytes(request.config, splits_cfg)
+    if processed_dir.is_symlink():
+        msg = f"Refusing symlink processed directory: {processed_dir}"
+        raise SplitGenerationError(msg)
+    if splits_dir.is_symlink():
+        msg = f"Refusing symlink splits directory: {splits_dir}"
+        raise SplitGenerationError(msg)
     warnings: list[str] = []
 
     lock_path = splits_dir.parent / f".{request.dataset}.splits.lock"
@@ -211,14 +249,13 @@ def run_splits_pipeline(
                 columns=MANIFEST_VERIFY_COLUMNS,
                 max_manifest_bytes=max_manifest_bytes,
             )
+            manifest_map = _extract_manifest_map(manifest_table)
         except LeakageError as exc:
             raise SplitGenerationError(str(exc)) from exc
 
-        unique_subjects = sorted(set(manifest_table.column("subject_id").to_pylist()))
-        unique_stimuli = sorted(set(manifest_table.column("stimulus_id").to_pylist()))
-        n_subjects = len(unique_subjects)
-        n_stimuli = len(unique_stimuli)
-        n_windows = manifest_table.num_rows
+        n_subjects = len({info.subject_id for info in manifest_map.values()})
+        n_stimuli = len({info.stimulus_id for info in manifest_map.values()})
+        n_windows = len(manifest_map)
 
         if request.dry_run:
             for protocol in splits_cfg.protocols:
@@ -291,15 +328,6 @@ def run_splits_pipeline(
                 )
                 protocol_summaries[protocol] = summary
 
-            dvc_status: DvcStatus = "skipped"
-            if not request.skip_dvc:
-                dvc_status, dvc_warning = check_dvc_status(
-                    splits_dir,
-                    timeout_seconds=splits_cfg.dvc_status_timeout_seconds,
-                )
-                if dvc_warning:
-                    warnings.append(dvc_warning)
-
             audit_report = SplitAuditReport(
                 dataset=request.dataset,
                 is_synthetic=request.synthetic,
@@ -313,29 +341,41 @@ def run_splits_pipeline(
                 manifest_subject_count=n_subjects,
                 manifest_stimulus_count=n_stimuli,
                 protocols=protocol_summaries,
-                dvc_status=dvc_status,
+                dvc_status="skipped",
                 passed=True,
                 errors=(),
                 warnings=tuple(dict.fromkeys(warnings)),
             )
 
-            staged_audit = staging_dir / "split_audit.json"
-            staged_audit.write_text(
-                json.dumps(audit_report.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
+            _write_audit_json_atomic(
+                staging_dir / "split_audit.json",
+                audit_report,
+                max_audit_json_bytes=splits_cfg.max_audit_json_bytes,
             )
-            audit_bytes = staged_audit.stat().st_size
-            if audit_bytes > splits_cfg.max_audit_json_bytes:
-                msg = (
-                    f"split_audit.json size ({audit_bytes} bytes) exceeds cap "
-                    f"({splits_cfg.max_audit_json_bytes} bytes)"
-                )
-                raise SplitGenerationError(msg)
 
             _atomic_swap_directory(staging_dir, splits_dir, request.dataset)
         finally:
             if staging_dir.exists():
                 shutil.rmtree(staging_dir, ignore_errors=True)
+
+        if not request.skip_dvc:
+            dvc_status, dvc_warning = check_dvc_status(
+                splits_dir,
+                timeout_seconds=splits_cfg.dvc_status_timeout_seconds,
+            )
+            if dvc_warning:
+                warnings.append(dvc_warning)
+            audit_report = audit_report.model_copy(
+                update={
+                    "dvc_status": dvc_status,
+                    "warnings": tuple(dict.fromkeys(warnings)),
+                }
+            )
+            _write_audit_json_atomic(
+                splits_dir / "split_audit.json",
+                audit_report,
+                max_audit_json_bytes=splits_cfg.max_audit_json_bytes,
+            )
 
     mlflow_run_id: str | None = None
     if (

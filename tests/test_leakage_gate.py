@@ -15,6 +15,7 @@ from samav.splits.schemas import SPLIT_ARROW_SCHEMA
 from samav.splits.verifier import (
     assert_no_leakage,
     build_fold_heatmap_data,
+    build_fold_inspection_view,
     compute_fold_class_balance,
     load_manifest_for_splits,
     verify_splits_dir,
@@ -429,6 +430,11 @@ def test_pandas_interop_and_ui_heatmap_and_balance_helpers() -> None:
     balance = compute_fold_class_balance(manifest_with_absent, bi_absent, fold_id=0)
     assert set(balance.keys()) == {"train", "val", "test"}
     assert balance["test"].window_count > 0
+    combined_heatmap, combined_balance = build_fold_inspection_view(
+        manifest_with_absent, bi_absent, fold_id=0
+    )
+    assert combined_heatmap == heatmap
+    assert combined_balance == balance
 
     # Conflicting roles inside one (subject_id, stimulus_id) cell raises LeakageError.
     manifest_2win = _make_manifest(num_subjects=4, num_stimuli=4, windows_per_trial=2)
@@ -441,3 +447,52 @@ def test_pandas_interop_and_ui_heatmap_and_balance_helpers() -> None:
             break
     with pytest.raises(LeakageError, match="Conflicting roles"):
         build_fold_heatmap_data(manifest_2win, _rewrite_split_rows(bi_2win, b_rows), fold_id=0)
+
+
+def test_verify_splits_dir_preserves_nonzero_leak_counts_on_failed_protocol(
+    tmp_path: Path,
+) -> None:
+    """Verify B-6: verify_splits_dir reports exact non-zero leak counts instead of zeros."""
+    cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
+    assert cfg.splits is not None
+    proc_dir = tmp_path / "processed" / "deap"
+    splits_dir = tmp_path / "splits" / "deap"
+    proc_dir.mkdir(parents=True)
+    splits_dir.mkdir(parents=True)
+
+    manifest = _make_manifest(num_subjects=8, num_stimuli=40)
+    pq.write_table(manifest, proc_dir / "manifest.parquet", compression="zstd")
+
+    wid_to_info = {r["window_id"]: r for r in manifest.to_pylist()}
+    for proto in cfg.splits.protocols:
+        tbl = generate_protocol_split(manifest, protocol=proto, num_folds=4, seed=42)
+        if proto == "loso":
+            # Inject a full-trial subject leak from train into test in fold 0.
+            rows = tbl.to_pylist()
+            first_train = next(r for r in rows if r["fold_id"] == 0 and r["role"] == "train")
+            t_info = wid_to_info[first_train["window_id"]]
+            for row in rows:
+                if row["fold_id"] == 0:
+                    info = wid_to_info[row["window_id"]]
+                    if (info["subject_id"], info["trial_idx"]) == (
+                        t_info["subject_id"],
+                        t_info["trial_idx"],
+                    ):
+                        row["role"] = "test"
+            tbl = _rewrite_split_rows(tbl, rows)
+        pq.write_table(tbl, splits_dir / f"{proto}.parquet", compression="zstd")
+
+    report = verify_splits_dir(
+        proc_dir,
+        splits_dir,
+        cfg.splits,
+        dataset="deap",
+        is_synthetic=True,
+        check_dvc=False,
+    )
+    assert report.passed is False
+    loso_summary = report.protocols["loso"]
+    assert loso_summary.passed is False
+    assert loso_summary.subject_leaks > 0
+    assert loso_summary.num_folds == 4
+    assert loso_summary.split_sha256 != "0" * 64

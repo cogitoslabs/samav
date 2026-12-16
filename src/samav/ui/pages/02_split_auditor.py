@@ -19,8 +19,7 @@ from samav.splits.pipeline import (
 from samav.splits.schemas import FoldHeatmapData, RoleClassStats, SplitAuditReport
 from samav.splits.verifier import (
     MANIFEST_VERIFY_COLUMNS,
-    build_fold_heatmap_data,
-    compute_fold_class_balance,
+    build_fold_inspection_view,
     load_manifest_for_splits,
     verify_splits_dir,
 )
@@ -63,17 +62,103 @@ def _resolve_heatmap_cache_entries() -> int:
     return splits_cfg.ui_heatmap_cache_entries
 
 
+def _stat_token(label: str, path: Path) -> tuple[str, bool, int | None, int | None]:
+    """Return a fast (label, is_symlink, mtime_ns, size) cache-invalidation token."""
+    try:
+        st_res = path.lstat()
+    except OSError:
+        return (label, False, None, None)
+    return (label, path.is_symlink(), st_res.st_mtime_ns, st_res.st_size)
+
+
+def _splits_artifact_fingerprint(
+    processed_dir: Path,
+    splits_dir: Path,
+    protocols: tuple[SplitProtocol, ...],
+) -> tuple[tuple[str, bool, int | None, int | None], ...]:
+    """Collect lightweight stat tokens for manifest, audit JSON, and split Parquets."""
+    tokens: list[tuple[str, bool, int | None, int | None]] = [
+        _stat_token("manifest.parquet", processed_dir / "manifest.parquet"),
+        _stat_token("splits_dir", splits_dir),
+        _stat_token("split_audit.json", splits_dir / "split_audit.json"),
+    ]
+    seen_parquets: set[str] = {f"{p}.parquet" for p in protocols}
+    if splits_dir.is_dir() and not splits_dir.is_symlink():
+        for pq_file in splits_dir.glob("*.parquet"):
+            seen_parquets.add(pq_file.name)
+    for name in sorted(seen_parquets):
+        tokens.append(_stat_token(name, splits_dir / name))
+    return tuple(tokens)
+
+
+@st.cache_data(max_entries=_resolve_heatmap_cache_entries(), ttl=30, show_spinner=False)
+def _cached_verify_splits(
+    processed_dir_str: str,
+    splits_dir_str: str,
+    dataset: str,
+    is_synthetic: bool,
+    max_manifest_bytes: int,
+    splits_cfg_json: str,
+    artifact_fingerprint: tuple[tuple[str, bool, int | None, int | None], ...],
+) -> SplitAuditReport:
+    del artifact_fingerprint
+    parsed_splits_cfg = SplitsConfig.model_validate_json(splits_cfg_json)
+    return verify_splits_dir(
+        Path(processed_dir_str),
+        Path(splits_dir_str),
+        parsed_splits_cfg,
+        dataset=dataset,
+        is_synthetic=is_synthetic,
+        max_manifest_bytes=max_manifest_bytes,
+        check_dvc=True,
+    )
+
+
+@st.cache_data(max_entries=_resolve_heatmap_cache_entries(), show_spinner=False)
+def _cached_subject_count(
+    processed_dir_str: str,
+    max_manifest_bytes: int,
+    stat_token: tuple[str, bool, int | None, int | None],
+) -> int | None:
+    del stat_token
+    try:
+        subj_tbl, _ = load_manifest_for_splits(
+            Path(processed_dir_str),
+            columns=("subject_id",),
+            max_manifest_bytes=max_manifest_bytes,
+        )
+    except SamavError:
+        return None
+    return len(set(subj_tbl.column("subject_id").to_pylist()))
+
+
 @st.cache_data(max_entries=_resolve_heatmap_cache_entries(), show_spinner=False)
 def _load_fold_view(
     processed_dir_str: str,
     splits_dir_str: str,
     protocol: SplitProtocol,
     fold_id: int,
+    manifest_sha256: str,
+    split_sha256: str,
     max_manifest_bytes: int,
     max_split_bytes: int,
 ) -> tuple[FoldHeatmapData, dict[str, RoleClassStats]]:
+    del manifest_sha256, split_sha256
     processed_path = Path(processed_dir_str)
-    split_path = Path(splits_dir_str) / f"{protocol}.parquet"
+    splits_path = Path(splits_dir_str)
+    if processed_path.is_symlink():
+        msg = f"Refusing symlink processed directory: {processed_path}"
+        raise SamavError(msg)
+    if splits_path.is_symlink():
+        msg = f"Refusing symlink splits directory: {splits_path}"
+        raise SamavError(msg)
+    split_path = splits_path / f"{protocol}.parquet"
+    if split_path.is_symlink():
+        msg = f"Refusing symlink split Parquet file: {split_path}"
+        raise SamavError(msg)
+    if not split_path.is_file():
+        msg = f"Missing split Parquet file: {split_path}"
+        raise SamavError(msg)
     if split_path.stat().st_size > max_split_bytes:
         msg = f"{split_path.name} exceeds max_split_parquet_bytes ({max_split_bytes})"
         raise SamavError(msg)
@@ -83,9 +168,7 @@ def _load_fold_view(
         max_manifest_bytes=max_manifest_bytes,
     )
     split_table = pq.read_table(split_path)
-    heatmap = build_fold_heatmap_data(manifest_table, split_table, fold_id)
-    balance = compute_fold_class_balance(manifest_table, split_table, fold_id)
-    return heatmap, balance
+    return build_fold_inspection_view(manifest_table, split_table, fold_id)
 
 
 def _discover_datasets(data_dir: Path) -> list[str]:
@@ -265,6 +348,13 @@ with st.sidebar:
         st.session_state["splits_last_context"] = current_context
         st.session_state["splits_last_error"] = None
         st.session_state["splits_last_banner"] = None
+        for widget_key in (
+            "splits_k_folds",
+            "splits_skip_cloud",
+            "splits_inspect_protocol",
+            "splits_inspect_fold",
+        ):
+            st.session_state.pop(widget_key, None)
 
     processed_dir, splits_dir = resolve_split_roots(
         config=cfg,
@@ -274,16 +364,13 @@ with st.sidebar:
     )
 
     available_subjects: int | None = None
-    if (processed_dir / "manifest.parquet").is_file():
-        try:
-            subj_tbl, _ = load_manifest_for_splits(
-                processed_dir,
-                columns=("subject_id",),
-                max_manifest_bytes=max_manifest_bytes,
-            )
-            available_subjects = len(set(subj_tbl.column("subject_id").to_pylist()))
-        except SamavError:
-            available_subjects = None
+    manifest_token = _stat_token("manifest.parquet", processed_dir / "manifest.parquet")
+    if manifest_token[2] is not None and not manifest_token[1]:
+        available_subjects = _cached_subject_count(
+            str(processed_dir),
+            max_manifest_bytes,
+            manifest_token,
+        )
 
     if available_subjects is not None and available_subjects >= 3:
         default_k = min(splits_cfg.k_folds, available_subjects)
@@ -355,14 +442,15 @@ if not (splits_dir / "split_audit.json").is_file():
     )
     st.stop()
 
-report = verify_splits_dir(
-    processed_dir,
-    splits_dir,
-    splits_cfg,
-    dataset=selected_dataset,
-    is_synthetic=is_synthetic,
-    max_manifest_bytes=max_manifest_bytes,
-    check_dvc=True,
+artifact_fp = _splits_artifact_fingerprint(processed_dir, splits_dir, splits_cfg.protocols)
+report = _cached_verify_splits(
+    str(processed_dir),
+    str(splits_dir),
+    selected_dataset,
+    is_synthetic,
+    max_manifest_bytes,
+    splits_cfg.model_dump_json(),
+    artifact_fp,
 )
 
 for warn in report.warnings:
@@ -397,11 +485,14 @@ selected_fold = int(
 )
 
 try:
+    selected_summary = report.protocols[selected_protocol]
     heatmap_data, balance_data = _load_fold_view(
         str(processed_dir),
         str(splits_dir),
         selected_protocol,
         selected_fold,
+        report.manifest_sha256,
+        selected_summary.split_sha256,
         max_manifest_bytes,
         splits_cfg.max_split_parquet_bytes,
     )
