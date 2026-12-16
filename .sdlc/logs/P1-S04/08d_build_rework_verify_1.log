@@ -1,0 +1,21 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build-rework-verify P1-S04"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running `ruff format --check`, `ruff check`, `mypy`, and `pytest` to verify the rework changes.
+Verified all rework changes in `cfaf678..7d1bb1f` and updated [P1-S04.md](file:///E:/dev/samav/.sdlc/build_review/P1-S04.md):
+
+- **B-1 (`closed`)**: [`_load_fold_view`](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py#L136-L146) now keys on `manifest_sha256` and `split_sha256` (plus `st.cache_data.clear()` on generation), and context switches clear `splits_k_folds`, `splits_skip_cloud`, `splits_inspect_protocol`, and `splits_inspect_fold` from `st.session_state` ([lines 347-357](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py#L347-L357)).
+- **B-2 (`closed`)**: [`run_splits_pipeline`](file:///E:/dev/samav/src/samav/splits/pipeline.py#L245-L258) validates `manifest_table` via `_extract_manifest_map` (raising `SplitGenerationError` on `LeakageError`) before computing counts or returning on `dry_run`.
+- **B-3 (`closed`)**: Added symlink guards for `processed_dir` and `splits_dir` in [`pipeline.py`](file:///E:/dev/samav/src/samav/splits/pipeline.py#L187-L232) and for `processed_path`, `splits_path`, and `split_path` in [`_load_fold_view`](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py#L149-L158).
+- **B-4 (`closed`)**: [`run_splits_pipeline`](file:///E:/dev/samav/src/samav/splits/pipeline.py#L344-L378) runs `check_dvc_status` after `_atomic_swap_directory` and updates `split_audit.json` atomically via `_write_audit_json_atomic`.
+- **B-5 (`closed`)**: [02_split_auditor.py](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py#L94-L132) caches verification via `_cached_verify_splits` keyed on `_splits_artifact_fingerprint` (and `_cached_subject_count`), and [`build_fold_inspection_view`](file:///E:/dev/samav/src/samav/splits/verifier.py#L805-L820) builds heatmap and class-balance data from a single parse.
+- **B-6 (`closed`)**: [`_evaluate_protocol_leakage`](file:///E:/dev/samav/src/samav/splits/verifier.py#L313-L463) preserves actual leak counts, fold count, and `split_sha256` on failed protocols in `verify_splits_dir`.
+- **B-7 (`closed`)**: Reverted the unrelated change in [.sdlc/config.json](file:///E:/dev/samav/.sdlc/config.json) (zero diff against `main`).
+
+Checks: `uv run ruff format --check .`, `uv run ruff check .`, `uv run mypy` (57 source files), and `uv run pytest` (159 passed) all passed.
+
+**Counts:** 7 `closed`, 0 `open`
+**Verdict:** Fixes verified
+
+STATUS: EXIT 0 (168.0s)
