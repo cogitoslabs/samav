@@ -1,0 +1,21 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S04"
+
+--- OUTPUT ---
+Design rework for **P1-S04** is complete. All 12 review comments (`D-1`–`D-12`) were accepted and applied to [P1-S04.md](file:///E:/dev/samav/.specs/features/design/P1-S04.md), marked `accepted` (with `action status: open`) in [design_review/P1-S04.md](file:///E:/dev/samav/.sdlc/design_review/P1-S04.md), and logged as `Design Updated` (`2026-12-16`) in [changes.md](file:///E:/dev/samav/.guidelines/changes.md).
+
+### Summary of Changes
+- **D-1 (Shared locking):** Added `src/samav/utils/locking.py` (`pipeline_lock`) to §3.1, §3.2 boundary rules, DEC-06, and §7.2, and planned refactoring `src/samav/data/pipeline.py` to use it.
+- **D-2 & D-3 (Sibling lock/staging & atomic whole-dir swap):** Moved the lockfile (`<splits_parent>/.<dataset>.splits.lock`) and staging dir (`<splits_parent>/.<dataset>.staging-<uuid>`) outside `splits_dir` with parent `mkdir`, replaced per-file `os.replace` with a whole-directory swap via sibling `.old-<uuid>` backup, and made `verify_splits_dir` reject unexpected `*.parquet` files (§1.1 DEC-06, §6.2, §7.2, §10).
+- **D-4 (DVC deadlock prevention):** Added `--skip-dvc` to the `dvc.yaml` `splits` stage command and documented why in §7.3.
+- **D-5 (Bi-Disjoint `excluded` deviation):** Recorded **DEC-10** in §1.1 documenting the full exclusion of `val` cross-strips and corner cells, with explicit per-fold proportions (`train` $\approx ((K-2)/K)^2$).
+- **D-6 (Class-balance failure policy):** Defined deterministic `LeakageError` reporting (`protocol`, `fold_id`, `role`, missing label/class) with explicit remediation guidance (`splits.seed` / `k` adjustment, no silent seed retry) in §6.1 and added a unit test requirement in §10.
+- **D-7 (`k` knob consistency):** Made `k_folds` the canonical default inherited by `loso_folds` / `lso_folds` / `bi_disjoint_folds` (`${.k_folds}` + `folds_for_protocol`), clarified that `--k-folds` (`k_folds_override`) overrides all enabled protocols uniformly, and aligned §2 Note 2 with `--k-folds 4`.
+- **D-8 (Configurable bounds & size spike):** Moved `max_manifest_bytes` and `max_audit_json_bytes` into `SplitsConfig` (reusing `DatasetConfig.max_manifest_bytes` when present), removed hardcoded `2 MB` and unverified `~100–250 KB` claims, and added a DEAP-scale Parquet size spike in §2 Note 3.
+- **D-9 (`dev` S3 push workflow):** Recorded **DEC-11** and documented the existing `P1-S02` zero-manual-lookup push sequence (`scripts/control_plane.py sync-dvc --env dev` → `dvc repro splits` → `dvc push -r dev`) in §7.3.
+- **D-10 (§3.2 import clarity):** Removed draft ambiguity, standardized on `samav.data.verifier` (`check_dvc_status`, `utc_now_iso`) plus a dedicated `load_manifest_for_splits` helper in `splits/verifier.py`, and noted `samav.config.schema` boundary verification.
+- **D-11 (Heatmap edge cases & UI bounds):** Defined `-1=Absent` (`0` windows) and `LeakageError` on conflicting cell roles in `build_fold_heatmap_data` (§6.2, §10), plus on-demand single-fold rendering and `ui_heatmap_cache_entries` (`st.cache_data(max_entries=...)`) in §4.1 and §8.2.
+- **D-12 (Reproducibility signal):** Clarified in **DEC-04** and §7.3 that per-protocol canonical `split_sha256`—not the DVC directory hash (which includes volatile `split_audit.json` metadata)—is the authoritative reproducibility signal.
+
+Next step: run `/feature design-rework-verify P1-S04` to verify the rework.
+
+STATUS: EXIT 0 (223.9s)

@@ -128,9 +128,25 @@ def test_layer_dag_isolation_ast() -> None:
                 f"{hydra_free_file} must not import {forbidden}"
             )
 
-    for util_file in (src_root / "utils" / "seed.py", src_root / "utils" / "provenance.py"):
+    for util_file in (
+        src_root / "utils" / "seed.py",
+        src_root / "utils" / "provenance.py",
+        src_root / "utils" / "locking.py",
+    ):
         mods = _extract_imported_modules(util_file)
-        for forbidden in ("hydra", "samav.config.loader", "samav.smoke", "scripts", "tests"):
+        for forbidden in (
+            "hydra",
+            "samav.config.loader",
+            "samav.smoke",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "scripts",
+            "tests",
+        ):
             assert not _has_prefix(mods, forbidden), f"{util_file} must not import {forbidden}"
 
     tracking_client_mods = _extract_imported_modules(src_root / "tracking" / "mlflow_client.py")
@@ -171,11 +187,54 @@ def test_layer_dag_isolation_ast() -> None:
 
     for non_ui_file in [
         *sorted((src_root / "data").rglob("*.py")),
+        *sorted((src_root / "splits").rglob("*.py")),
         *sorted((src_root / "cli").rglob("*.py")),
     ]:
         mods = _extract_imported_modules(non_ui_file)
         for forbidden in ("streamlit", "plotly"):
             assert not _has_prefix(mods, forbidden), f"{non_ui_file} must not import {forbidden}"
+
+    splits_core_files = [
+        src_root / "splits" / "schemas.py",
+        src_root / "splits" / "generator.py",
+        src_root / "splits" / "verifier.py",
+    ]
+    for splits_file in splits_core_files:
+        mods = _extract_imported_modules(splits_file)
+        for forbidden in (
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "pandas",
+            "sklearn",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{splits_file} must not import {forbidden}"
+
+    splits_pipeline_mods = _extract_imported_modules(src_root / "splits" / "pipeline.py")
+    for forbidden in (
+        "hydra",
+        "omegaconf",
+        "boto3",
+        "botocore",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "typer",
+        "pandas",
+        "sklearn",
+        "scripts",
+        "tests",
+    ):
+        assert not _has_prefix(splits_pipeline_mods, forbidden), (
+            f"splits/pipeline.py must not import {forbidden}"
+        )
 
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
@@ -264,3 +323,25 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert data_core_probe.returncode == 0, data_core_probe.stderr
+
+    splits_core_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.splits.schemas, samav.splits.generator, "
+                "samav.splits.verifier, samav.utils.locking; "
+                "assert 'hydra' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules; "
+                "assert 'pandas' not in sys.modules; "
+                "assert 'sklearn' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert splits_core_probe.returncode == 0, splits_core_probe.stderr

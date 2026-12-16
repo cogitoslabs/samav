@@ -10,6 +10,7 @@ data/*.csv
 data/**/*.csv
 data/raw/
 data/processed/
+data/splits/
 data/synthetic/
 *.zip
 !data/.gitkeep

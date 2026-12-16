@@ -1,0 +1,19 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature build-review P1-S04"
+
+--- OUTPUT ---
+Completed the build review for `P1-S04` (`feat/P1-S04` at `cfaf678` vs `main`) and wrote the review report to [P1-S04.md](file:///E:/dev/samav/.sdlc/build_review/P1-S04.md).
+
+### Verification Observed
+- `uv run ruff format --check .` — passed (`51 files already formatted`).
+- `uv run ruff check .` — passed (`All checks passed!`).
+- `uv run mypy` — passed (`Success: no issues found in 57 source files`).
+- `uv run pytest` — passed (`157 passed, 1 warning in 51.01s`).
+- `uv run samav splits generate deap --synthetic --k-folds 4 --skip-cloud --skip-dvc` and `uv run samav splits verify deap --synthetic --skip-dvc` — passed (`Overall: PASS`, `0` leaks across `bi_disjoint`, `loso`, `lso`).
+- `uv run dvc dag` — passed (`canonicalize_deap` -> `splits`).
+
+### Key Findings (`Needs changes`: 2 `med`, 5 `low`)
+- **`B-1` (`med`) — Stale UI cache & widget state ([02_split_auditor.py](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py#L66-L88)):** `_load_fold_view` does not key on `manifest_sha256` / `split_sha256` (serving stale charts after external CLI regeneration), and `splits_k_folds` / `splits_skip_cloud` retain stale `st.session_state` values when switching `(dataset, scope)`.
+- **`B-2` (`med`) — Missing manifest row/null/trial validation before `dry_run` ([pipeline.py](file:///E:/dev/samav/src/samav/splits/pipeline.py#L208-L256)):** Null `subject_id` values trigger an unhandled `TypeError` on `sorted(...)` instead of `SplitGenerationError`, and `dry_run=True` passes on duplicate `window_id`s or conflicting trial mappings.
+- **`B-3`–`B-7` (`low`):** Missing symlink guards in `run_splits_pipeline` and `_load_fold_view`; pre-swap `check_dvc_status` call in `pipeline.py`; redundant uncached `verify_splits_dir` + double-parsing in UI fold inspection; zeroed leak counts in `_failed_protocol_summary` ([verifier.py](file:///E:/dev/samav/src/samav/splits/verifier.py#L505-L524)); and an unrelated edit to [config.json](file:///E:/dev/samav/.sdlc/config.json#L5) bundled in `cfaf678`.
+
+STATUS: EXIT 0 (290.4s)

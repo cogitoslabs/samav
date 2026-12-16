@@ -3,13 +3,9 @@
 import json
 import os
 import shutil
-import socket
-import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Final, Literal
 
@@ -39,10 +35,10 @@ from samav.data.verifier import (
 from samav.data.windowing import compute_window_slices
 from samav.errors import DataIngestionError
 from samav.tracking.mlflow_client import TrackedRunRequest, TrackingBackend, mlflow_run
+from samav.utils.locking import pipeline_lock
 from samav.utils.provenance import get_git_sha, hash_config
 
 _LOCK_FILENAME: Final[str] = ".pipeline.lock"
-_LOCK_RETRY_SECONDS: Final[float] = 0.25
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,120 +121,6 @@ def _resolve_roots(request: DeapPipelineRequest, dataset_cfg: DatasetConfig) -> 
         raw_dir = request.raw_dir or (base_data_dir / dataset_cfg.raw_subdir)
         processed_dir = request.processed_dir or (base_data_dir / dataset_cfg.processed_subdir)
     return raw_dir, processed_dir
-
-
-def _is_same_host_pid_alive(pid: int) -> bool:
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
-    return True
-
-
-def _try_recover_stale_lock(
-    lock_path: Path,
-    *,
-    stale_ttl_seconds: int,
-    warnings: list[str],
-) -> bool:
-    """Remove a stale lockfile if older than TTL or owned by a dead same-host PID."""
-    try:
-        payload = json.loads(lock_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return False
-
-    if not isinstance(payload, dict):
-        return False
-
-    created_raw = payload.get("created_at_utc")
-    owner_host = payload.get("host")
-    owner_pid = payload.get("pid")
-    is_stale = False
-
-    if isinstance(created_raw, str):
-        try:
-            created_dt = datetime.fromisoformat(created_raw)
-            age_sec = (datetime.now(tz=UTC) - created_dt).total_seconds()
-            if age_sec > stale_ttl_seconds:
-                is_stale = True
-        except ValueError:
-            pass
-
-    if (
-        not is_stale
-        and owner_host == socket.gethostname()
-        and isinstance(owner_pid, int)
-        and not isinstance(owner_pid, bool)
-        and not _is_same_host_pid_alive(owner_pid)
-    ):
-        is_stale = True
-
-    if is_stale:
-        try:
-            lock_path.unlink()
-            warnings.append(f"Recovered stale pipeline lock: {lock_path}")
-            return True
-        except OSError:
-            return False
-    return False
-
-
-@contextmanager
-def _pipeline_lock(
-    processed_dir: Path,
-    *,
-    timeout_seconds: int,
-    stale_ttl_seconds: int,
-    warnings: list[str],
-) -> Iterator[Path]:
-    """Cross-platform O_CREAT | O_EXCL lockfile with bounded wait and stale recovery."""
-    processed_dir.mkdir(parents=True, exist_ok=True)
-    lock_path = processed_dir / _LOCK_FILENAME
-    deadline = time.monotonic() + timeout_seconds
-    acquired = False
-
-    while not acquired:
-        try:
-            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-        except FileExistsError:
-            if _try_recover_stale_lock(
-                lock_path,
-                stale_ttl_seconds=stale_ttl_seconds,
-                warnings=warnings,
-            ):
-                continue
-            if time.monotonic() >= deadline:
-                msg = (
-                    f"Pipeline is locked by another process ({lock_path}). "
-                    "Wait for it to finish or remove the stale lockfile."
-                )
-                raise DataIngestionError(msg) from None
-            time.sleep(_LOCK_RETRY_SECONDS)
-        else:
-            try:
-                lock_payload = {
-                    "pid": os.getpid(),
-                    "host": socket.gethostname(),
-                    "created_at_utc": utc_now_iso(),
-                }
-                os.write(fd, json.dumps(lock_payload).encode("utf-8"))
-            finally:
-                os.close(fd)
-            acquired = True
-
-    try:
-        yield lock_path
-    finally:
-        try:
-            lock_path.unlink()
-        except FileNotFoundError:
-            pass
 
 
 def _check_source_type_guard(
@@ -338,11 +220,12 @@ def run_deap_pipeline(
     )
     warnings: list[str] = []
 
-    with _pipeline_lock(
-        processed_dir,
+    with pipeline_lock(
+        processed_dir / _LOCK_FILENAME,
         timeout_seconds=dataset_cfg.lock_timeout_seconds,
         stale_ttl_seconds=dataset_cfg.stale_lock_ttl_seconds,
         warnings=warnings,
+        error_cls=DataIngestionError,
     ):
         _check_source_type_guard(
             processed_dir,

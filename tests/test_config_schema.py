@@ -18,6 +18,7 @@ from samav.config.schema import (
     MAX_TRACKING_TAGS,
     MAX_TRACKING_TIMEOUT_SECONDS,
     SamavConfig,
+    SplitsConfig,
     TrackingConfig,
 )
 from samav.errors import ConfigValidationError
@@ -55,6 +56,14 @@ def test_load_live_configs_and_smoke_experiment() -> None:
     assert cfg.tracking.model_registry_alias == "candidate"
     assert cfg.tracking.http_request_timeout_seconds == 30
     assert cfg.tracking.default_tags == {"story_id": "P1-S02", "dataset": "synthetic"}
+    assert cfg.splits is not None
+    assert cfg.splits.seed == 42
+    assert cfg.splits.k_folds == 5
+    assert cfg.splits.loso_folds == 5
+    assert cfg.splits.lso_folds == 5
+    assert cfg.splits.bi_disjoint_folds == 5
+    assert cfg.splits.bi_disjoint_mode == "diagonal"
+    assert cfg.splits.protocols == ("loso", "lso", "bi_disjoint")
 
 
 def test_load_valid_offline_fixture() -> None:
@@ -367,3 +376,46 @@ def test_tracking_env_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setenv("SAMAV_MLFLOW_TIMEOUT_SEC", bad_timeout_env)
         with pytest.raises(ConfigValidationError):
             load_config(ConfigLoadRequest(config_dir=LIVE_CONFIG_DIR))
+
+
+def test_splits_config_validation_and_invariants() -> None:
+    """SplitsConfig enforces protocol uniqueness, fold bounds, lock TTL, and safe subdirs."""
+    base_kwargs: dict[str, object] = {
+        "seed": 42,
+        "k_folds": 5,
+        "loso_folds": 32,
+        "lso_folds": None,
+        "bi_disjoint_folds": 5,
+        "bi_disjoint_mode": "diagonal",
+        "protocols": ["loso", "lso", "bi_disjoint"],
+        "splits_subdir": "splits",
+        "synthetic_splits_subdir": "synthetic/splits",
+        "require_both_classes": True,
+        "max_split_parquet_bytes": 5_242_880,
+        "max_manifest_bytes": 2_097_152,
+        "max_audit_json_bytes": 2_097_152,
+        "ui_heatmap_cache_entries": 32,
+        "lock_timeout_seconds": 10,
+        "stale_lock_ttl_seconds": 3600,
+        "dvc_status_timeout_seconds": 15,
+    }
+    valid_cfg = SplitsConfig.model_validate(base_kwargs)
+    assert valid_cfg.folds_for_protocol("loso") == 32
+    assert valid_cfg.folds_for_protocol("lso") == 5
+    assert valid_cfg.folds_for_protocol("bi_disjoint") == 5
+    assert valid_cfg.folds_for_protocol("loso", override=4) == 4
+
+    invalid_updates: list[dict[str, object]] = [
+        {"k_folds": 2},
+        {"k_folds": 65},
+        {"k_folds": True},
+        {"protocols": []},
+        {"protocols": ["loso", "loso"]},
+        {"stale_lock_ttl_seconds": 5, "lock_timeout_seconds": 10},
+        {"splits_subdir": "/abs/path"},
+        {"synthetic_splits_subdir": "splits"},
+        {"splits_subdir": "../escape"},
+    ]
+    for patch in invalid_updates:
+        with pytest.raises(ValidationError):
+            SplitsConfig.model_validate({**base_kwargs, **patch})

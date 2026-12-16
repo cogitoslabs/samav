@@ -7,3 +7,11 @@ stages:
       - data/raw/deap
     outs:
       - data/processed/deap
+  splits:
+    cmd: uv run samav splits generate deap --skip-cloud --skip-dvc
+    deps:
+      - configs/splits/default.yaml
+      - src/samav/splits
+      - data/processed/deap/manifest.parquet
+    outs:
+      - data/splits/deap

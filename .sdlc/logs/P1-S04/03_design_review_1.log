@@ -1,0 +1,20 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S04"
+
+--- OUTPUT ---
+I reviewed the P1-S04 design and wrote 12 comments to [P1-S04.md](file:///E:/dev/samav/.sdlc/design_review/P1-S04.md). The verdict is **Needs changes**. There are no high-severity issues, but eight medium ones need design updates before build.
+
+The medium issues (D-1 to D-8):
+- **D-1, lock helper:** The only lock implementation is the private `_pipeline_lock` in `data/pipeline.py`, and the design doesn't say how it gets shared.
+- **D-2, lock and staging location:** The lock and `.staging-<uuid>/` sit inside the DVC output directory `data/splits/deap`. A crash would leave files there that DVC hashes.
+- **D-3, swap and stale files:** The swap replaces files one at a time, so a crash can leave a mixed directory. Files from removed protocols also stay behind.
+- **D-4, DVC stage:** The `dvc.yaml` stage lacks `--skip-dvc`, so `generate` would call `dvc status` while DVC already holds the repo lock.
+- **D-5, `excluded` definition:** Bi-Disjoint `excluded` is broader than FR-2 defines, and the Decision Table doesn't record the deviation.
+- **D-6, class-balance failures:** The hard both-classes check has no stated recovery when it fails with the locked seed.
+- **D-7, fold-count settings:** The four `k` settings overlap, and the synthetic LSO `k` is described inconsistently with the CI command.
+- **D-8, size limits:** The file-size limits are inconsistent and partly hardcoded, and the 500 KB estimate is unverified.
+
+The other four (D-9 to D-12) are low severity.
+
+I only reviewed the design document and a few live files. I didn't run any code or tests.
+
+STATUS: EXIT 0 (113.8s)

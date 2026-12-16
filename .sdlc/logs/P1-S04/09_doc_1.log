@@ -1,0 +1,12 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature doc P1-S04"
+
+--- OUTPUT ---
+Created [P1-S04.md](file:///E:/dev/samav/docs/P1-S04.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`P1-S04` status set to `Docs Completed`, `2026-12-16`).
+
+### Summary of Documentation Updates
+- **Overview, Glossary & Architecture:** Documented the pure NumPy/PyArrow split engine (`LOSO`, `LSO`, `Bi-Disjoint` `diagonal`/`full_grid`), inner `val` isolation, canonical row-sorted `split_sha256` hashing, `audit_*` column isolation, and layer boundaries (`tests/test_boundaries.py`).
+- **Verified Contracts:** Listed exact environment variables (`SAMAV_DATA_DIR`, `SAMAV_ROOT_DIR`, `SAMAV_SEED`, `SAMAV_GIT_SHA`, `SAMAV_ENV`, `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_MODEL_ALIAS`, `SAMAV_MLFLOW_TIMEOUT_SEC`), concrete local paths (`data/processed/deap/manifest.parquet`, `data/splits/deap/`, `data/synthetic/splits/deap/`), CLI exit codes, and exact Streamlit UI labels/defaults for [02_split_auditor.py](file:///E:/dev/samav/src/samav/ui/pages/02_split_auditor.py) and [app.py](file:///E:/dev/samav/src/samav/ui/app.py).
+- **How to Use & Automation:** Ordered with `Parameters That Cannot Be Set Automatically (Configure First)` first, followed by copy-pasteable `uv run` workflows for offline synthetic smoke checks, real DEAP split generation/verification, and zero-manual-lookup `dev` DVC S3 + MLflow workflows via [control_plane.py](file:///E:/dev/samav/scripts/control_plane.py) and [dvc.yaml](file:///E:/dev/samav/dvc.yaml).
+- **Verification & Changed Files:** Cited results from [.sdlc/test_results/P1-S04.md](file:///E:/dev/samav/.sdlc/test_results/P1-S04.md) (`ruff check .`, `mypy` on 57 source files, `159 passed, 0 failed`, `20/20` matrix rows) and the `git diff --name-only a1f9bde..HEAD` file list, plus a `Limitations & Known Issues` section.
+
+STATUS: EXIT 0 (187.7s)

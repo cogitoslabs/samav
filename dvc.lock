@@ -23,3 +23,25 @@ stages:
       md5: f6f281f36251a39c67e7f5307c017eb6.dir
       size: 1283150164
       nfiles: 34
+  splits:
+    cmd: uv run samav splits generate deap --skip-cloud --skip-dvc
+    deps:
+    - path: configs/splits/default.yaml
+      hash: md5
+      md5: cc6b7644011a3d8d1697a665586568b3
+      size: 470
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: src/samav/splits
+      hash: md5
+      md5: 5e4a0f620918c55622fffc8739a5add2.dir
+      size: 137190
+      nfiles: 10
+    outs:
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4

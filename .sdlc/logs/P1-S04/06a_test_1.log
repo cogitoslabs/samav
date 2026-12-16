@@ -1,0 +1,26 @@
+CMD: agy --model gemini-4-hydrogen-high --effort high --dangerously-skip-permissions -p "/feature test P1-S04"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the project quality gate (`ruff format --check .`, `ruff check .`, `mypy`, and `pytest`) on the updated test suite; waiting for completion.
+Re-running the full quality gate (`ruff format --check .`, `ruff check .`, `mypy`, and `pytest`) after updating the `mahnob` synthetic manifest dimensions in `test_dataset_agnostic_non_deap_pipeline`.
+Running the final `.sdlc/config.json` quality gate (`ruff check .`, `mypy`, `pytest`); waiting for completion.
+Completed P1-S04 test audit, gap coverage, quality-gate verification, and test results reporting.
+
+### Test Gaps Filled (100% Offline)
+- [test_leakage_gate.py](file:///E:/dev/samav/tests/test_leakage_gate.py#L352-L397): Added assertions for `verify_splits_dir` manifest SHA-256 drift warnings, `max_split_parquet_bytes` size-cap rejection, and `load_manifest_for_splits` blocking `audit_*` column reads.
+- [test_splits_generator.py](file:///E:/dev/samav/tests/test_splits_generator.py#L384-L476): Added CLI `--format text` verification, non-zero exit checks for `k=5` on a 4-subject manifest and missing split directory, plus `test_dataset_agnostic_non_deap_pipeline` (`mahnob`).
+- [test_ui_split_auditor.py](file:///E:/dev/samav/tests/test_ui_split_auditor.py#L69-L81): Added assertions for the subject-count info notice (`Detected 4 subjects (< default k=5)`) and interactive protocol/fold selection (`bi_disjoint`, fold `1`).
+
+### Quality Gate & Smoke Check Results
+- `uv run ruff format --check .`: `51 files already formatted` (exit code `0`)
+- `uv run ruff check . && uv run mypy && uv run pytest` (run via PowerShell status checks):
+  - `ruff check .`: `All checks passed!` (exit code `0`)
+  - `mypy`: `Success: no issues found in 57 source files` (exit code `0`)
+  - `pytest`: `157 passed, 1 warning in 47.05s` (exit code `0`)
+- Synthetic CI smoke check (`uv run samav splits generate deap --synthetic --k-folds 4 --skip-cloud --skip-dvc` and `uv run samav splits verify deap --synthetic --skip-dvc`): exited `0` with `PASS` (`0` leaks across `bi_disjoint`, `loso`, `lso`).
+
+### Report
+- Recorded 20 focused test rows (`T-1` through `T-20`, all `pass`) and isolation notes in [P1-S04.md](file:///E:/dev/samav/.sdlc/test_results/P1-S04.md).
+
+STATUS: EXIT 0 (376.3s)

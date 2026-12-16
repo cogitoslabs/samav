@@ -1,0 +1,7 @@
+CMD: python .sdlc/load_feature.py P1-S04
+
+--- OUTPUT ---
+Loaded .specs\features\P1-S04.md -> .specs\current-feature.md
+Updated .guidelines\changes.md for P1-S04 (Status=Loaded, Date=2026-12-16)
+
+STATUS: EXIT 0 (0.1s)

@@ -1,0 +1,20 @@
+seed: ${seed}
+k_folds: 5
+loso_folds: ${.k_folds}
+lso_folds: ${.k_folds}
+bi_disjoint_folds: ${.k_folds}
+bi_disjoint_mode: diagonal
+protocols:
+  - loso
+  - lso
+  - bi_disjoint
+splits_subdir: splits
+synthetic_splits_subdir: synthetic/splits
+require_both_classes: true
+max_split_parquet_bytes: 5242880
+max_manifest_bytes: 2097152
+max_audit_json_bytes: 2097152
+ui_heatmap_cache_entries: 32
+lock_timeout_seconds: 10
+stale_lock_ttl_seconds: 3600
+dvc_status_timeout_seconds: 15

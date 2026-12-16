@@ -13,4 +13,7 @@ st.write(
     "Interactive inspection and verification suite for SAMAV Phase 1 multimodal datasets, "
     "splits, and evaluation artifacts."
 )
-st.info("Select **01 DEAP Inspector** from the sidebar to inspect canonical DEAP data.")
+st.info(
+    "Select **01 DEAP Inspector** or **02 Split Auditor** from the sidebar to inspect "
+    "canonical DEAP data and leak-free evaluation splits."
+)

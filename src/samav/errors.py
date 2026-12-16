@@ -31,3 +31,11 @@ class DataIngestionError(SamavError):
 
 class DataVerificationError(SamavError):
     """Raised when dataset canonical schema, label mapping, or signal integrity fails."""
+
+
+class SplitGenerationError(SamavError):
+    """Raised when split generation inputs, fold constraints, or locking fail."""
+
+
+class LeakageError(SamavError):
+    """Raised when split manifest validation or leakage gate assertions fail."""
