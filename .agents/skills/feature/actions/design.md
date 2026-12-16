@@ -4,7 +4,7 @@ Creates or updates the detailed design specification for the current feature.
 
 ## Steps
 1. Resolve `[feature-name]` from the parsed argument; if omitted, derive it from `.specs/current-feature.md` (e.g., `story_id` or H1 heading).
-2. Read `.specs/current-feature.md`, the core docs in `.specs/` and `.guidelines/` (`.specs/Architecture Specification - Phase 1.md`, `.specs/Implementation Plan - Phase 1.md`, `.specs/coding-standards.md`, `.guidelines/changes.md`), **and live repo state**:
+2. Read `.specs/current-feature.md`, `.specs/coding-standards.md`, `.guidelines/changes.md`, the relevant sections of `.specs/Solution Specificaiton.md` and `.specs/Phase 1 Implementation Plan.md` (search by heading/story ID rather than reading the entire file), **and live repo state**:
    - Affected modules, config files, env templates, and existing test fixtures.
    - Architecture/boundary tests and strict lint/type-check configuration.
    - Pipeline/CI config so verification commands are copied verbatim.

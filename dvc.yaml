@@ -1,0 +1,9 @@
+stages:
+  canonicalize_deap:
+    cmd: uv run samav data run deap --raw-dir data/raw/deap --skip-cloud
+    deps:
+      - configs/dataset/deap.yaml
+      - src/samav/data
+      - data/raw/deap
+    outs:
+      - data/processed/deap

@@ -1,0 +1,23 @@
+CMD: agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p "/feature build-review P1-S03"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Waiting for the `pytest` run (with temp directory on `E:`) to finish so I can inspect the full test output before writing `.sdlc/build_review/P1-S03.md`.
+Build review for **P1-S03** is complete and recorded in [P1-S03.md](file:///E:/dev/samav/.sdlc/build_review/P1-S03.md).
+
+### Checks Observed
+- `uv run ruff format --check .`: 40 files already formatted (exit code `0`)
+- `uv run ruff check .`: all checks passed (exit code `0`)
+- `uv run mypy`: no issues found in 47 source files (exit code `0`)
+- `uv run pytest`: 135 passed, 1 failed (`test_idempotent_s3_sync_with_moto` hit `OSError: [Errno 28] No space left on device` due to `C:` having 0.07 GB free during temp file creation)
+
+### Key Findings (`Needs changes`)
+- **B-1 (`med`)**: `--dry-run` fails on an empty `raw_dir` for `--synthetic`, `--source <zip>`, and `--source-url <url>` because [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py#L350-L373) and [deap.py](file:///E:/dev/samav/src/samav/data/adapters/deap.py#L549-L580) skip generation/extraction/download when `dry_run=True` and then fail scanning `raw_dir` for `sXX.dat`.
+- **B-2 (`med`)**: `verify_dataset` in [verifier.py](file:///E:/dev/samav/src/samav/data/verifier.py#L363-L466) does not validate `trial_idx` / `window_idx` / `(start_sample, end_sample)` bounds or per-subject `trial_idx -> stimulus_id` bijection, and does not catch `IndexError` when slicing `signals`.
+- **B-3 (`med`)**: [01_deap_inspector.py](file:///E:/dev/samav/src/samav/ui/pages/01_deap_inspector.py#L229-L372) keeps stale `deap_last_banner` / `deap_last_error` across `Dataset Scope` switches and defines `@st.cache_data` inside `_render_waveform_tab`.
+- **B-4 (`low`)**: [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py#L546-L585) swaps staged `signals/*.npz` and `manifest.parquet` into `processed_dir` even when `audit_report.passed` is `False`.
+- **B-5 (`low`)**: `pending_windows` in [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py#L519-L528) relies on `dict[str, object]` with `int(str(...))` casts, and unit tests generate full `(40, 40, 8064)` `.dat` files (~103 MB each) across ~12 tests.
+
+**Final Verdict:** `Needs changes`
+
+STATUS: EXIT 0 (305.0s)

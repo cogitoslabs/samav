@@ -246,7 +246,14 @@ def test_samav_env_overrides(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
 
 def test_env_example_parity_with_configs() -> None:
     """Assert exact 1-to-1 key parity between configs/*.yaml env tokens and .env.example."""
-    config_env_vars: set[str] = {"SAMAV_GIT_SHA"}
+    config_env_vars: set[str] = {
+        "SAMAV_GIT_SHA",
+        "DEAP_USER",
+        "DEAP_PASS",
+        "SAMAV_RAW_S3_BUCKET",
+        "SAMAV_RAW_KMS_KEY_ARN",
+        "SAMAV_AWS_REGION",
+    }
     for yaml_path in LIVE_CONFIG_DIR.rglob("*.yaml"):
         content = yaml_path.read_text(encoding="utf-8")
         config_env_vars.update(ENV_TOKEN_PATTERN.findall(content))

@@ -22,7 +22,7 @@ jobs:
         uses: actions/checkout@v7
 
       - name: Set up uv and Python 3.12
-        uses: astral-sh/setup-uv@v10
+        uses: astral-sh/setup-uv@v10.4.1
         with:
           python-version: "3.12"
           enable-cache: true
@@ -50,6 +50,11 @@ jobs:
 
       - name: Run control-plane CLI dry-run check
         run: uv run python scripts/control_plane.py status --env dev --dry-run
+
+      - name: Run synthetic DEAP canonicalization & verification smoke check
+        run: |
+          uv run samav data run deap --synthetic --subjects 4 --skip-cloud
+          uv run samav data verify deap --synthetic
 
   terraform-validate:
     runs-on: ubuntu-latest
@@ -93,6 +98,11 @@ jobs:
 
       - name: Validate DVC remote configuration
         run: uv run dvc config --list
+
+      - name: Validate DVC pipeline DAG
+        run: |
+          uv run dvc dag
+          uv run dvc stage list
 
       - name: Validate control-plane Docker Compose configuration
         env:

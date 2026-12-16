@@ -8,7 +8,12 @@
 *.pkl
 data/*.csv
 data/**/*.csv
+data/raw/
+data/processed/
+data/synthetic/
+*.zip
 !data/.gitkeep
+!data/**/*.dvc
 
 # Model weights, artifacts, and tracking outputs
 *.pt

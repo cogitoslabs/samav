@@ -1,0 +1,19 @@
+CMD: agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p "/feature build-rework P1-S03"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running `uv run ruff check .`, `uv run mypy`, and `uv run pytest` (`ruff` and `mypy` passed; waiting on `pytest` to complete).
+Updated the remaining non-full-shape tests to use compact `DatasetConfig` overrides and re-ran `ruff check`, `mypy`, and `pytest`; waiting on `pytest` to complete.
+Completed build rework for **P1-S03** and marked `B-1` through `B-5` as `accepted` in [P1-S03.md](file:///E:/dev/samav/.sdlc/build_review/P1-S03.md):
+
+- **B-1 (`--dry-run` on empty `raw_dir`)**: Added `validate_deap_zip`, `_require_deap_credentials`, and `DeapAdapter._onboard_dry_run` in [deap.py](file:///E:/dev/samav/src/samav/data/adapters/deap.py) (plus `expected_synthetic_subjects` wiring in [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py)) so `--dry-run` validates `--synthetic` bounds, `--source <zip>` archive/ratings, and `--source-url` HTTPS/credentials without writing to or requiring pre-extracted `.dat` files in `raw_dir`.
+- **B-2 (`verify_dataset` bounds & bijection)**: Updated [verifier.py](file:///E:/dev/samav/src/samav/data/verifier.py) to validate `0 <= trial_idx < expected_trials_per_subject`, exact `(start_sample, end_sample)` against `compute_window_slices(...)`, `(trial_idx, window_idx)` uniqueness, and per-subject `trial_idx -> stimulus_id` consistency before slicing `.npz` arrays.
+- **B-3 (Streamlit state & cache)**: Added `deap_last_scope` tracking to clear stale banners/errors when switching `Dataset Scope` and moved `@st.cache_data` loader `_cached_load_subject_signals` to module top-level in [01_deap_inspector.py](file:///E:/dev/samav/src/samav/ui/pages/01_deap_inspector.py).
+- **B-4 & B-5 (Swap guard, typed staging, compact test configs)**: Guarded the `processed_dir` signal/manifest/audit swap and MLflow logging on `audit_report.passed` and replaced `pending_windows` dicts with `_PendingWindow` in [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py). Updated non-full-shape unit tests in [test_deap_ingest.py](file:///E:/dev/samav/tests/test_deap_ingest.py), [test_deap_canonical.py](file:///E:/dev/samav/tests/test_deap_canonical.py), [test_cli_verify.py](file:///E:/dev/samav/tests/test_cli_verify.py), and [test_ui_inspector.py](file:///E:/dev/samav/tests/test_ui_inspector.py) to use compact `DatasetConfig` overrides (keeping `test_synthetic_end_to_end_canonicalization_and_isolation` at full `(40, 34, 8064)` shape) and added regression tests for B-1, B-2, and B-4.
+
+### Verification
+- `uv run ruff check .`: **All checks passed!**
+- `uv run mypy`: **Success: no issues found in 47 source files**
+- `uv run pytest`: **139 passed, 1 warning in 41.57s**
+
+STATUS: EXIT 0 (499.3s)

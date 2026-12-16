@@ -1,5 +1,6 @@
 """Protocol-isolated MLflow tracking client and provenance wrapper for SAMAV."""
 
+import json
 import logging
 import math
 import re
@@ -215,6 +216,12 @@ def _flatten_mapping(
         if isinstance(val, Mapping):
             str_map = {str(k): v for k, v in val.items()}
             _flatten_mapping(str_map, prefix=full_key, out=target)
+        elif isinstance(val, (list, tuple)):
+            if len(target) >= MAX_RUN_PARAMS:
+                msg = f"Flattened run parameters exceed maximum of {MAX_RUN_PARAMS}"
+                raise TrackingError(msg)
+            serialized = json.dumps(val, sort_keys=True, separators=(",", ":"))
+            target[full_key] = _format_param_scalar(serialized, key=full_key)
         else:
             if len(target) >= MAX_RUN_PARAMS:
                 msg = f"Flattened run parameters exceed maximum of {MAX_RUN_PARAMS}"
