@@ -118,3 +118,53 @@ def test_cli_ui_missing_streamlit_message(monkeypatch: pytest.MonkeyPatch) -> No
     res = runner.invoke(app, ["ui"])
     assert res.exit_code == 1
     assert "uv sync --group ui" in res.output
+
+
+def test_cli_sdlc_requires_feature_without_complete() -> None:
+    res = runner.invoke(app, ["sdlc"])
+    assert res.exit_code == 1
+    assert "Provide FEATURE or pass --complete" in res.output
+
+
+def test_cli_sdlc_missing_runner(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("samav.cli.main._resolve_sdlc_runner", lambda: None)
+    res = runner.invoke(app, ["sdlc", "P1-S04", "--dry-run"])
+    assert res.exit_code == 1
+    assert ".sdlc/runner.py not found" in res.output
+
+
+def test_cli_sdlc_forwards_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_runner = tmp_path / ".sdlc" / "runner.py"
+    fake_runner.parent.mkdir(parents=True)
+    fake_runner.write_text("", encoding="utf-8")
+    monkeypatch.setattr("samav.cli.main._resolve_sdlc_runner", lambda: fake_runner)
+
+    captured: dict[str, object] = {}
+
+    class _FakeProc:
+        returncode = 0
+
+    def _fake_run(cmd: list[str], *, cwd: Path, check: bool) -> _FakeProc:
+        captured["cmd"] = cmd
+        captured["cwd"] = cwd
+        captured["check"] = check
+        return _FakeProc()
+
+    monkeypatch.setattr("samav.cli.main.subprocess.run", _fake_run)
+    res = runner.invoke(
+        app,
+        ["sdlc", "P1-S04", "--dry-run", "--start-from", "05_build", "--reset"],
+    )
+    assert res.exit_code == 0, res.output
+    assert captured["cwd"] == tmp_path
+    assert captured["check"] is False
+    cmd = captured["cmd"]
+    assert isinstance(cmd, list)
+    assert cmd[1:] == [
+        str(fake_runner),
+        "P1-S04",
+        "--dry-run",
+        "--reset",
+        "--start-from",
+        "05_build",
+    ]

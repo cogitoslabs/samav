@@ -1,4 +1,4 @@
-"""Unified Typer + Rich CLI (`samav data ...`, `samav splits ...`, `samav ui`)."""
+"""Unified Typer + Rich CLI (`samav data ...`, `samav splits ...`, `samav ui`, `samav sdlc ...`)."""
 
 import importlib.util
 import json
@@ -533,4 +533,84 @@ def ui_cmd(
         str(port),
     ]
     proc = subprocess.run(cmd, env=env, check=False)
+    raise typer.Exit(code=proc.returncode)
+
+
+def _resolve_sdlc_runner() -> Path | None:
+    for base in (Path.cwd(), Path(__file__).resolve().parents[3]):
+        candidate = base / ".sdlc" / "runner.py"
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+@app.command("sdlc")
+def sdlc_cmd(
+    feature: Annotated[
+        str | None,
+        typer.Argument(help="Feature ID (e.g., P1-S04). Optional when --complete is set."),
+    ] = None,
+    config: Annotated[
+        Path | None,
+        typer.Option("--config", help="Path to SDLC config JSON."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Print commands without executing."),
+    ] = False,
+    pause_after_design: Annotated[
+        bool,
+        typer.Option("--pause-after-design", help="Pause before Build phase."),
+    ] = False,
+    till_design: Annotated[
+        bool,
+        typer.Option("--till-design", help="Complete design and exit before Build."),
+    ] = False,
+    complete: Annotated[
+        bool,
+        typer.Option(
+            "--complete",
+            help="Invoke complete_feature.py for the active or given feature.",
+        ),
+    ] = False,
+    start_from: Annotated[
+        str | None,
+        typer.Option(
+            "--start-from",
+            help="Start or resume from a specific step ID (e.g., 05_build).",
+        ),
+    ] = None,
+    reset: Annotated[
+        bool,
+        typer.Option("--reset", help="Ignore saved state.json and restart."),
+    ] = False,
+) -> None:
+    """Run or complete the multi-agent SDLC pipeline via `.sdlc/runner.py`."""
+    if not complete and not feature:
+        _console.print("[red]ERROR:[/red] Provide FEATURE or pass --complete.")
+        raise typer.Exit(code=1)
+
+    runner_path = _resolve_sdlc_runner()
+    if runner_path is None:
+        _console.print("[red]ERROR:[/red] .sdlc/runner.py not found in workspace.")
+        raise typer.Exit(code=1)
+
+    cmd = [sys.executable, str(runner_path)]
+    if feature is not None:
+        cmd.append(feature)
+    if config is not None:
+        cmd.extend(["--config", str(config)])
+    for enabled, flag in (
+        (dry_run, "--dry-run"),
+        (pause_after_design, "--pause-after-design"),
+        (till_design, "--till-design"),
+        (complete, "--complete"),
+        (reset, "--reset"),
+    ):
+        if enabled:
+            cmd.append(flag)
+    if start_from is not None:
+        cmd.extend(["--start-from", start_from])
+
+    proc = subprocess.run(cmd, cwd=runner_path.parents[1], check=False)
     raise typer.Exit(code=proc.returncode)
