@@ -4,6 +4,7 @@ defaults:
   - tracking: mlflow
   - dataset: deap
   - splits: default
+  - audit: leakage
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}

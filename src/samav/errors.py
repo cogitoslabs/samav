@@ -39,3 +39,7 @@ class SplitGenerationError(SamavError):
 
 class LeakageError(SamavError):
     """Raised when split manifest validation or leakage gate assertions fail."""
+
+
+class AuditError(SamavError):
+    """Raised when Track A vs. Track B leakage audit execution or verification fails."""

@@ -1,0 +1,18 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S05"
+
+--- OUTPUT ---
+Created the detailed design specification for **P1-S05 (Track A vs. Track B Leakage Verification)** and updated the feature change log:
+
+- **Design Spec:** [P1-S05.md](file:///E:/dev/samav/.specs/features/design/P1-S05.md)
+- **Change Log:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L9) (`Status` set to `Design Completed`, `2026-12-16`)
+
+### Key Live-Codebase Findings & Design Highlights
+- **Explicit `scikit-learn` Dependency & Mypy Config (`DEC-03`, `DEC-04`):** Verified `scikit-learn 1.10.0` is installed transitively without `py.typed`, and `LogisticRegression(..., C=...)` is deprecated in 1.10. The design adds `scikit-learn>=1.6,<2.0` to [pyproject.toml](file:///E:/dev/samav/pyproject.toml), adds `sklearn` / `sklearn.*` to `[[tool.mypy.overrides]]`, and omits `C`.
+- **Clean `assert_no_leakage` Diagnostics on Track A (`DEC-02`):** Partitions Track A into $k$ stratified buckets (`test`, `val`, `train`) in memory inside `src/samav/audit/leaky_split.py` so `assert_no_leakage` fails specifically on `trial_leaks`, `subject_leaks`, and `stimulus_leaks` rather than an empty `val` role.
+- **Hard Quarantine & Isolation:** `tests/test_boundaries.py` will statically block importing `samav.audit.leaky_split` outside `src/samav/audit/pipeline.py` and block `src/samav/splits/` from importing `samav.audit`.
+- **Synthetic Autocorrelation for CI (`DEC-05`):** Adds a deterministic per-trial EEG channel gain and EDA tonic offset in [deap_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/deap_synthetic.py) so offline CI reproduces Track A trial memorization ($\Delta \text{Acc}_{\text{valence}} > 0.05$).
+- **Config, MLflow & UI Alignment (`DEC-01`, `DEC-06`, `DEC-09`, `DEC-10`):** Adds `AuditConfig` (`configs/audit/leakage.yaml`, keeping total flattened MLflow params at `88 <= 128`), gitignores `data/audits/`, logs to `samav-leakage-audit` via `TrackedRunRequest.tracking`, and specifies SAMAV Workbench Page 3 (`03_leakage_audit.py`) using Streamlit 1.68 native widgets, `width="stretch"`, `alt=` on Plotly charts, and clean session-state resets.
+
+Next step: run `/feature design-review P1-S05` or `/feature build P1-S05`.
+
+STATUS: EXIT 0 (356.9s)

@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S05"
+
+--- OUTPUT ---
+Completed design review for **P1-S05** ([P1-S05.md](file:///E:/dev/samav/.specs/features/design/P1-S05.md)) and recorded all feedback in [P1-S05.md](file:///E:/dev/samav/.sdlc/design_review/P1-S05.md).
+
+### Summary of Findings (2 High, 3 Med, 2 Low)
+- **D-1 (high):** `dry_run` contradicts non-optional `AuditPipelineResult.report: TrackABReport` (cannot construct a valid passing `TrackABReport` without running the probe).
+- **D-2 (high):** `verify_track_ab_report` lacks an explicit signature/return contract and leaves symlink/oversized `bi_disjoint.parquet` failure semantics ambiguous.
+- **D-3 (med):** Track A `assert_no_leakage` catch can false-positive `track_a_gate_caught_leak = True` on non-leak `LeakageError`s (e.g., missing `arousal_bin` class or schema issues).
+- **D-4 (med):** Malformed Track B `bi_disjoint.parquet` can trigger unhandled `KeyError` in `compute_split_sha256` or fail mid-probe; `track_b_num_folds` on failure and unknown `window_id` validation in `evaluate_track_probe` need explicit contracts.
+- **D-5 (med):** In `deap_synthetic.py` (DEC-05), an additive EDA tonic offset is invariant under `np.var`/`np.diff`, and random per-trial EEG gain alone may drop below `delta_accuracy_valence > 0.05` at the CLI default `--subjects 32` (1,280 trials) under linear `LogisticRegression`.
+- **D-6 (low):** Add `uv.lock` (`uv lock`) to Section 3.1 so `uv sync --frozen` passes in CI.
+- **D-7 (low):** Enumerate exact MLflow metric/tag/artifact keys and align the UI Page 3 `Skip Cloud (MLflow)` checkbox when `is_synthetic` is `True`.
+
+**Final Verdict:** `Needs changes` — run `/feature design-rework P1-S05` to address the `high` and `med` findings.
+
+STATUS: EXIT 0 (255.2s)

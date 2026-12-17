@@ -1,0 +1,18 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S05"
+
+--- OUTPUT ---
+Verified all 7 design review items in [P1-S05.md](file:///E:/dev/samav/.sdlc/design_review/P1-S05.md) against [P1-S05.md](file:///E:/dev/samav/.specs/features/design/P1-S05.md):
+
+- **D-1** (`closed`): `AuditPipelineResult.report` is now `TrackABReport | None = None` with `dry_run: bool = False`, and CLI dry-run output/exit `0` behavior is explicitly specified.
+- **D-2** (`closed`): `verify_track_ab_report` signature and `AuditVerificationResult` Pydantic schema are defined, and symlink/oversized `bi_disjoint.parquet` files explicitly record verification errors rather than silently skipping.
+- **D-3** (`closed`): Track A calls `assert_no_leakage(..., require_both_classes=False)` and verifies the caught `LeakageError` explicitly reports leakage (failing with `AuditError` on non-leak structural errors).
+- **D-4** (`closed`): Step 4 validates `bi_disjoint.parquet` structure upfront (failing fast with `AuditError`), computes `track_b_num_folds` from the validated table, and `evaluate_track_probe` validates unknown `window_id`s and empty folds with `AuditError`.
+- **D-5** (`closed`): `DEC-05` replaces the shift-invariant EDA tonic offset with multiplicative EDA phasic scaling plus deterministic subject-specific alternating-polarity EEG modulation, and Build-Time Verification Note #1 verifies `delta_accuracy_valence > 0.05` at both `N = 4` and `N = 32`.
+- **D-6** (`closed`): `uv.lock` is listed in Section 3.1.
+- **D-7** (`closed`): Exact MLflow `run_name`, `tags`, 16 `metrics` keys, and `artifact_path="audit"` are enumerated in Section 5.3/8.1, and UI Page 3 disables `Skip Cloud (MLflow)` when `is_synthetic` is `True`.
+
+**Counts:** `7 closed` / `0 open`
+
+**Design verified — ready for build**
+
+STATUS: EXIT 0 (103.3s)

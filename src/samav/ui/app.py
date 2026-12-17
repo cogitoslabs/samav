@@ -14,6 +14,7 @@ st.write(
     "splits, and evaluation artifacts."
 )
 st.info(
-    "Select **01 DEAP Inspector** or **02 Split Auditor** from the sidebar to inspect "
-    "canonical DEAP data and leak-free evaluation splits."
+    "Select **01 DEAP Inspector**, **02 Split Auditor**, or **03 Leakage Audit** "
+    "from the sidebar to inspect canonical DEAP data, leak-free evaluation splits, "
+    "and Track A vs. Track B leakage verification."
 )
