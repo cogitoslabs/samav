@@ -1,0 +1,31 @@
+CMD: agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p "/feature build P1-S05"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I have implemented P1-S05 (Track A vs. Track B Leakage Verification) and verified that `ruff format --check`, `ruff check`, and `mypy` pass with zero issues. `pytest` is currently running in the background; I will report the full test results and run the synthetic CLI smoke checks once it finishes.
+Fixed the 3 test failures (lazy-loading `pipeline` exports in `src/samav/audit/__init__.py`, using `audit_is_concordant` in `tests/test_track_ab_audit.py`, and passing `_cfg` directly to `_cached_verify_audit` in `src/samav/ui/pages/03_leakage_audit.py`). `ruff format --check`, `ruff check`, and `mypy` passed; waiting for `pytest` to finish.
+All 166 tests passed (`ruff format --check`, `ruff check`, `mypy`, and `pytest` are green). Running the `N=4` synthetic CLI smoke check (`samav data run`, `samav splits generate`, `samav audit leakage`, `samav audit verify`) now.
+Implemented **P1-S05: Track A vs. Track B Leakage Verification** on branch `feat/P1-S05` and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md).
+
+### Summary of Changes
+- **Config, Dependencies & Errors:**
+  - Added `scikit-learn>=1.6,<2.0` and `sklearn.*` mypy override in [pyproject.toml](file:///E:/dev/samav/pyproject.toml), updated [uv.lock](file:///E:/dev/samav/uv.lock), and added `data/audits/` to [.gitignore](file:///E:/dev/samav/.gitignore).
+  - Added `AuditConfig` and `SamavConfig.audit` in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py), `AuditError` in [errors.py](file:///E:/dev/samav/src/samav/errors.py), [leakage.yaml](file:///E:/dev/samav/configs/audit/leakage.yaml), and `- audit: leakage` in [config.yaml](file:///E:/dev/samav/configs/config.yaml).
+- **Synthetic Adapter & Audit Engine:**
+  - Added subject-specific EEG valence modulation, per-trial EEG channel gain, and per-trial EDA phasic scaling in [deap_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/deap_synthetic.py).
+  - Implemented quarantined in-memory Track A splitter in [leaky_split.py](file:///E:/dev/samav/src/samav/audit/leaky_split.py), pure-NumPy 2C CPU probe in [probe.py](file:///E:/dev/samav/src/samav/audit/probe.py), strict Pydantic v2 schemas in [schemas.py](file:///E:/dev/samav/src/samav/audit/schemas.py), and orchestrator + read-only verifier in [pipeline.py](file:///E:/dev/samav/src/samav/audit/pipeline.py) and [\_\_init\_\_.py](file:///E:/dev/samav/src/samav/audit/__init__.py).
+- **CLI, Workbench UI & CI:**
+  - Added `samav audit leakage <dataset>` and `samav audit verify <dataset>` in [main.py](file:///E:/dev/samav/src/samav/cli/main.py).
+  - Added Page 3 in [03_leakage_audit.py](file:///E:/dev/samav/src/samav/ui/pages/03_leakage_audit.py) and updated [app.py](file:///E:/dev/samav/src/samav/ui/app.py).
+  - Added synthetic `samav audit leakage` and `samav audit verify` smoke steps in [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+- **Tests:**
+  - Added [test_track_ab_audit.py](file:///E:/dev/samav/tests/test_track_ab_audit.py), [test_ui_leakage_audit.py](file:///E:/dev/samav/tests/test_ui_leakage_audit.py), and audit quarantine/isolation/hygiene checks in [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) and [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py).
+
+### Verification Results
+- `uv run --no-sync ruff format --check .` — 60 files formatted.
+- `uv run --no-sync ruff check .` — all checks passed.
+- `uv run --no-sync mypy` — 0 issues across 65 source files.
+- `uv run --no-sync pytest` — **166 passed, 1 skipped** (existing Windows symlink skip).
+- Synthetic CLI smoke check (`N=4`): `samav audit leakage deap --synthetic --skip-cloud` and `samav audit verify deap --synthetic` passed with `Track A Gate: CAUGHT LEAK`, `Track B Gate: PASS`, and `Valence Δ Accuracy = +0.5062` (`Track A = 1.0000`, `Track B = 0.4938`).
+
+STATUS: EXIT 0 (658.8s)

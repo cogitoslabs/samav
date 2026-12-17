@@ -1,0 +1,6 @@
+CMD: uv run ruff check . && uv run mypy && uv run pytest
+
+--- OUTPUT ---
+error: failed to remove file `E:\dev\samav\.venv\Lib\site-packages\../../Scripts/samav.exe`: The process cannot access the file because it is being used by another process. (os error 32)
+
+STATUS: EXIT 2 (0.5s)

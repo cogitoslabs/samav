@@ -458,6 +458,52 @@ class SplitsConfig(BaseModel):
         return self.k_folds
 
 
+class AuditConfig(BaseModel):
+    """Track A vs. Track B leakage audit probe, threshold, and security bounds configuration."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    seed: int = Field(ge=MIN_SEED, le=MAX_SEED)
+    track_a_folds: int = Field(ge=3, le=64)
+    probe_max_iter: int = Field(ge=50, le=5000)
+    probe_log_var_epsilon: float = Field(gt=0.0, le=1.0)
+    min_inflation_delta_acc: float = Field(gt=0.0, lt=1.0)
+    audits_subdir: str
+    synthetic_audits_subdir: str
+    mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    max_report_json_bytes: int = Field(ge=1024)
+    max_npz_bytes: int = Field(ge=1024)
+    max_windows: int = Field(ge=1)
+    ui_cache_entries: int = Field(ge=1, le=256)
+    lock_timeout_seconds: int = Field(ge=1)
+    stale_lock_ttl_seconds: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "AuditConfig":
+        """Enforce lock TTL bounds and distinct safe relative audit subdirectories."""
+        if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
+            msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
+            raise ValueError(msg)
+
+        audits_norm = _validate_safe_rel_posix_path(
+            self.audits_subdir,
+            field_name="audits_subdir",
+        )
+        synth_norm = _validate_safe_rel_posix_path(
+            self.synthetic_audits_subdir,
+            field_name="synthetic_audits_subdir",
+        )
+        if audits_norm == synth_norm:
+            msg = "synthetic_audits_subdir must differ from audits_subdir"
+            raise ValueError(msg)
+        return self
+
+
 class SamavConfig(BaseModel):
     """Root validated runtime configuration for SAMAV."""
 
@@ -477,3 +523,4 @@ class SamavConfig(BaseModel):
     tracking: TrackingConfig | None = None
     dataset: DatasetConfig | None = None
     splits: SplitsConfig | None = None
+    audit: AuditConfig | None = None

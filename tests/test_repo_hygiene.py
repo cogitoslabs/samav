@@ -21,6 +21,7 @@ REQUIRED_GITIGNORE_PATTERNS = {
     "data/raw/",
     "data/processed/",
     "data/splits/",
+    "data/audits/",
     "data/synthetic/",
     "*.zip",
     "!data/.gitkeep",

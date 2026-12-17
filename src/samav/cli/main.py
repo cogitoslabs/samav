@@ -14,6 +14,12 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from samav.audit.pipeline import (
+    AuditPipelineRequest,
+    run_track_ab_audit_pipeline,
+    verify_track_ab_report,
+)
+from samav.audit.schemas import AuditVerificationResult, TrackABReport
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import SAFE_IDENTIFIER_PATTERN
 from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
@@ -38,11 +44,13 @@ data_app = typer.Typer(help="Dataset onboarding, canonicalization, and verificat
 run_app = typer.Typer(help="Run dataset canonicalization pipelines.")
 verify_app = typer.Typer(help="Verify canonical dataset outputs.")
 splits_app = typer.Typer(help="Leak-free split generation and verification commands.")
+audit_app = typer.Typer(help="Track A vs. Track B leakage verification commands.")
 
 app.add_typer(data_app, name="data")
 data_app.add_typer(run_app, name="run")
 data_app.add_typer(verify_app, name="verify")
 app.add_typer(splits_app, name="splits")
+app.add_typer(audit_app, name="audit")
 
 _console = Console()
 _SAFE_DATASET_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
@@ -502,6 +510,232 @@ def splits_verify_cmd(
         raise typer.Exit(code=1)
 
 
+def _render_track_ab_table(report: TrackABReport, *, title: str) -> None:
+    table = Table(title=title)
+    table.add_column("Target", style="cyan")
+    table.add_column("Metric")
+    table.add_column("Track A (Leaky)", justify="right")
+    table.add_column("Track B (Bi-Disjoint)", justify="right")
+    table.add_column("Delta (A - B)", justify="right")
+
+    for target_label, comp in (("Valence", report.valence), ("Arousal", report.arousal)):
+        rows = (
+            ("Accuracy", comp.track_a.accuracy, comp.track_b.accuracy),
+            ("Macro-F1", comp.track_a.macro_f1, comp.track_b.macro_f1),
+            ("AUROC", comp.track_a.auroc, comp.track_b.auroc),
+        )
+        for metric_name, val_a, val_b in rows:
+            table.add_row(
+                target_label,
+                metric_name,
+                f"{val_a:.4f}",
+                f"{val_b:.4f}",
+                f"{val_a - val_b:+.4f}",
+            )
+    _console.print(table)
+
+    gate_a_style = "bold green" if report.track_a_gate_caught_leak else "bold red"
+    gate_b_style = "bold green" if report.track_b_gate_passed else "bold red"
+    infl_style = "bold green" if report.leakage_inflation_detected else "bold yellow"
+    _console.print(
+        f"Track A Gate: [{gate_a_style}]"
+        f"{'CAUGHT LEAK' if report.track_a_gate_caught_leak else 'MISSED LEAK'}"
+        f"[/{gate_a_style}] | "
+        f"Track B Gate: [{gate_b_style}]"
+        f"{'PASS' if report.track_b_gate_passed else 'FAIL'}"
+        f"[/{gate_b_style}] | "
+        f"Inflation Detected: [{infl_style}]"
+        f"{'YES' if report.leakage_inflation_detected else 'NO'}"
+        f"[/{infl_style}]"
+    )
+    for warning in report.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warning}")
+    for err in report.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+def _render_audit_verification_table(result: AuditVerificationResult, *, title: str) -> None:
+    status_style = "bold green" if result.passed else "bold red"
+    table = Table(title=title)
+    table.add_column("Check", style="cyan")
+    table.add_column("Value")
+    table.add_row(
+        "Status",
+        f"[{status_style}]{'PASS' if result.passed else 'FAIL'}[/{status_style}]",
+    )
+    table.add_row("Report Path", str(result.report_path))
+    table.add_row("Split Path", str(result.bi_disjoint_path))
+    if result.live_bi_disjoint_sha256 is not None:
+        table.add_row("Live Split SHA-256", result.live_bi_disjoint_sha256[:16])
+    if result.report is not None:
+        table.add_row("Track A Gate Caught Leak", str(result.report.track_a_gate_caught_leak))
+        table.add_row("Track B Gate Passed", str(result.report.track_b_gate_passed))
+        table.add_row(
+            "Inflation Detected",
+            f"{result.report.leakage_inflation_detected} "
+            f"(dAcc_V={result.report.delta_accuracy_valence:+.4f}, "
+            f"dAcc_A={result.report.delta_accuracy_arousal:+.4f})",
+        )
+    _console.print(table)
+    for warning in result.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warning}")
+    for err in result.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+@audit_app.command("leakage")
+def audit_leakage_cmd(
+    dataset: Annotated[str, typer.Argument(help="Dataset name (e.g., deap).")],
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Audit isolated synthetic processed/split artifacts."),
+    ] = False,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override root data directory."),
+    ] = None,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Override canonical processed dataset directory."),
+    ] = None,
+    splits_dir: Annotated[
+        Path | None,
+        typer.Option("--splits-dir", help="Override splits output directory."),
+    ] = None,
+    audits_dir: Annotated[
+        Path | None,
+        typer.Option("--audits-dir", help="Override audits output directory."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configuration directory."),
+    ] = None,
+    override: Annotated[
+        list[str] | None,
+        typer.Option("--override", "-o", help="Hydra config override(s)."),
+    ] = None,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip MLflow logging."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate paths and manifest without running probe."),
+    ] = False,
+) -> None:
+    """Run Track A (leaky) vs. Track B (bi-disjoint) leakage verification audit."""
+    if not _SAFE_DATASET_REGEX.fullmatch(dataset):
+        _console.print(
+            f"[red]ERROR:[/red] Invalid dataset {dataset!r}: must match {SAFE_IDENTIFIER_PATTERN}"
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        resolved_cfg_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+        config = load_config(
+            ConfigLoadRequest(config_dir=resolved_cfg_dir, overrides=tuple(override or ()))
+        )
+        result = run_track_ab_audit_pipeline(
+            AuditPipelineRequest(
+                config=config,
+                dataset=dataset,
+                data_dir=data_dir,
+                processed_dir=processed_dir,
+                splits_dir=splits_dir,
+                audits_dir=audits_dir,
+                synthetic=synthetic,
+                skip_cloud=skip_cloud,
+                dry_run=dry_run,
+            )
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if result.dry_run or result.report is None:
+        dry_table = Table(title=f"Track A vs. Track B Audit Dry Run ({dataset})")
+        dry_table.add_column("Field", style="cyan")
+        dry_table.add_column("Value")
+        dry_table.add_row("Status", "[bold green]DRY RUN[/bold green]")
+        dry_table.add_row("Processed Dir", str(result.processed_dir))
+        dry_table.add_row("Splits Dir", str(result.splits_dir))
+        dry_table.add_row("Target Report", str(result.report_path))
+        dry_table.add_row("Note", "DRY RUN — no probe executed, no files written")
+        _console.print(dry_table)
+        return
+
+    _render_track_ab_table(
+        result.report,
+        title=f"Track A vs. Track B Leakage Audit ({dataset})",
+    )
+    _console.print(f"Report written: [cyan]{result.report_path}[/cyan]")
+    if result.mlflow_run_id:
+        _console.print(f"MLflow Run ID: [cyan]{result.mlflow_run_id}[/cyan]")
+    if not result.report.passed:
+        raise typer.Exit(code=1)
+
+
+@audit_app.command("verify")
+def audit_verify_cmd(
+    dataset: Annotated[str, typer.Argument(help="Dataset name (e.g., deap).")],
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Verify isolated synthetic audit report."),
+    ] = False,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override root data directory."),
+    ] = None,
+    splits_dir: Annotated[
+        Path | None,
+        typer.Option("--splits-dir", help="Override splits directory."),
+    ] = None,
+    audits_dir: Annotated[
+        Path | None,
+        typer.Option("--audits-dir", help="Override audits directory."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configuration directory."),
+    ] = None,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json."),
+    ] = "text",
+) -> None:
+    """Verify persisted track_ab_report.json against schema, deltas, and live split SHA-256."""
+    if not _SAFE_DATASET_REGEX.fullmatch(dataset):
+        _console.print(
+            f"[red]ERROR:[/red] Invalid dataset {dataset!r}: must match {SAFE_IDENTIFIER_PATTERN}"
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        resolved_cfg_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+        config = load_config(ConfigLoadRequest(config_dir=resolved_cfg_dir))
+        result = verify_track_ab_report(
+            config=config,
+            dataset=dataset,
+            data_dir=data_dir,
+            splits_dir=splits_dir,
+            audits_dir=audits_dir,
+            synthetic=synthetic,
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(result.model_dump_json(indent=2))
+    else:
+        _render_audit_verification_table(
+            result, title=f"Track A vs. Track B Report Verification ({dataset})"
+        )
+
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
 @app.command("ui")
 def ui_cmd(
     port: Annotated[
@@ -612,5 +846,7 @@ def sdlc_cmd(
     if start_from is not None:
         cmd.extend(["--start-from", start_from])
 
-    proc = subprocess.run(cmd, cwd=runner_path.parents[1], check=False)
+    env = dict(os.environ)
+    env.setdefault("UV_NO_SYNC", "1")
+    proc = subprocess.run(cmd, cwd=runner_path.parents[1], env=env, check=False)
     raise typer.Exit(code=proc.returncode)

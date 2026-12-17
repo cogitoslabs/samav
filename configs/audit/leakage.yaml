@@ -1,0 +1,14 @@
+seed: ${seed}
+track_a_folds: 5
+probe_max_iter: 500
+probe_log_var_epsilon: 1.0e-8
+min_inflation_delta_acc: 0.05
+audits_subdir: audits
+synthetic_audits_subdir: synthetic/audits
+mlflow_experiment_name: samav-leakage-audit
+max_report_json_bytes: 1048576
+max_npz_bytes: 268435456
+max_windows: 500000
+ui_cache_entries: 32
+lock_timeout_seconds: 10
+stale_lock_ttl_seconds: 3600

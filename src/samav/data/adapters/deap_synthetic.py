@@ -77,6 +77,11 @@ def generate_synthetic_deap_raw(
             eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
             eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
             eeg = eeg_alpha + eeg_beta + eeg_noise
+            eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+            subj_ch = (subj_num - 1) % 32
+            subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+            valence_sign = 1.0 if v >= 5.0 else -1.0
+            eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
             eeg[:, :baseline_end] *= 0.7
             data[exp_idx, :32, :] = eeg
 
@@ -88,7 +93,7 @@ def generate_synthetic_deap_raw(
             # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
             tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
             bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
-            phasic = 2.0e4 * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+            phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
             data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
 
             # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.

@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S05"
+
+--- OUTPUT ---
+Completed design rework for **P1-S05** in [P1-S05.md](file:///E:/dev/samav/.specs/features/design/P1-S05.md), marked `D-1`–`D-7` as `accepted` (leaving `action status` as `open`) in [P1-S05.md](file:///E:/dev/samav/.sdlc/design_review/P1-S05.md), and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Design Updated` (`2026-12-16`).
+
+### Summary of Fixes
+- **D-1 (`dry_run` contract):** Made `AuditPipelineResult.report: TrackABReport | None = None` with `dry_run: bool = False`, updated Step 5 to return `report=None, dry_run=True`, and specified the CLI dry-run summary output and exit `0` path.
+- **D-2 (`verify_track_ab_report` contract):** Added `AuditVerificationResult` in `src/samav/audit/schemas.py` (exported from `samav.audit`), defined the explicit `verify_track_ab_report(...) -> AuditVerificationResult` signature, specified structured error handling for missing/corrupt JSON vs. live hash drift, and required symlink or oversized `bi_disjoint.parquet` files to fail verification explicitly rather than silently skipping.
+- **D-3 (Track A leakage gate specificity):** Updated Step 7 to call `assert_no_leakage(..., require_both_classes=False)` on Track A and verify that the caught `LeakageError` explicitly reports leakage (`"trial integrity violated"`, `"leak"`, or `"duplicate window_id"`), raising `AuditError` on unexpected structural failures.
+- **D-4 (Track B structural validation & probe guards):** Added fail-fast structural validation on `bi_disjoint.parquet` in Step 4 (`SPLIT_COLUMNS`, zero nulls, known `window_id`s, non-empty folds) and deterministic `track_b_num_folds` computation so leakage/balance failures proceed safely without `KeyError`. Updated `evaluate_track_probe` to validate required columns, known `window_id`s, and non-empty folds with `AuditError`.
+- **D-5 (`deap_synthetic.py` autocorrelation & 32-subject capacity):** Replaced the shift-invariant additive EDA offset with a multiplicative phasic scale and added subject-specific alternating-polarity EEG channel valence modulation (plus mild per-trial gain) so `delta_accuracy_valence > 0.05` holds reliably from `--subjects 4` through `--subjects 32`. Updated Build-Time Verification Note #1 to verify both `N = 4` and `N = 32`.
+- **D-6 (`uv.lock`):** Added `uv.lock` (`uv lock`) to Section 3.1 so `uv sync --frozen` succeeds in CI.
+- **D-7 (MLflow contract & UI `skip_cloud` UX):** Enumerated the exact `run_name`, tags, 16 metric names, and `artifact_path="audit"` in Section 5.3 Step 12 and Section 8.1, and disabled the `Skip Cloud (MLflow)` checkbox in UI Page 3 when `is_synthetic` is `True`.
+
+Next step: run `/feature design-rework-verify P1-S05` to verify the updates and close out the review items.
+
+STATUS: EXIT 0 (168.6s)

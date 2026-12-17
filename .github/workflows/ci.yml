@@ -61,6 +61,11 @@ jobs:
           uv run samav splits generate deap --synthetic --k-folds 4 --skip-cloud --skip-dvc
           uv run samav splits verify deap --synthetic --skip-dvc
 
+      - name: Run synthetic DEAP Track A vs. Track B leakage audit smoke check
+        run: |
+          uv run samav audit leakage deap --synthetic --skip-cloud
+          uv run samav audit verify deap --synthetic
+
   terraform-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10

@@ -188,11 +188,70 @@ def test_layer_dag_isolation_ast() -> None:
     for non_ui_file in [
         *sorted((src_root / "data").rglob("*.py")),
         *sorted((src_root / "splits").rglob("*.py")),
+        *sorted((src_root / "audit").rglob("*.py")),
         *sorted((src_root / "cli").rglob("*.py")),
     ]:
         mods = _extract_imported_modules(non_ui_file)
         for forbidden in ("streamlit", "plotly"):
             assert not _has_prefix(mods, forbidden), f"{non_ui_file} must not import {forbidden}"
+
+    # Hard quarantine: leaky_split may only be imported by audit/pipeline.py.
+    allowed_leaky_importer = (src_root / "audit" / "pipeline.py").resolve()
+    for py_file in [
+        *sorted(src_root.rglob("*.py")),
+        *sorted((REPO_ROOT / "scripts").rglob("*.py")),
+    ]:
+        mods = _extract_imported_modules(py_file)
+        if py_file.resolve() != allowed_leaky_importer:
+            assert not _has_prefix(mods, "samav.audit.leaky_split"), (
+                f"Quarantined samav.audit.leaky_split imported in {py_file}"
+            )
+    audit_init_text = (src_root / "audit" / "__init__.py").read_text(encoding="utf-8")
+    assert "leaky_split" not in audit_init_text
+
+    for splits_file_any in sorted((src_root / "splits").rglob("*.py")):
+        mods = _extract_imported_modules(splits_file_any)
+        assert not _has_prefix(mods, "samav.audit"), (
+            f"{splits_file_any} must not import samav.audit"
+        )
+
+    audit_schemas_mods = _extract_imported_modules(src_root / "audit" / "schemas.py")
+    for forbidden in (
+        "numpy",
+        "pyarrow",
+        "sklearn",
+        "hydra",
+        "omegaconf",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "typer",
+        "pandas",
+    ):
+        assert not _has_prefix(audit_schemas_mods, forbidden), (
+            f"audit/schemas.py must not import {forbidden}"
+        )
+
+    for audit_file in (
+        src_root / "audit" / "leaky_split.py",
+        src_root / "audit" / "probe.py",
+        src_root / "audit" / "pipeline.py",
+    ):
+        mods = _extract_imported_modules(audit_file)
+        for forbidden in (
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "pandas",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{audit_file} must not import {forbidden}"
 
     splits_core_files = [
         src_root / "splits" / "schemas.py",
@@ -345,3 +404,24 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert splits_core_probe.returncode == 0, splits_core_probe.stderr
+
+    audit_schemas_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.audit.schemas; "
+                "assert 'hydra' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules; "
+                "assert 'pandas' not in sys.modules; "
+                "assert 'sklearn' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert audit_schemas_probe.returncode == 0, audit_schemas_probe.stderr
