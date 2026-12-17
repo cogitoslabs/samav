@@ -1,0 +1,11 @@
+CMD: agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p "/feature doc P1-S05"
+
+--- OUTPUT ---
+Created [P1-S05.md](file:///E:/dev/samav/docs/P1-S05.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`P1-S05` set to `Docs Completed` on `2026-12-17`).
+
+### Summary of [P1-S05.md](file:///E:/dev/samav/docs/P1-S05.md)
+- **Plain-Language Overview & Glossary:** Explains Track A (quarantined window-level split), Track B (frozen `bi_disjoint.parquet`), the $2C$ pure-NumPy CPU probe, the Leakage Inflation Gap ($\Delta \text{Acc}$, $\Delta \text{AUROC}$), `track_ab_report.json`, and Page 3 (`03_leakage_audit.py`).
+- **Verified Implementation & Contracts:** Documents the AST/subprocess quarantine rules in [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py), `AuditConfig` defaults in [leakage.yaml](file:///E:/dev/samav/configs/audit/leakage.yaml), concrete local/synthetic paths, environment variables, `samav audit leakage` / `verify` exit codes, and exact UI titles/defaults in [03_leakage_audit.py](file:///E:/dev/samav/src/samav/ui/pages/03_leakage_audit.py) and [app.py](file:///E:/dev/samav/src/samav/ui/app.py).
+- **How to Use & Verification:** Opens with `Parameters That Cannot Be Set Automatically (Configure First)`, followed by cross-platform offline quality gate and synthetic audit commands, real DEAP offline and MLflow (`scripts/control_plane.py`) workflows, recorded test counts from [P1-S05.md](file:///E:/dev/samav/.sdlc/test_results/P1-S05.md), changed files from `git diff --name-only ca483ca..HEAD`, and **Limitations & Known Issues**.
+
+STATUS: EXIT 0 (154.5s)
