@@ -2,8 +2,8 @@
   "feature": "P1-S05",
   "dry_run": false,
   "log_dir": "E:/dev/samav/.sdlc/logs/P1-S05",
-  "current_step": "09_doc",
-  "status": "running",
+  "current_step": null,
+  "status": "completed",
   "visit_counts": {
     "01_load": 1,
     "02_design": 1,
@@ -15,7 +15,9 @@
     "06b_verify_build": 5,
     "06c_test_rework": 3,
     "06d_test_rework_verify": 3,
-    "07_build_review": 1
+    "07_build_review": 1,
+    "09_doc": 1,
+    "10_doc_review": 1
   },
   "retry_counts": {
     "03_design_review": 1,
@@ -24,7 +26,8 @@
     "06a_test": 0,
     "06b_verify_build": 0,
     "06d_test_rework_verify": 0,
-    "07_build_review": 0
+    "07_build_review": 0,
+    "10_doc_review": 0
   },
   "completed_steps": [
     "01_load",
@@ -45,10 +48,13 @@
     "06c_test_rework",
     "06d_test_rework_verify",
     "06b_verify_build",
-    "07_build_review"
+    "07_build_review",
+    "09_doc",
+    "10_doc_review"
   ],
   "git_commits": [
-    "chore(P1-S05): green build before AI review"
+    "chore(P1-S05): green build before AI review",
+    "docs(P1-S05): updated feature documentation"
   ],
   "human_overrides": [],
   "context_ready": true,
@@ -61,5 +67,7 @@
   "build_verified": true,
   "test_rework_done": true,
   "test_fix_verified": true,
-  "build_review_done": true
+  "build_review_done": true,
+  "docs_ready": true,
+  "doc_review_done": true
 }

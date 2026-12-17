@@ -846,5 +846,7 @@ def sdlc_cmd(
     if start_from is not None:
         cmd.extend(["--start-from", start_from])
 
-    proc = subprocess.run(cmd, cwd=runner_path.parents[1], check=False)
+    env = dict(os.environ)
+    env.setdefault("UV_NO_SYNC", "1")
+    proc = subprocess.run(cmd, cwd=runner_path.parents[1], env=env, check=False)
     raise typer.Exit(code=proc.returncode)

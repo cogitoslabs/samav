@@ -144,9 +144,10 @@ def test_cli_sdlc_forwards_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     class _FakeProc:
         returncode = 0
 
-    def _fake_run(cmd: list[str], *, cwd: Path, check: bool) -> _FakeProc:
+    def _fake_run(cmd: list[str], *, cwd: Path, env: dict[str, str], check: bool) -> _FakeProc:
         captured["cmd"] = cmd
         captured["cwd"] = cwd
+        captured["env"] = env
         captured["check"] = check
         return _FakeProc()
 
@@ -157,6 +158,9 @@ def test_cli_sdlc_forwards_args(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     )
     assert res.exit_code == 0, res.output
     assert captured["cwd"] == tmp_path
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["UV_NO_SYNC"] == "1"
     assert captured["check"] is False
     cmd = captured["cmd"]
     assert isinstance(cmd, list)
