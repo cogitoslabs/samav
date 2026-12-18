@@ -7,4 +7,4 @@
 | P1-S03 | DEAP Canonicalization & Label Mapping | Completed | 2026-12-16 |
 | P1-S04 | Leak-Free Split Engine & CI Leakage Gate | Completed | 2026-12-16 |
 | P1-S05 | Track A vs. Track B Leakage Verification | Completed | 2026-12-17 |
-| P1-S06 | Classical EEG & Peripheral Baselines | Build in Progress | 2026-12-17 |
+| P1-S06 | Classical EEG & Peripheral Baselines | Docs Completed | 2026-12-18 |
