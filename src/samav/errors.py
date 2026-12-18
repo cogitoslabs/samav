@@ -43,3 +43,11 @@ class LeakageError(SamavError):
 
 class AuditError(SamavError):
     """Raised when Track A vs. Track B leakage audit execution or verification fails."""
+
+
+class FeatureExtractionError(SamavError):
+    """Raised when window-local feature extraction, cache validation, or locking fails."""
+
+
+class BaselineError(SamavError):
+    """Raised when classical baseline training, verification, or tracking fails."""

@@ -1,0 +1,18 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S06"
+
+--- OUTPUT ---
+Design review for **`P1-S06`** is complete and recorded in [P1-S06.md](file:///E:/dev/samav/.sdlc/design_review/P1-S06.md).
+
+### Summary of Findings (`Needs changes`)
+
+- **`D-1` (`med`):** Contradictory `BaselinesConfig` field list (`~26` in `DEC-01` vs `35` in §4.1 vs `max_artifact_file_bytes` in §6) and tight MLflow `MAX_RUN_PARAMS` (`123/128`) headroom against the verified live `88/128` baseline.
+- **`D-2` (`med`):** `verifier.py` should cross-check `oof_predictions.parquet` `(fold_id, window_id)` sets against `role == "test"` in frozen `P1-S04` splits, `subject_id`/`y_true` against `manifest.parquet`, and `y_pred` threshold consistency (`P1-S12` integrity).
+- **`D-3` (`med`):** Add `signal_path` regex + `is_relative_to(processed_dir.resolve())` containment checks in `cache.py` (matching `P1-S05`'s `_validate_npz_path`), and isolate `features_dir` locking from `baselines_dir` locking (especially for `--extract-only`).
+- **`D-4` (`med`):** Define explicit handling for single-class pooled OOF `AUROC` (`ValueError`) and single-class per-subject `balanced_accuracy` (`UserWarning`) in `compute_per_subject_scores`.
+- **`D-5` (`med`):** Specify MLflow parent/child lifecycle for the 28 runs (nested inside parent context, single shared `TrackingBackend`, exact child `run_name` matching `SAFE_IDENTIFIER_PATTERN`, and local-first failure semantics).
+- **`D-6` (`low`):** Specify exact `dvc.yaml` `deps`/`outs` for `features` and `baselines` stages.
+- **`D-7` (`low`):** Clarify PEP 562 lazy `__getattr__` in `features/__init__.py` & `baselines/__init__.py`, uniform `_SelectTabular` input for `peripheral_classical`, and Welch clamping / inclusive band edges.
+
+**Final Verdict:** `Needs changes` — run `/feature design-rework P1-S06` to address `D-1`–`D-7` in [P1-S06.md](file:///E:/dev/samav/.specs/features/design/P1-S06.md).
+
+STATUS: EXIT 0 (266.5s)

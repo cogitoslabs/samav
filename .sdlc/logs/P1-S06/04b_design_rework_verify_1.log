@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S06"
+
+--- OUTPUT ---
+Verified all 7 design rework items in [P1-S06.md](file:///E:/dev/samav/.specs/features/design/P1-S06.md) and updated [P1-S06.md](file:///E:/dev/samav/.sdlc/design_review/P1-S06.md):
+
+- **D-1 (`closed`):** `BaselinesConfig` locked to `27` canonical fields (`115 <= 128` MLflow params) with consistent `max_artifact_file_bytes` and reused `SplitsConfig`/`DatasetConfig` bounds across `DEC-01`, §4.1, §4.2, §5, and §6.
+- **D-2 (`closed`):** Added exact `(fold_id, window_id)` test-set equality against `P1-S04` splits, `subject_id`/`y_true` checks against `manifest.parquet`, and `y_pred == (1 if y_prob >= 0.5 else 0)` validation in §4.4 and §5.2 (`verifier.py`).
+- **D-3 (`closed`):** Added `_validate_npz_path` regex/symlink/containment checks in `cache.py` and isolated `.{dataset}.features.lock` from `.{dataset}.baselines.lock` across §5.1, §5.2, and §6.
+- **D-4 (`closed`):** Defined `BaselineError` on single-class pooled OOF targets and warning-free single-class accuracy + `single_class=True` in `compute_per_subject_scores` (`DEC-10`, §5.2).
+- **D-5 (`closed`):** Specified local-first verification, parent-first `mlflow_run` with reused `parent_handle.backend` across all 27 nested child runs, exact child `run_name` format, and tags (`DEC-04`, §5.2).
+- **D-6 (`closed`):** Added concrete `dvc.yaml` `features`/`baselines` stage definitions (`deps`/`outs`) and `--require-cached-features` read-only cache enforcement (`DEC-06`, §3.1, §5.1, §5.2).
+- **D-7 (`closed`):** Mandated PEP 562 lazy `__getattr__` in both `__init__.py` modules, clarified `_SelectTabular()` in `peripheral_classical`, and documented exact Welch clamping and inclusive band slicing (§3.1, §3.2, §5.1, §5.2).
+
+**Counts:** `7` closed, `0` open.  
+**Verdict:** Design verified — ready for build
+
+STATUS: EXIT 0 (111.1s)

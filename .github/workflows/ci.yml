@@ -28,7 +28,7 @@ jobs:
           enable-cache: true
 
       - name: Install locked dependencies
-        run: uv sync --frozen --group ui
+        run: uv sync --frozen --group ui --group biosignal
 
       - name: Check formatting with Ruff
         run: uv run ruff format --check .
@@ -65,6 +65,11 @@ jobs:
         run: |
           uv run samav audit leakage deap --synthetic --skip-cloud
           uv run samav audit verify deap --synthetic
+
+      - name: Run synthetic DEAP classical baselines smoke check
+        run: |
+          uv run samav baselines run deap --synthetic --skip-cloud --skip-dvc
+          uv run samav baselines verify deap --synthetic --skip-dvc
 
   terraform-validate:
     runs-on: ubuntu-latest

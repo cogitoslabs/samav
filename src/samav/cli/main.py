@@ -45,12 +45,16 @@ run_app = typer.Typer(help="Run dataset canonicalization pipelines.")
 verify_app = typer.Typer(help="Verify canonical dataset outputs.")
 splits_app = typer.Typer(help="Leak-free split generation and verification commands.")
 audit_app = typer.Typer(help="Track A vs. Track B leakage verification commands.")
+baselines_app = typer.Typer(
+    help="Classical EEG & peripheral feature extraction and baseline commands."
+)
 
 app.add_typer(data_app, name="data")
 data_app.add_typer(run_app, name="run")
 data_app.add_typer(verify_app, name="verify")
 app.add_typer(splits_app, name="splits")
 app.add_typer(audit_app, name="audit")
+app.add_typer(baselines_app, name="baselines")
 
 _console = Console()
 _SAFE_DATASET_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
@@ -731,6 +735,246 @@ def audit_verify_cmd(
         _render_audit_verification_table(
             result, title=f"Track A vs. Track B Report Verification ({dataset})"
         )
+
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
+def _render_baselines_leaderboard(entries: tuple[object, ...], *, title: str) -> None:
+    from samav.baselines.schemas import BaselineMetricEntry
+
+    table = Table(title=title)
+    table.add_column("Protocol", style="cyan")
+    table.add_column("Model", style="magenta")
+    table.add_column("Target", style="green")
+    table.add_column("Bal Acc", justify="right")
+    table.add_column("Macro-F1", justify="right")
+    table.add_column("AUROC", justify="right")
+    for raw_entry in entries:
+        if isinstance(raw_entry, BaselineMetricEntry):
+            table.add_row(
+                raw_entry.protocol,
+                raw_entry.model_name,
+                raw_entry.target,
+                f"{raw_entry.balanced_accuracy:.4f}",
+                f"{raw_entry.macro_f1:.4f}",
+                f"{raw_entry.auroc:.4f}",
+            )
+    _console.print(table)
+
+
+@baselines_app.command("run")
+def baselines_run_cmd(
+    dataset: Annotated[str, typer.Argument(help="Dataset name (e.g., deap).")],
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Run on isolated synthetic DEAP data and splits."),
+    ] = False,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override root data directory."),
+    ] = None,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Override processed dataset directory."),
+    ] = None,
+    splits_dir: Annotated[
+        Path | None,
+        typer.Option("--splits-dir", help="Override frozen splits directory."),
+    ] = None,
+    features_dir: Annotated[
+        Path | None,
+        typer.Option("--features-dir", help="Override classical features cache directory."),
+    ] = None,
+    baselines_dir: Annotated[
+        Path | None,
+        typer.Option("--baselines-dir", help="Override baselines output directory."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configuration directory."),
+    ] = None,
+    override: Annotated[
+        list[str] | None,
+        typer.Option("-o", "--override", help="Hydra config override (repeatable)."),
+    ] = None,
+    extract_only: Annotated[
+        bool,
+        typer.Option("--extract-only", help="Extract & cache window features only, skip training."),
+    ] = False,
+    force_extract: Annotated[
+        bool,
+        typer.Option("--force-extract", help="Re-extract classical features ignoring cache."),
+    ] = False,
+    require_cached_features: Annotated[
+        bool,
+        typer.Option(
+            "--require-cached-features",
+            help="Require valid cached features without mutating features_dir.",
+        ),
+    ] = False,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip MLflow parent/child tracking."),
+    ] = False,
+    skip_dvc: Annotated[
+        bool,
+        typer.Option("--skip-dvc", help="Skip DVC tracking status check."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate config and inputs without writing outputs."),
+    ] = False,
+) -> None:
+    """Extract cached classical features and train leak-free EEG/peripheral baselines."""
+    if not _SAFE_DATASET_REGEX.fullmatch(dataset):
+        _console.print(
+            f"[red]ERROR:[/red] Invalid dataset {dataset!r}: must match {SAFE_IDENTIFIER_PATTERN}"
+        )
+        raise typer.Exit(code=1)
+
+    from samav.baselines.pipeline import BaselinesPipelineRequest, run_baselines_pipeline
+
+    try:
+        resolved_cfg_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+        overrides = list(override or ())
+        if data_dir is not None:
+            overrides.append(f"paths.data_dir={data_dir.as_posix()}")
+        config = load_config(
+            ConfigLoadRequest(config_dir=resolved_cfg_dir, overrides=tuple(overrides))
+        )
+        result = run_baselines_pipeline(
+            BaselinesPipelineRequest(
+                config=config,
+                dataset=dataset,
+                synthetic=synthetic,
+                processed_dir=processed_dir,
+                splits_dir=splits_dir,
+                features_dir=features_dir,
+                baselines_dir=baselines_dir,
+                extract_only=extract_only,
+                force_extract=force_extract,
+                require_cached_features=require_cached_features,
+                skip_cloud=skip_cloud,
+                skip_dvc=skip_dvc,
+                dry_run=dry_run,
+            )
+        )
+    except (SamavError, ValueError) as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if result.dry_run:
+        _console.print(f"[green]DRY RUN[/green] valid for baselines ({dataset}).")
+        return
+
+    cache_label = "HIT" if result.feature_cache_hit else "MISS (extracted)"
+    _console.print(
+        f"Feature Cache: [cyan]{cache_label}[/cyan] (hash={result.feature_config_hash[:12]}...)"
+    )
+    if result.extract_only or result.summary is None:
+        _console.print(f"Features Dir: [cyan]{result.features_dir}[/cyan]")
+        return
+
+    _render_baselines_leaderboard(
+        result.summary.entries,
+        title=f"R1.1 Classical Baselines Leaderboard ({dataset})",
+    )
+    if result.mlflow_parent_run_id:
+        _console.print(f"MLflow Parent Run ID: [cyan]{result.mlflow_parent_run_id}[/cyan]")
+    for warning in result.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warning}")
+
+
+@baselines_app.command("verify")
+def baselines_verify_cmd(
+    dataset: Annotated[str, typer.Argument(help="Dataset name (e.g., deap).")],
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Verify isolated synthetic baselines."),
+    ] = False,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override root data directory."),
+    ] = None,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Override processed dataset directory."),
+    ] = None,
+    splits_dir: Annotated[
+        Path | None,
+        typer.Option("--splits-dir", help="Override frozen splits directory."),
+    ] = None,
+    baselines_dir: Annotated[
+        Path | None,
+        typer.Option("--baselines-dir", help="Override baselines output directory."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configuration directory."),
+    ] = None,
+    skip_dvc: Annotated[
+        bool,
+        typer.Option("--skip-dvc", help="Skip DVC status check."),
+    ] = False,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json."),
+    ] = "text",
+) -> None:
+    """Verify frozen oof_predictions.parquet and baseline_summary.json integrity."""
+    if not _SAFE_DATASET_REGEX.fullmatch(dataset):
+        _console.print(
+            f"[red]ERROR:[/red] Invalid dataset {dataset!r}: must match {SAFE_IDENTIFIER_PATTERN}"
+        )
+        raise typer.Exit(code=1)
+
+    from samav.baselines.pipeline import resolve_baselines_roots
+    from samav.baselines.verifier import verify_baselines_dir
+
+    try:
+        resolved_cfg_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+        overrides = (f"paths.data_dir={data_dir.as_posix()}",) if data_dir is not None else ()
+        config = load_config(ConfigLoadRequest(config_dir=resolved_cfg_dir, overrides=overrides))
+        if config.baselines is None or config.splits is None:
+            _console.print("[red]ERROR:[/red] config.baselines and config.splits are required")
+            raise typer.Exit(code=1)
+        proc, splits, _feats, bases = resolve_baselines_roots(
+            config,
+            dataset=dataset,
+            synthetic=synthetic,
+            processed_dir=processed_dir,
+            splits_dir=splits_dir,
+            baselines_dir=baselines_dir,
+        )
+        result = verify_baselines_dir(
+            processed_dir=proc,
+            splits_dir=splits,
+            baselines_dir=bases,
+            baselines_cfg=config.baselines,
+            splits_cfg=config.splits,
+            dataset=dataset,
+            is_synthetic=synthetic,
+            check_dvc=not skip_dvc,
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(result.model_dump_json(indent=2))
+    else:
+        status = "[bold green]PASS[/bold green]" if result.passed else "[bold red]FAIL[/bold red]"
+        table = Table(title=f"Classical Baselines Verification ({dataset})")
+        table.add_column("Field", style="cyan")
+        table.add_column("Value")
+        table.add_row("Status", status)
+        table.add_row("Entries", str(result.entry_count))
+        table.add_row("OOF Rows", str(result.oof_row_count))
+        table.add_row("OOF SHA-256", result.oof_sha256)
+        _console.print(table)
+        for err in result.errors:
+            _console.print(f"[red]ERROR:[/red] {err}")
 
     if not result.passed:
         raise typer.Exit(code=1)

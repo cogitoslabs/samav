@@ -45,6 +45,12 @@ ui = [
     "plotly>=5.24,<8.0",
     "streamlit>=1.40,<2.0",
 ]
+biosignal = [
+    "lightgbm>=4.5,<5.0",
+    "mne>=1.8,<2.0",
+    "neurokit2>=0.3.0,<1.0",
+    "pyriemann>=0.12,<1.0",
+]
 
 [tool.uv]
 required-version = ">=0.11.25"
@@ -88,10 +94,12 @@ module = ["mlflow", "mlflow.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*", "sklearn", "sklearn.*", "streamlit", "streamlit.*", "plotly", "plotly.*", "moto", "moto.*"]
+module = ["pyarrow", "pyarrow.*", "sklearn", "sklearn.*", "streamlit", "streamlit.*", "plotly", "plotly.*", "moto", "moto.*", "mne", "mne.*", "pyriemann", "pyriemann.*", "neurokit2", "neurokit2.*", "lightgbm", "lightgbm.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["scripts"]
 addopts = ["-q"]
+tmp_path_retention_count = 1
+tmp_path_retention_policy = "failed"

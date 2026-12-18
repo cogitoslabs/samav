@@ -296,6 +296,71 @@ def test_layer_dag_isolation_ast() -> None:
         )
 
     for src_file in sorted(src_root.rglob("*.py")):
+        if "ui" not in src_file.parts:
+            mods = _extract_imported_modules(src_file)
+            for forbidden in ("streamlit", "plotly"):
+                assert not _has_prefix(mods, forbidden), f"{src_file} must not import {forbidden}"
+
+    for schema_file in (
+        src_root / "features" / "schemas.py",
+        src_root / "baselines" / "schemas.py",
+    ):
+        mods = _extract_imported_modules(schema_file)
+        for forbidden in (
+            "numpy",
+            "pyarrow",
+            "pandas",
+            "sklearn",
+            "mne",
+            "pyriemann",
+            "neurokit2",
+            "lightgbm",
+            "hydra",
+            "omegaconf",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{schema_file} must not import {forbidden}"
+
+    for feat_file in sorted((src_root / "features").glob("*.py")):
+        mods = _extract_imported_modules(feat_file)
+        for forbidden in (
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "samav.baselines",
+            "samav.audit",
+            "samav.splits",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{feat_file} must not import {forbidden}"
+
+    for base_file in sorted((src_root / "baselines").glob("*.py")):
+        mods = _extract_imported_modules(base_file)
+        for forbidden in (
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "samav.audit",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{base_file} must not import {forbidden}"
+
+    for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
         for forbidden in (
             "scripts",
@@ -425,3 +490,25 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert audit_schemas_probe.returncode == 0, audit_schemas_probe.stderr
+
+    baselines_schemas_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.features.schemas, samav.baselines.schemas, samav.cli.main; "
+                "assert 'mne' not in sys.modules; "
+                "assert 'pyriemann' not in sys.modules; "
+                "assert 'neurokit2' not in sys.modules; "
+                "assert 'lightgbm' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert baselines_schemas_probe.returncode == 0, baselines_schemas_probe.stderr

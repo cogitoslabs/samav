@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S06"
+
+--- OUTPUT ---
+Design rework for **P1-S06** is complete. All 7 review findings (`D-1` through `D-7`) in [P1-S06.md](file:///E:/dev/samav/.sdlc/design_review/P1-S06.md) were accepted and addressed in [P1-S06.md](file:///E:/dev/samav/.specs/features/design/P1-S06.md), and [changes.md](file:///E:/dev/samav/.guidelines/changes.md) was updated to `Design Updated` (`2026-12-17`).
+
+### Summary of Changes
+- **`D-1` (Canonical `BaselinesConfig` & MLflow Param Budget):** Locked `BaselinesConfig` to **27 fields** (`88 + 27 = 115 <= 128` `MAX_RUN_PARAMS`) by consolidating artifact byte caps into `max_artifact_file_bytes` and reusing lock/DVC timeouts and manifest/split caps from `SplitsConfig` (with `DatasetConfig` fallback for `--extract-only`), aligned 1:1 across `DEC-01`, §4.1, §4.2, and §6.
+- **`D-2` (OOF Cross-Checks Against Frozen Splits & Manifest):** Added explicit `verifier.py` cross-checks ensuring each `(protocol, model_name, target)` slice matches `role == "test"` `(fold_id, window_id)` sets in `P1-S04` splits, `subject_id` and `y_true` in `manifest.parquet`, and `y_pred == (1 if y_prob >= 0.5 else 0)`.
+- **`D-3` (`signal_path` Path-Traversal Guard & Lock Isolation):** Specified `_validate_npz_path` in `cache.py` (regex `^signals/[A-Za-z0-9._-]+\.npz$`, symlink checks on `processed_dir`/`signals/`/`.npz`, and `is_relative_to` containment) and separated locks into `.{dataset}.features.lock` (inside `cache.py`) and `.{dataset}.baselines.lock` (only for baseline training/writes).
+- **`D-4` (Single-Class Edge Cases):** Specified raising `BaselineError` on degenerate single-class pooled OOF targets before `roc_auc_score`, and warning-free single-class accuracy/recall with `single_class=True` in `compute_per_subject_scores`.
+- **`D-5` (MLflow Parent/Child Lifecycle & Backend Reuse):** Added a read-only `backend` property on `TrackedRunHandle`, reusing one `TrackingBackend` inside the parent `mlflow_run` across all 27 nested child runs (`run_name=f"{protocol}-{model_name}-{target}"`), with parent `FAILED` propagation and local-first artifact verification before cloud logging.
+- **`D-6` (`dvc.yaml` Stages & Read-Only Cache Mode):** Added concrete `features` and `baselines` `dvc.yaml` stage definitions (`deps`/`outs`) and `--require-cached-features` so the `baselines` stage never mutates `data/features/deap` during `dvc repro`.
+- **`D-7` (Module Contract Clarifications):** Mandated PEP 562 lazy `__getattr__` in `features/__init__.py` and `baselines/__init__.py`, included `("select", _SelectTabular())` in `peripheral_classical` for uniform `_FoldFeatureBundle` input, and documented exact Welch clamping (`eff_n_per_seg`/`eff_n_fft`) and inclusive band bin slicing for `np.trapezoid`.
+
+All rows in [P1-S06.md](file:///E:/dev/samav/.sdlc/design_review/P1-S06.md) are marked `acceptance status: accepted` with `action status: open` for `design-rework-verify`.
+
+STATUS: EXIT 0 (209.0s)

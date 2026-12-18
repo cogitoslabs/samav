@@ -5,6 +5,7 @@ defaults:
   - dataset: deap
   - splits: default
   - audit: leakage
+  - baselines: classical
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}
