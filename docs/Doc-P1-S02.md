@@ -252,7 +252,7 @@ Verified against `git diff --name-status main...HEAD` (excluding `.sdlc/` govern
 - **Source Package (`src/samav/`):** `src/samav/__init__.py`, `src/samav/errors.py`, `src/samav/config/{__init__.py,schema.py}`, `src/samav/utils/{__init__.py,provenance.py}`, `src/samav/tracking/{__init__.py,_mlflow_adapter.py,mlflow_client.py}`, `src/samav/cloud/{__init__.py,aws_adapter.py,ports.py}`
 - **CLI Scripts (`scripts/`):** `scripts/control_plane.py`, `scripts/verify_tracking.py`
 - **Tests (`tests/`):** `tests/test_boundaries.py`, `tests/test_config_schema.py`, `tests/test_control_plane.py`, `tests/test_mlflow_client.py`, `tests/test_repo_hygiene.py`
-- **Specs, Docs & Logs:** `docs/P1-S02.md` (created in this step), `.specs/current-feature.md`, `.specs/features/P1-S02.md`, `.specs/features/design/P1-S02.md`, `.guidelines/changes.md`
+- **Specs, Docs & Logs:** `docs/Doc-P1-S02.md` (created in this step), `.specs/current-feature.md`, `.specs/features/P1-S02.md`, `.specs/features/design/P1-S02.md`, `.guidelines/changes.md`
 
 ---
 

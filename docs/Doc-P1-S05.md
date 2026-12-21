@@ -106,8 +106,8 @@ Default local paths relative to `SAMAV_DATA_DIR` (`./data`) for `dataset="deap"`
 
 | Parameter | Purpose | Why It Cannot Be Auto-Set | Where to Set / Update It |
 | :--- | :--- | :--- | :--- |
-| **Canonical `manifest.parquet` & `signals/*.npz` (`P1-S03`)** | Source windows, signal arrays, and binary labels (`valence_bin`, `arousal_bin`) read by `probe.py`. | Audit execution consumes an already-canonicalized dataset (`data/synthetic/processed/<dataset>/` or `data/processed/<dataset>/`). | Generate synthetic DEAP (`uv run samav data run deap --synthetic --subjects 4 --skip-cloud`) or real DEAP (`docs/P1-S03.md`). |
-| **Frozen `bi_disjoint.parquet` (`P1-S04`)** | Track B evaluation split read from `data/splits/<dataset>/bi_disjoint.parquet` (or `data/synthetic/splits/<dataset>/bi_disjoint.parquet`). | `P1-S05` audits the frozen `P1-S04` split rather than generating splits itself. | Run `uv run samav splits generate deap --synthetic --k-folds 4 --skip-cloud --skip-dvc` (or real splits per `docs/P1-S04.md`). |
+| **Canonical `manifest.parquet` & `signals/*.npz` (`P1-S03`)** | Source windows, signal arrays, and binary labels (`valence_bin`, `arousal_bin`) read by `probe.py`. | Audit execution consumes an already-canonicalized dataset (`data/synthetic/processed/<dataset>/` or `data/processed/<dataset>/`). | Generate synthetic DEAP (`uv run samav data run deap --synthetic --subjects 4 --skip-cloud`) or real DEAP (`docs/Doc-P1-S03.md`). |
+| **Frozen `bi_disjoint.parquet` (`P1-S04`)** | Track B evaluation split read from `data/splits/<dataset>/bi_disjoint.parquet` (or `data/synthetic/splits/<dataset>/bi_disjoint.parquet`). | `P1-S05` audits the frozen `P1-S04` split rather than generating splits itself. | Run `uv run samav splits generate deap --synthetic --k-folds 4 --skip-cloud --skip-dvc` (or real splits per `docs/Doc-P1-S04.md`). |
 | **Active MLflow Tracking Server (`SAMAV_MLFLOW_TRACKING_URI`)** | Logs real Track A vs. Track B metrics (`16` keys), tags, and `track_ab_report.json` to `samav-leakage-audit` when `--skip-cloud` and `--synthetic` are omitted. | Requires a running MLflow server on `http://127.0.0.1:5000` (or `SAMAV_MLFLOW_TRACKING_URI`); otherwise fails with `Connection refused`. | Open the SSM tunnel via `uv run python scripts/control_plane.py tunnel --env dev`, start a local MLflow server, or pass `--skip-cloud`. |
 | **Optional `[ui]` Dependency Group** | Installs `streamlit` and `plotly` required for `uv run samav ui` (`03_leakage_audit.py`). | Kept optional so headless training/CI environments remain minimal. | Install via `uv sync --frozen --group ui`. |
 
@@ -208,7 +208,7 @@ Verified against `git diff --name-only ca483ca..HEAD` (excluding `.sdlc/` govern
 - **Leakage Audit Package (`src/samav/audit/`):** `src/samav/audit/__init__.py`, `schemas.py`, `leaky_split.py`, `probe.py`, `pipeline.py`
 - **CLI & SAMAV Workbench UI:** `src/samav/cli/main.py`, `src/samav/ui/app.py`, `src/samav/ui/pages/03_leakage_audit.py`
 - **Tests (`tests/`):** `tests/test_boundaries.py`, `tests/test_repo_hygiene.py`, `tests/test_track_ab_audit.py`, `tests/test_ui_leakage_audit.py`
-- **Specs, Docs & Change Log:** `docs/P1-S05.md`, `.specs/current-feature.md`, `.specs/features/P1-S05.md`, `.specs/features/design/P1-S05.md`, `.guidelines/changes.md`
+- **Specs, Docs & Change Log:** `docs/Doc-P1-S05.md`, `.specs/current-feature.md`, `.specs/features/P1-S05.md`, `.specs/features/design/P1-S05.md`, `.guidelines/changes.md`
 
 ---
 

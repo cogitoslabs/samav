@@ -102,7 +102,7 @@ Default local paths relative to `SAMAV_DATA_DIR` (`./data`) for `dataset="deap"`
 
 | Parameter | Purpose | Why It Cannot Be Auto-Set | Where to Set / Update It |
 | :--- | :--- | :--- | :--- |
-| **Canonical `manifest.parquet` (`P1-S03`)** | Source window/subject/stimulus/label index read by `samav splits generate` and `verify`. | Split generation consumes an already-canonicalized dataset (`data/synthetic/processed/<dataset>/manifest.parquet` or `data/processed/<dataset>/manifest.parquet`). | Generate synthetic DEAP (`uv run samav data run deap --synthetic --subjects 4 --skip-cloud`) or real DEAP (`docs/P1-S03.md`). |
+| **Canonical `manifest.parquet` (`P1-S03`)** | Source window/subject/stimulus/label index read by `samav splits generate` and `verify`. | Split generation consumes an already-canonicalized dataset (`data/synthetic/processed/<dataset>/manifest.parquet` or `data/processed/<dataset>/manifest.parquet`). | Generate synthetic DEAP (`uv run samav data run deap --synthetic --subjects 4 --skip-cloud`) or real DEAP (`docs/Doc-P1-S03.md`). |
 | **Active MLflow Tracking Server (`SAMAV_MLFLOW_TRACKING_URI`)** | Logs real split hashes, fold metrics, and `split_audit.json` to `samav-phase1` when `--skip-cloud` and `--synthetic` are omitted. | Requires a running MLflow server on `http://127.0.0.1:5000` (or `SAMAV_MLFLOW_TRACKING_URI`); otherwise fails with `Connection refused`. | Open the SSM tunnel via `uv run python scripts/control_plane.py tunnel --env dev`, start a local MLflow server, or pass `--skip-cloud`. |
 | **AWS Credentials & `infra/bootstrap` / `dev` Terraform State (DVC Push Only)** | Required to push `data/splits/deap/` to the `dev` encrypted S3 DVC remote (`dvc push -r dev`). | Account IAM credentials and remote Terraform state are external to local split generation. | Local AWS CLI/env credentials; `scripts/control_plane.py sync-dvc --env dev` auto-resolves bucket/KMS outputs into `.dvc/config.local`. |
 | **Optional `[ui]` and `[mlops]` Dependency Groups** | Installs `streamlit`/`plotly` for `samav ui` and `dvc`/`dvc-s3` for `dvc` commands. | Kept optional so headless training/CI environments remain minimal. | Install via `uv sync --frozen --group ui --group mlops`. |
@@ -223,7 +223,7 @@ Verified against `git diff --name-only a1f9bde..HEAD` (excluding `.sdlc/` govern
 - **Split Engine, Leakage Gate & Orchestrator (`src/samav/splits/`):** `src/samav/splits/__init__.py`, `schemas.py`, `generator.py`, `verifier.py`, `pipeline.py`
 - **CLI & SAMAV Workbench UI:** `src/samav/cli/main.py`, `src/samav/ui/app.py`, `src/samav/ui/pages/02_split_auditor.py`
 - **Tests (`tests/`):** `tests/test_boundaries.py`, `tests/test_config_schema.py`, `tests/test_leakage_gate.py`, `tests/test_repo_hygiene.py`, `tests/test_splits_generator.py`, `tests/test_ui_split_auditor.py`
-- **Specs, Docs & Change Log:** `docs/P1-S04.md`, `.specs/current-feature.md`, `.specs/features/P1-S04.md`, `.specs/features/design/P1-S04.md`, `.guidelines/changes.md`
+- **Specs, Docs & Change Log:** `docs/Doc-P1-S04.md`, `.specs/current-feature.md`, `.specs/features/P1-S04.md`, `.specs/features/design/P1-S04.md`, `.guidelines/changes.md`
 
 ---
 

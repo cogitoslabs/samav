@@ -100,8 +100,8 @@ Default local paths relative to `SAMAV_DATA_DIR` (`./data`):
 | Parameter | Purpose | Why It Cannot Be Auto-Set | Where to Set / Update It |
 | :--- | :--- | :--- | :--- |
 | **DEAP EULA Raw Archive (`data_preprocessed_python.zip`) or `DEAP_USER` / `DEAP_PASS`** | Provides licensed raw DEAP `.dat` files and `participant_ratings.csv` for real dataset canonicalization. | DEAP requires an approved Queen Mary EULA and personal credentials; not needed for `--synthetic` mode. | Local `.zip` passed to `--source`, or `DEAP_USER` / `DEAP_PASS` exported in the active shell for `--source-url`. |
-| **AWS Credentials & `infra/bootstrap` Stack (Real Cloud Sync Only)** | Allows `samav data run deap` (without `--skip-cloud`) to upload raw DEAP files to `samav-raw-shared-*` with SSE-KMS and log to MLflow. | Account IAM credentials and bootstrap S3/KMS provisioning are external to `P1-S03` (see `docs/P1-S02.md`). | Local AWS CLI/env credentials; `infra/bootstrap` Terraform state (or override via `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, `SAMAV_AWS_REGION`). |
-| **Active MLflow Tracking Server (`SAMAV_MLFLOW_TRACKING_URI`)** | Logs the `samav data run deap` audit run to experiment `samav-phase1` when running **without** `--skip-cloud`. | Requires an active server listening at `http://127.0.0.1:5000` (default) or `SAMAV_MLFLOW_TRACKING_URI`; otherwise the run fails with `Connection refused` (`WinError 10061`). | Open the SSM tunnel to EC2 MLflow (`docs/P1-S02.md`), run a local `mlflow server` on port `5000`, set `SAMAV_MLFLOW_TRACKING_URI`, or pass `--skip-cloud`. |
+| **AWS Credentials & `infra/bootstrap` Stack (Real Cloud Sync Only)** | Allows `samav data run deap` (without `--skip-cloud`) to upload raw DEAP files to `samav-raw-shared-*` with SSE-KMS and log to MLflow. | Account IAM credentials and bootstrap S3/KMS provisioning are external to `P1-S03` (see `docs/Doc-P1-S02.md`). | Local AWS CLI/env credentials; `infra/bootstrap` Terraform state (or override via `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, `SAMAV_AWS_REGION`). |
+| **Active MLflow Tracking Server (`SAMAV_MLFLOW_TRACKING_URI`)** | Logs the `samav data run deap` audit run to experiment `samav-phase1` when running **without** `--skip-cloud`. | Requires an active server listening at `http://127.0.0.1:5000` (default) or `SAMAV_MLFLOW_TRACKING_URI`; otherwise the run fails with `Connection refused` (`WinError 10061`). | Open the SSM tunnel to EC2 MLflow (`docs/Doc-P1-S02.md`), run a local `mlflow server` on port `5000`, set `SAMAV_MLFLOW_TRACKING_URI`, or pass `--skip-cloud`. |
 | **Optional `[ui]` Dependency Group** | Installs `streamlit` and `plotly` for `samav ui`. | Kept optional so headless training/CI environments remain lightweight. | Local environment via `uv sync --frozen --group ui` (or `--all-groups`). |
 
 ### Option 1: Offline Synthetic Smoke Check (Zero Credentials, Zero External Data)
@@ -151,7 +151,7 @@ Default local paths relative to `SAMAV_DATA_DIR` (`./data`):
 
 Use this workflow when syncing raw DEAP data to S3 (`SSE-KMS`), logging the canonicalization audit run to MLflow (`samav-phase1`), and pushing DVC-tracked processed outputs:
 
-1. **One-time infra & DVC setup** (skip if already provisioned per `docs/P1-S02.md`):
+1. **One-time infra & DVC setup** (skip if already provisioned per `docs/Doc-P1-S02.md`):
    ```bash
    uv run python scripts/control_plane.py bootstrap --region us-east-1
    uv run python scripts/control_plane.py apply --env dev
@@ -236,7 +236,7 @@ Verified against `git diff --name-only` (excluding `.sdlc/` governance logs/stat
   - `src/samav/data/adapters/__init__.py`, `deap.py`, `deap_synthetic.py`
 - **CLI & UI:** `src/samav/cli/__init__.py`, `src/samav/cli/main.py`, `src/samav/ui/__init__.py`, `src/samav/ui/app.py`, `src/samav/ui/pages/01_deap_inspector.py`
 - **Tests (`tests/`):** `tests/test_boundaries.py`, `tests/test_config_schema.py`, `tests/test_deap_ingest.py`, `tests/test_deap_canonical.py`, `tests/test_cli_verify.py`, `tests/test_ui_inspector.py`, `tests/test_repo_hygiene.py`
-- **Specs, Docs & Change Log:** `docs/P1-S03.md` (created in this step), `.specs/current-feature.md`, `.specs/features/P1-S03.md`, `.specs/features/design/P1-S03.md`, `.guidelines/changes.md`
+- **Specs, Docs & Change Log:** `docs/Doc-P1-S03.md` (created in this step), `.specs/current-feature.md`, `.specs/features/P1-S03.md`, `.specs/features/design/P1-S03.md`, `.guidelines/changes.md`
 
 ---
 
