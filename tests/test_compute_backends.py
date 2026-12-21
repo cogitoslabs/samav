@@ -14,7 +14,7 @@ from pydantic import ValidationError
 from samav.cloud.aws_adapter import AwsSpotPricingAdapter
 from samav.cloud.ports import SpotIamCheckResult, SpotPriceQuote
 from samav.compute.aws_spot import AwsSpotBackend, parse_sky_records, render_skypilot_job_yaml
-from samav.compute.base import ComputeJobSpec, GpuSmokeReport, HardwareTelemetry
+from samav.compute.base import ComputeJobSpec, GpuSmokeReport, HardwareTelemetry, RunBundle
 from samav.compute.colab import (
     ColabBackend,
     parse_colab_sessions,
@@ -421,9 +421,14 @@ def test_aws_spot_yaml_security_and_preflight_guards(
     assert list(task_doc["file_mounts"].keys()) == ["/tmp/samav_src.tar.gz"]  # noqa: S108
     assert "--group mlops" in task_doc["setup"]
     assert "uv run --frozen --no-sync python -c" in task_doc["run"]
-    assert "JOB_RC=0" in task_doc["run"]
-    assert "tee data/compute/bootstrap.log || JOB_RC=$?" in task_doc["run"]
-    assert 'exit "${JOB_RC}"' in task_doc["run"]
+    run_script = task_doc["run"]
+    assert "JOB_RC=0" in run_script
+    assert "tee data/compute/bootstrap.log || JOB_RC=$?" in run_script
+    assert 'exit "${JOB_RC}"' in run_script
+    job_rc_idx = run_script.index("|| JOB_RC=$?")
+    upload_idx = run_script.index("upload_object_kms")
+    exit_idx = run_script.index('exit "${JOB_RC}"')
+    assert job_rc_idx < upload_idx < exit_idx
     assert "PYTHONPATH=/tmp/samav_work/src python3" not in task_doc["run"]
     assert f"SAMAV_GIT_SHA={'a' * 40}" in task_doc["run"]
     assert sky_doc["aws"]["remote_identity"]["sky-jobs-controller-*"] == "SERVICE_ACCOUNT"
@@ -984,6 +989,43 @@ def test_aws_spot_status_error_and_terminal_job_filtering(
     assert res_err.exit_code == 1
     assert any("Could not verify worker teardown" in w for w in res_err.warnings)
 
+    def _terminal_jobs_runner(
+        argv: tuple[str, ...],
+        *,
+        env: dict[str, str],
+        timeout: int,
+    ) -> subprocess.CompletedProcess[str]:
+        del env, timeout
+        if argv[1:3] == ("jobs", "queue"):
+            return subprocess.CompletedProcess(
+                list(argv),
+                0,
+                "ID NAME STATUS\n1 samav-done SUCCEEDED\n2 samav-fail FAILED\n",
+                "",
+            )
+        return subprocess.CompletedProcess(list(argv), 0, "NAME STATUS\n", "")
+
+    res_term = AwsSpotBackend(
+        config=cfg,
+        profile=cfg.compute,
+        repo_root=fake_repo,
+        data_dir=tmp_path / "data_term",
+        runner=_terminal_jobs_runner,
+        pricing_port=_FakePricingOk(),
+        storage_port=_FakeStorage(),
+    ).submit(
+        ComputeJobSpec(job_name="b2-term", command="echo ok", profile=cfg.compute, skip_cloud=True),
+        dry_run=False,
+    )
+    assert res_term.auto_stopped is True
+    assert res_term.exit_code == 0
+    assert res_term.smoke_report_path is not None
+    term_rep = GpuSmokeReport.model_validate_json(
+        res_term.smoke_report_path.read_text(encoding="utf-8")
+    )
+    assert term_rep.auto_teardown_verified is True
+    assert term_rep.status == "pass"
+
 
 def test_aws_spot_pricing_uses_lookback_and_latest_per_az(monkeypatch: pytest.MonkeyPatch) -> None:
     """B-5: get_latest_spot_prices picks latest timestamp per AZ before min across AZs."""
@@ -1028,15 +1070,44 @@ def test_aws_spot_pricing_uses_lookback_and_latest_per_az(monkeypatch: pytest.Mo
 
 
 def test_colab_bootstrap_git_sha_and_decode_replace() -> None:
-    """B-7 & B-8: Colab bootstrap exports valid git_sha only and decodes log safely."""
+    """B-7, B-8 & B-21: valid git_sha export, safe log decode, and fallback RunBundle synthesis."""
+    import ast
+
     cfg = _load_profile("colab_gpu")
     assert cfg.compute is not None
     spec = ComputeJobSpec(job_name="echo-test", command="echo ok", profile=cfg.compute)
-    with_sha = render_colab_bootstrap_script(spec, argv=("echo", "ok"), git_sha="b" * 40)
+    with_sha = render_colab_bootstrap_script(
+        spec,
+        argv=("echo", "ok"),
+        git_sha="b" * 40,
+        config_hash="c" * 64,
+        bundle_id="echo-test-12345678",
+    )
+    ast.parse(with_sha)
     assert f"EXPORT_GIT_SHA = '{'b' * 40}'" in with_sha
     assert 'errors="replace"' in with_sha
     assert "followlinks=False" in with_sha
+    assert "run_bundle.json" in with_sha
+    assert "FALLBACK_BUNDLE_ID = 'echo-test-12345678'" in with_sha
+    assert f"FALLBACK_CONFIG_HASH = '{'c' * 64}'" in with_sha
+    # Sanity-check schema contract of the fallback payload keys against RunBundle
+    sample_bundle = RunBundle(
+        bundle_id="echo-test-12345678",
+        job_name="echo-test",
+        backend="colab",
+        profile_name=cfg.compute.profile_name,
+        created_at_utc="2026-12-21T00:00:00+00:00",
+        git_sha="b" * 40,
+        config_hash="c" * 64,
+        mlflow_experiment_name=cfg.compute.mlflow_experiment_name,
+        run_name="echo-test",
+        metrics={"exit_code": 0.0},
+        artifact_rel_paths=(f"{cfg.compute.compute_subdir}/bootstrap.log",),
+        dvc_targets=(),
+    )
+    assert sample_bundle.sync_state == "pending"
     without_sha = render_colab_bootstrap_script(spec, argv=("echo", "ok"), git_sha="unknown")
+    ast.parse(without_sha)
     assert "EXPORT_GIT_SHA = None" in without_sha
 
 

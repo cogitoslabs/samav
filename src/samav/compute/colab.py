@@ -34,7 +34,7 @@ from samav.compute.sync import (
 from samav.config.loader import resolve_skip_cloud
 from samav.config.schema import ComputeBackendName, ComputeConfig, SamavConfig
 from samav.errors import ComputeError
-from samav.utils.provenance import GIT_SHA_PATTERN, get_git_sha
+from samav.utils.provenance import GIT_SHA_PATTERN, get_git_sha, hash_config, is_git_dirty
 
 logger = logging.getLogger(__name__)
 
@@ -158,6 +158,9 @@ def render_colab_bootstrap_script(
     *,
     argv: tuple[str, ...],
     git_sha: str | None = None,
+    git_dirty: bool | None = None,
+    config_hash: str | None = None,
+    bundle_id: str | None = None,
     remote_archive_path: str = "/tmp/samav_src.tar.gz",  # noqa: S108
     remote_work_dir: str = "/tmp/samav_work",  # noqa: S108
     remote_out_tar: str = "/tmp/samav_out.tar.gz",  # noqa: S108
@@ -170,12 +173,19 @@ def render_colab_bootstrap_script(
     compute_subdir = spec.profile.compute_subdir
     argv_list = list(argv)
     export_git_sha = git_sha if (git_sha and GIT_SHA_PATTERN.fullmatch(git_sha)) else None
+    fallback_bundle_id = bundle_id or f"{spec.job_name[:55].rstrip('._-')}-fallback"
+    fallback_git_sha = git_sha or "unknown"
+    fallback_config_hash = config_hash or ("0" * 64)
+    dvc_targets = list(spec.dvc_targets)
+    max_bundle_bytes = spec.profile.max_bundle_bytes
 
     return f'''"""Auto-generated SAMAV P1-S07 Colab Pro bootstrap script."""
+import json
 import os
 import shutil
 import subprocess
 import tarfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 WORK_DIR = Path({remote_work_dir!r})
@@ -185,10 +195,19 @@ CACHE_RO = Path("/tmp/samav_cache_ro")
 GDRIVE_CACHE_DIR = Path({gdrive_dir!r}) if {bool(gdrive_dir)!r} else None
 MOUNT_GDRIVE_RO = {mount_gdrive!r}
 MAX_CACHE_BYTES = {max_cache_bytes!r}
+MAX_BUNDLE_BYTES = {max_bundle_bytes!r}
 COMPUTE_SUBDIR = {compute_subdir!r}
 OUTPUT_REL_PATHS = {output_paths!r}
 JOB_ARGV = {argv_list!r}
 EXPORT_GIT_SHA = {export_git_sha!r}
+FALLBACK_BUNDLE_ID = {fallback_bundle_id!r}
+JOB_NAME = {spec.job_name!r}
+PROFILE_NAME = {spec.profile.profile_name!r}
+MLFLOW_EXPERIMENT_NAME = {spec.profile.mlflow_experiment_name!r}
+FALLBACK_GIT_SHA = {fallback_git_sha!r}
+FALLBACK_GIT_DIRTY = {git_dirty!r}
+FALLBACK_CONFIG_HASH = {fallback_config_hash!r}
+DVC_TARGETS = {dvc_targets!r}
 
 if WORK_DIR.exists():
     shutil.rmtree(WORK_DIR)
@@ -271,6 +290,48 @@ with log_path.open("w", encoding="utf-8") as log_handle:
     )
 
 print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:])
+
+runs_dir = compute_dir / "runs"
+if not list(runs_dir.glob("*/run_bundle.json")):
+    fallback_dir = runs_dir / FALLBACK_BUNDLE_ID
+    fallback_dir.mkdir(parents=True, exist_ok=True)
+    log_rel = f"{{COMPUTE_SUBDIR}}/bootstrap.log"
+    artifacts = (
+        [log_rel]
+        if (
+            log_path.is_file()
+            and not log_path.is_symlink()
+            and log_path.stat().st_size <= MAX_BUNDLE_BYTES
+        )
+        else []
+    )
+    fallback_bundle = {{
+        "schema_version": "1.0",
+        "bundle_id": FALLBACK_BUNDLE_ID,
+        "job_name": JOB_NAME,
+        "backend": "colab",
+        "profile_name": PROFILE_NAME,
+        "created_at_utc": datetime.now(tz=timezone.utc).isoformat(),
+        "git_sha": FALLBACK_GIT_SHA,
+        "git_dirty": FALLBACK_GIT_DIRTY,
+        "config_hash": FALLBACK_CONFIG_HASH,
+        "mlflow_experiment_name": MLFLOW_EXPERIMENT_NAME,
+        "run_name": JOB_NAME,
+        "tags": {{}},
+        "params": {{}},
+        "metrics": {{"exit_code": float(proc.returncode)}},
+        "artifact_rel_paths": artifacts,
+        "dvc_targets": DVC_TARGETS,
+        "sync_state": "pending",
+        "mlflow_run_id": None,
+        "dvc_pushed": False,
+        "synced_at_utc": None,
+        "last_sync_error": None,
+    }}
+    (fallback_dir / "run_bundle.json").write_text(
+        json.dumps(fallback_bundle, indent=2) + "\\n",
+        encoding="utf-8",
+    )
 
 with tarfile.open(OUT_TAR, "w:gz") as out_tf:
     data_dir = WORK_DIR / "data"
@@ -427,7 +488,18 @@ class ColabBackend:
             allowed_executables=spec.profile.allowed_executables,
         )
         git_sha = get_git_sha(self._repo_root)
-        bootstrap_script = render_colab_bootstrap_script(spec, argv=argv, git_sha=git_sha)
+        git_dirty = is_git_dirty(self._repo_root)
+        effective_cfg = self._config.model_copy(update={"compute": spec.profile})
+        config_hash = hash_config(effective_cfg)
+        bundle_id = f"{spec.job_name[:55].rstrip('._-')}-{uuid.uuid4().hex[:8]}"
+        bootstrap_script = render_colab_bootstrap_script(
+            spec,
+            argv=argv,
+            git_sha=git_sha,
+            git_dirty=git_dirty,
+            config_hash=config_hash,
+            bundle_id=bundle_id,
+        )
         planned_session = f"samav-{spec.job_name[:24]}-{uuid.uuid4().hex[:8]}"
         prefix_str = " ".join(self._cli_prefix())
         rendered = (
