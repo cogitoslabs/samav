@@ -72,11 +72,14 @@ class ControlPlaneActionResult(BaseModel):
 
 
 def default_repo_root() -> Path:
-    """Resolve the repository root relative to this module (or cwd when installed)."""
+    """Resolve the repository root relative to cwd or source checkout."""
     cwd = Path.cwd()
     if (cwd / "infra").is_dir():
         return cwd
-    return Path(__file__).resolve().parents[3]
+    source_root = Path(__file__).resolve().parents[3]
+    if (source_root / "infra").is_dir():
+        return source_root
+    return cwd
 
 
 def default_cloud_port() -> ControlPlaneCloudPort:

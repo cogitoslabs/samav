@@ -1,12 +1,28 @@
 """Offline tests for ``samav control-plane`` Typer/Rich CLI subcommands."""
 
 import json
+from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
 from samav.cli.main import app
 
 runner = CliRunner()
+
+
+@pytest.fixture
+def fake_repo_root(tmp_path: Path) -> Path:
+    """Create an isolated repo root with infra stubs for container-safe CLI tests."""
+    (tmp_path / "infra" / "bootstrap").mkdir(parents=True)
+    for env_name in ("dev", "qa", "prod"):
+        (tmp_path / "infra" / "envs" / env_name).mkdir(parents=True)
+    cp_dir = tmp_path / "infra" / "control-plane"
+    cp_dir.mkdir(parents=True)
+    (cp_dir / "Dockerfile.mlflow").write_text("FROM python:3.12-slim\n", encoding="utf-8")
+    (cp_dir / "docker-compose.yml").write_text("services: {}\n", encoding="utf-8")
+    (cp_dir / "backup_pg.sh").write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    return tmp_path
 
 
 def test_samav_control_plane_help_lists_all_subcommands() -> None:
@@ -25,7 +41,11 @@ def test_samav_control_plane_help_lists_all_subcommands() -> None:
         assert subcmd in result.output
 
 
-def test_samav_control_plane_status_dry_run_text_and_json() -> None:
+def test_samav_control_plane_status_dry_run_text_and_json(
+    fake_repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(fake_repo_root)
     text_res = runner.invoke(app, ["control-plane", "status", "--env", "dev", "--dry-run"])
     assert text_res.exit_code == 0, text_res.output
     assert "Control Plane: status (dev)" in text_res.output
@@ -43,7 +63,11 @@ def test_samav_control_plane_status_dry_run_text_and_json() -> None:
     assert payload["details"]["state"] == "dry-run"
 
 
-def test_samav_control_plane_bootstrap_and_tunnel_dry_run_json() -> None:
+def test_samav_control_plane_bootstrap_and_tunnel_dry_run_json(
+    fake_repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(fake_repo_root)
     boot_res = runner.invoke(
         app,
         ["control-plane", "bootstrap", "--region", "us-east-1", "--dry-run", "--format", "json"],
@@ -73,7 +97,11 @@ def test_samav_control_plane_bootstrap_and_tunnel_dry_run_json() -> None:
     assert tunnel_payload["details"]["local_port"] == "5001"
 
 
-def test_samav_control_plane_validation_error_exit_code_2() -> None:
+def test_samav_control_plane_validation_error_exit_code_2(
+    fake_repo_root: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.chdir(fake_repo_root)
     bad_env = runner.invoke(app, ["control-plane", "status", "--env", "staging", "--dry-run"])
     assert bad_env.exit_code == 2
 
