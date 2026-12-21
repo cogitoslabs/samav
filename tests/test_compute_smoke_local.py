@@ -709,7 +709,7 @@ def test_smoke_storage_checks_colab_gdrive_ro_and_aws_s3_probe(
     colab_cfg = load_config(
         ConfigLoadRequest(
             config_dir=resolve_default_config_dir(),
-            overrides=("compute=colab_gpu",),
+            overrides=("compute=colab_gpu", "compute.mount_gdrive_ro=true"),
         )
     )
     assert colab_cfg.compute is not None

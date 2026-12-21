@@ -21,6 +21,7 @@ from samav.config.schema import (
 from samav.errors import ComputeError
 
 _CANONICAL_SPOT_INSTANCE: Final[dict[str, tuple[str, str]]] = {
+    "T4": ("g4dn.xlarge", "T4:1"),
     "L4": ("g6.xlarge", "L4:1"),
     "A10G": ("g5.xlarge", "A10G:1"),
     "L40S": ("g6e.xlarge", "L40S:1"),

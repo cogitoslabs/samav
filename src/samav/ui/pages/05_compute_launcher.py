@@ -24,7 +24,7 @@ _BACKEND_OPTIONS: Final[tuple[ComputeBackendName, ...]] = ("colab", "aws_spot", 
 _REMOTE_BACKENDS: Final[tuple[ComputeBackendName, ...]] = ("colab", "aws_spot")
 _GPU_BY_BACKEND: Final[dict[ComputeBackendName, tuple[GpuType, ...]]] = {
     "colab": ("L4", "T4", "A100"),
-    "aws_spot": ("L4", "A10G", "L40S"),
+    "aws_spot": ("L4", "T4", "A10G", "L40S"),
     "local": ("CPU",),
 }
 _BACKEND_LABELS: Final[dict[ComputeBackendName, str]] = {

@@ -86,7 +86,7 @@ def _make_fake_smoke_tar(tar_path: Path, *, bundle_id: str, backend: str = "cola
 
 def test_hydra_compute_profiles_and_mlflow_param_budget() -> None:
     """Validate colab_gpu, spot_gpu, heavy_gpu profiles and MAX_RUN_PARAMS headroom."""
-    assert len(ComputeConfig.model_fields) == 28
+    assert len(ComputeConfig.model_fields) == 30
 
     for name in ("colab_gpu", "spot_gpu", "heavy_gpu"):
         cfg = _load_profile(name)
@@ -98,7 +98,7 @@ def test_hydra_compute_profiles_and_mlflow_param_budget() -> None:
             assert cfg.compute.mount_gdrive_ro is False
         else:
             assert cfg.compute.backend == "colab"
-            assert cfg.compute.mount_gdrive_ro is True
+            assert cfg.compute.mount_gdrive_ro is False
 
 
 def test_compute_config_guardrail_rejections() -> None:
@@ -362,14 +362,21 @@ def test_colab_dry_run_wsl_paths_usage_and_teardown(tmp_path: Path) -> None:
             return subprocess.CompletedProcess(list(argv), 1, "", "OAuth required")
         return subprocess.CompletedProcess(list(argv), 0, "", "")
 
+    mount_profile = cfg.compute.model_copy(update={"mount_gdrive_ro": True})
+    mount_spec = ComputeJobSpec(
+        job_name="echo-test",
+        command="echo samav-ok",
+        profile=mount_profile,
+        skip_cloud=True,
+    )
     with pytest.raises(ComputeError, match="OAuth"):
         ColabBackend(
             config=cfg,
-            profile=cfg.compute,
+            profile=mount_profile,
             repo_root=Path(__file__).resolve().parents[1],
             data_dir=data_dir,
             runner=_fail_mount_runner,
-        ).submit(spec, dry_run=False)
+        ).submit(mount_spec, dry_run=False)
     assert any("stop" in cmd for cmd in seen_cmds)
     assert any("sessions" in cmd for cmd in seen_cmds)
 
@@ -431,8 +438,10 @@ def test_aws_spot_yaml_security_and_preflight_guards(
     assert job_rc_idx < upload_idx < exit_idx
     assert "PYTHONPATH=/tmp/samav_work/src python3" not in task_doc["run"]
     assert f"SAMAV_GIT_SHA={'a' * 40}" in task_doc["run"]
-    assert sky_doc["aws"]["remote_identity"]["sky-jobs-controller-*"] == "SERVICE_ACCOUNT"
-    assert sky_doc["aws"]["remote_identity"]["*"] == "samav-dev-spot-worker"
+    assert sky_doc["aws"]["remote_identity"] == [
+        {"sky-jobs-controller-*": "SERVICE_ACCOUNT"},
+        {"*": "samav-dev-spot-worker"},
+    ]
     assert sky_doc["jobs"]["controller"]["autostop"]["down"] is True
 
     # Unknown git_sha must NOT be exported to avoid ProvenanceError on remote host
@@ -603,6 +612,11 @@ def test_config_validation_error_on_bad_override() -> None:
 def test_router_inserts_canonical_spot_instance_and_cross_backend_switch() -> None:
     """Router inserts canonical L40S instance when absent and switches cleanly across backends."""
     spot_cfg = _load_profile("spot_gpu")
+    t4_prof = resolve_compute_profile(spot_cfg, backend="aws_spot", gpu_type="T4")
+    assert t4_prof.gpu_type == "T4"
+    assert t4_prof.any_of[0].instance_type == "g4dn.xlarge"
+    assert t4_prof.any_of[0].accelerators == "T4:1"
+
     l40s_prof = resolve_compute_profile(spot_cfg, backend="aws_spot", gpu_type="L40S")
     assert l40s_prof.gpu_type == "L40S"
     assert l40s_prof.any_of[0].instance_type == "g6e.xlarge"
@@ -729,7 +743,7 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Verify managed_job vs ephemeral_cluster CLI args, SKYPILOT_CONFIG, S3 fetch, and dvc_pull."""
+    """Verify managed_job vs ephemeral_cluster CLI args, --config, S3 fetch, and dvc_pull."""
     cfg = _load_profile("spot_gpu")
     assert cfg.compute is not None
     fake_repo = tmp_path / "fake_repo"
@@ -872,7 +886,8 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
             storage_port=storage,
         ).submit(spec, dry_run=False)
         assert captured[0][0][: len(expected_prefix)] == expected_prefix
-        assert captured[0][1] is not None
+        assert "--config" in captured[0][0]
+        assert captured[0][1] is None
         assert len(storage.downloaded_keys) == 1
         assert res.smoke_report_path is not None
         rep = GpuSmokeReport.model_validate_json(res.smoke_report_path.read_text(encoding="utf-8"))
@@ -884,6 +899,7 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
         else:
             assert "--down" in captured[0][0]
             assert "--idle-minutes-to-autostop" in captured[0][0]
+            assert "--retry-until-up" not in captured[0][0]
             assert res.auto_stopped is False
             assert rep.auto_teardown_verified is False
             assert rep.status == "fail"
@@ -1137,3 +1153,28 @@ def test_safe_extract_tarball_rejects_drive_letter_and_corrupt_archive(tmp_path:
             max_file_bytes=1024,
             max_total_bytes=2048,
         )
+
+
+def test_default_colab_runner_forces_utf8_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Prevent Windows cp1252 UnicodeEncodeError/DecodeError when colab exec prints Rich output."""
+    from samav.compute import colab as colab_mod
+
+    captured: dict[str, object] = {}
+
+    def _fake_run(cmd: list[str], **kwargs: object) -> subprocess.CompletedProcess[str]:
+        captured["cmd"] = cmd
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(cmd, 0, "╭─ ok ─╮\n", "")
+
+    monkeypatch.delenv("PYTHONUTF8", raising=False)
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+
+    proc = colab_mod._default_colab_runner(("colab", "exec"), timeout=30)
+    assert proc.returncode == 0
+    assert captured["encoding"] == "utf-8"
+    assert captured["errors"] == "replace"
+    env = captured["env"]
+    assert isinstance(env, dict)
+    assert env["PYTHONUTF8"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"

@@ -4,7 +4,9 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
+import threading
 import uuid
 from pathlib import Path
 from typing import Final, Literal
@@ -74,21 +76,57 @@ def _default_spot_pricing_port() -> SpotPricingPort:
     return AwsSpotPricingAdapter()
 
 
+_MAX_STREAM_TAIL_CHARS: Final[int] = 8192
+
+
 def _default_sky_runner(
     argv: tuple[str, ...],
     *,
     env: dict[str, str],
     timeout: int,
+    stream_output: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(
+        if not stream_output:
+            return subprocess.run(
+                list(argv),
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=timeout,
+            )
+        tail = ""
+        timed_out = threading.Event()
+        with subprocess.Popen(
             list(argv),
             env=env,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
             text=True,
-            check=False,
-            timeout=timeout,
-        )
+            encoding="utf-8",
+            errors="replace",
+            bufsize=1,
+        ) as proc:
+
+            def _on_timeout() -> None:
+                timed_out.set()
+                proc.kill()
+
+            timer = threading.Timer(timeout, _on_timeout)
+            timer.start()
+            try:
+                if proc.stdout is not None:
+                    for line in proc.stdout:
+                        sys.stderr.write(line)
+                        sys.stderr.flush()
+                        tail = (tail + line)[-_MAX_STREAM_TAIL_CHARS:]
+                rc = proc.wait()
+            finally:
+                timer.cancel()
+        if timed_out.is_set():
+            raise subprocess.TimeoutExpired(list(argv), timeout, output=tail)
+        return subprocess.CompletedProcess(list(argv), rc, stdout=tail, stderr="")
     except FileNotFoundError as exc:
         msg = f"Required executable {argv[0]!r} not found on PATH"
         raise ComputeError(msg) from exc
@@ -151,10 +189,10 @@ def render_skypilot_job_yaml(
     if profile.skypilot_mode == "managed_job":
         sky_config: dict[str, object] = {
             "aws": {
-                "remote_identity": {
-                    "sky-jobs-controller-*": "SERVICE_ACCOUNT",
-                    "*": spot_worker_role_name,
-                },
+                "remote_identity": [
+                    {"sky-jobs-controller-*": "SERVICE_ACCOUNT"},
+                    {"*": spot_worker_role_name},
+                ],
             },
             "jobs": {
                 "controller": {
@@ -405,6 +443,7 @@ class AwsSpotBackend:
         *,
         env: dict[str, str] | None = None,
         timeout: int,
+        stream_output: bool = False,
     ) -> subprocess.CompletedProcess[str]:
         full_argv = ("sky", *args)
         active_env = env if env is not None else dict(os.environ)
@@ -415,7 +454,12 @@ class AwsSpotBackend:
                 timeout=timeout,
             )
             return proc
-        return _default_sky_runner(full_argv, env=active_env, timeout=timeout)
+        return _default_sky_runner(
+            full_argv,
+            env=active_env,
+            timeout=timeout,
+            stream_output=stream_output,
+        )
 
     def _pricing(self) -> SpotPricingPort:
         if self._pricing_port is not None:
@@ -612,14 +656,18 @@ class AwsSpotBackend:
             task_yaml_path = tmp_dir / "task.yaml"
             sky_cfg_path.write_text(sky_cfg_yaml, encoding="utf-8")
             task_yaml_path.write_text(task_yaml, encoding="utf-8")
+            # Pass --config instead of SKYPILOT_CONFIG so SkyPilot's auto-started API server
+            # never inherits a temporary config path that is deleted when submit() exits.
             sky_env = dict(os.environ)
-            sky_env["SKYPILOT_CONFIG"] = str(sky_cfg_path)
+            sky_env.pop("SKYPILOT_CONFIG", None)
 
             launch_name = f"samav-{spec.job_name[:20]}-{uuid.uuid4().hex[:6]}"
             if profile.skypilot_mode == "managed_job":
                 launch_args: tuple[str, ...] = (
                     "jobs",
                     "launch",
+                    "--config",
+                    str(sky_cfg_path),
                     "-n",
                     launch_name,
                     "-y",
@@ -628,10 +676,12 @@ class AwsSpotBackend:
             else:
                 launch_args = (
                     "launch",
+                    "--config",
+                    str(sky_cfg_path),
                     "-c",
                     launch_name,
                     "-y",
-                    "--retry-until-up",
+                    *(("--retry-until-up",) if profile.spot_retry_until_up else ()),
                     "--idle-minutes-to-autostop",
                     str(profile.autostop_idle_minutes),
                     "--down",
@@ -639,9 +689,18 @@ class AwsSpotBackend:
                 )
 
             exec_timeout = profile.max_runtime_minutes * 60 + profile.exec_grace_timeout_seconds
-            launch_proc = self._run_sky(launch_args, env=sky_env, timeout=exec_timeout)
+            launch_proc = self._run_sky(
+                launch_args,
+                env=sky_env,
+                timeout=exec_timeout,
+                stream_output=True,
+            )
             exit_code = int(launch_proc.returncode)
             warnings: list[str] = []
+            if exit_code != 0:
+                detail = (launch_proc.stderr or launch_proc.stdout or "").strip()
+                if detail:
+                    warnings.append(f"SkyPilot launch failed (exit {exit_code}): {detail[-600:]}")
 
             active, probe_errors = self._probe_status()
             if probe_errors:

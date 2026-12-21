@@ -666,6 +666,7 @@ class ComputeConfig(BaseModel):
     gdrive_cache_dir: str | None = None
     mount_gdrive_ro: bool = False
     auto_stop_on_exit: Literal[True] = True
+    spot_retry_until_up: bool = False
     max_runtime_minutes: int = Field(ge=1, le=720)
     cloud: Literal["local", "colab", "aws"]
     skypilot_mode: SkyPilotMode | None = None
@@ -690,6 +691,7 @@ class ComputeConfig(BaseModel):
         BeforeValidator(_strict_sequence_to_tuple),
     ]
     cli_probe_timeout_seconds: int = Field(ge=1, le=300)
+    provision_timeout_seconds: int = Field(ge=1, le=900)
     teardown_timeout_seconds: int = Field(ge=1, le=600)
     exec_grace_timeout_seconds: int = Field(ge=1, le=900)
     lock_timeout_seconds: int = Field(ge=1)
@@ -774,8 +776,10 @@ class ComputeConfig(BaseModel):
             if self.cloud != "aws":
                 msg = "aws_spot backend requires cloud='aws'"
                 raise ValueError(msg)
-            if self.gpu_type not in {"L4", "A10G", "L40S"}:
-                msg = f"aws_spot backend supports gpu_type in L4/A10G/L40S, got {self.gpu_type!r}"
+            if self.gpu_type not in {"T4", "L4", "A10G", "L40S"}:
+                msg = (
+                    f"aws_spot backend supports gpu_type in T4/L4/A10G/L40S, got {self.gpu_type!r}"
+                )
                 raise ValueError(msg)
             if self.skypilot_mode is None:
                 msg = "aws_spot backend requires skypilot_mode to be set"

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import uuid
 from pathlib import Path
@@ -83,12 +84,19 @@ def _default_colab_runner(
     argv: tuple[str, ...],
     *,
     timeout: int,
+    interactive: bool = False,
 ) -> subprocess.CompletedProcess[str]:
+    env = dict(os.environ)
+    env.setdefault("PYTHONUTF8", "1")
+    env.setdefault("PYTHONIOENCODING", "utf-8")
     try:
         return subprocess.run(
             list(argv),
-            capture_output=True,
+            env=env,
+            capture_output=not interactive,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             check=False,
             timeout=timeout,
         )
@@ -391,12 +399,18 @@ class ColabBackend:
             return windows_to_wsl_path(path)
         return str(path)
 
-    def _run_cli(self, args: tuple[str, ...], *, timeout: int) -> subprocess.CompletedProcess[str]:
+    def _run_cli(
+        self,
+        args: tuple[str, ...],
+        *,
+        timeout: int,
+        interactive: bool = False,
+    ) -> subprocess.CompletedProcess[str]:
         full_argv = (*self._cli_prefix(), *args)
         if self._runner is not None:
             proc: subprocess.CompletedProcess[str] = self._runner(full_argv, timeout=timeout)
             return proc
-        return _default_colab_runner(full_argv, timeout=timeout)
+        return _default_colab_runner(full_argv, timeout=timeout, interactive=interactive)
 
     def check(self, *, dry_run: bool = False) -> BackendCheckReport:
         remediation = "Run in WSL2: uv tool install google-colab-cli && colab usage"
@@ -519,7 +533,8 @@ class ColabBackend:
             )
             + f"#   {prefix_str} upload -s {planned_session} "
             "<bootstrap.py> /tmp/samav_bootstrap.py\n"
-            f"#   {prefix_str} exec -s {planned_session} -f /tmp/samav_bootstrap.py\n"
+            f"#   {prefix_str} exec -s {planned_session} -f <bootstrap.py> "
+            "--timeout <exec_timeout>\n"
             f"#   {prefix_str} download -s {planned_session} "
             "/tmp/samav_out.tar.gz <local_out.tar.gz>\n"  # noqa: S108
             f"#   {prefix_str} stop -s {planned_session}\n"
@@ -549,10 +564,29 @@ class ColabBackend:
                     auto_stopped=True,
                 )
 
-            new_proc = self._run_cli(
-                ("new", "-s", planned_session, "--gpu", spec.profile.gpu_type),
-                timeout=spec.profile.teardown_timeout_seconds,
-            )
+            if spec.profile.mount_gdrive_ro and self._runner is None and not sys.stdin.isatty():
+                msg = (
+                    "mount_gdrive_ro=true requires an interactive terminal because Google Colab "
+                    "requests Drive OAuth approval per new VM. Run in an interactive terminal "
+                    "or pass -o compute.mount_gdrive_ro=false"
+                )
+                raise ComputeError(msg)
+
+            try:
+                new_proc = self._run_cli(
+                    ("new", "-s", planned_session, "--gpu", spec.profile.gpu_type),
+                    timeout=spec.profile.provision_timeout_seconds,
+                )
+            except BaseException as exc:
+                # Best-effort cleanup in case Colab allocated the VM before client timeout.
+                try:
+                    self._run_cli(
+                        ("stop", "-s", planned_session),
+                        timeout=spec.profile.teardown_timeout_seconds,
+                    )
+                except ComputeError as stop_exc:
+                    exc.add_note(f"Best-effort colab stop after new failure: {stop_exc}")
+                raise
             if new_proc.returncode != 0:
                 detail = (new_proc.stderr or new_proc.stdout or "colab new failed").strip()
                 msg = f"Failed to create Colab session {planned_session!r}: {detail[:400]}"
@@ -568,19 +602,21 @@ class ColabBackend:
                     try:
                         mount_proc = self._run_cli(
                             ("drivemount", "-s", planned_session, "/content/drive"),
-                            timeout=spec.profile.teardown_timeout_seconds,
+                            timeout=spec.profile.provision_timeout_seconds,
+                            interactive=True,
                         )
                     except ComputeError as exc:
                         msg = (
                             f"Colab Drive mount failed/timed out: {exc}. "
-                            "One-time Google Drive OAuth consent required in WSL2 "
-                            "(`colab drivemount`), or pass -o compute.mount_gdrive_ro=false"
+                            "Google Colab requires interactive Drive OAuth approval per new VM; "
+                            "pass -o compute.mount_gdrive_ro=false for unattended runs"
                         )
                         raise ComputeError(msg) from exc
                     if mount_proc.returncode != 0:
                         msg = (
-                            "One-time Google Drive OAuth consent required in WSL2 "
-                            "(`colab drivemount`), or pass -o compute.mount_gdrive_ro=false"
+                            "Colab Drive mount failed. Google Colab requires interactive Drive "
+                            "OAuth approval per new VM; pass -o compute.mount_gdrive_ro=false "
+                            "for unattended runs"
                         )
                         raise ComputeError(msg)
 
@@ -607,10 +643,24 @@ class ColabBackend:
                     spec.profile.max_runtime_minutes * 60 + spec.profile.exec_grace_timeout_seconds
                 )
                 exec_proc = self._run_cli(
-                    ("exec", "-s", planned_session, "-f", "/tmp/samav_bootstrap.py"),  # noqa: S108
+                    (
+                        "exec",
+                        "-s",
+                        planned_session,
+                        "-f",
+                        self._to_cli_path(bootstrap_path),
+                        "--timeout",
+                        str(exec_timeout),
+                    ),
                     timeout=exec_timeout,
                 )
                 exec_exit_code = int(exec_proc.returncode)
+                if exec_exit_code != 0:
+                    exec_detail = (exec_proc.stderr or exec_proc.stdout or "").strip()
+                    if exec_detail:
+                        warnings.append(
+                            f"colab exec failed (exit {exec_exit_code}): {exec_detail[-400:]}"
+                        )
 
                 dl_proc = self._run_cli(
                     (
