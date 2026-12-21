@@ -4,7 +4,12 @@ import shutil
 from pathlib import Path
 
 import pytest
-from streamlit.testing.v1 import AppTest
+
+st_testing = pytest.importorskip("streamlit.testing.v1")
+pytest.importorskip("lightgbm")
+pytest.importorskip("mne")
+pytest.importorskip("neurokit2")
+pytest.importorskip("pyriemann")
 
 PAGE_PATH = (
     Path(__file__).resolve().parents[1]
@@ -27,7 +32,7 @@ def test_ui_classical_baselines_renders_and_runs(
 
     try:
         monkeypatch.setenv("SAMAV_DATA_DIR", synthetic_deap_classical_env.as_posix())
-        at = AppTest.from_file(str(PAGE_PATH), default_timeout=180)
+        at = st_testing.AppTest.from_file(str(PAGE_PATH), default_timeout=180)
         at.run()
         assert not at.exception
         assert any("No classical baseline artifacts found" in el.value for el in at.info)

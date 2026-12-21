@@ -7,6 +7,7 @@ from typing import Literal
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from typer.testing import CliRunner
 
 from samav.baselines.pipeline import (
@@ -19,6 +20,11 @@ from samav.baselines.verifier import BASELINE_SUMMARY_FILENAME, OOF_FILENAME
 from samav.cli.main import app
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.tracking.mlflow_client import MAX_RUN_PARAMS, TrackedRunRecord, _flatten_mapping
+
+pytest.importorskip("lightgbm")
+pytest.importorskip("mne")
+pytest.importorskip("neurokit2")
+pytest.importorskip("pyriemann")
 
 
 class _FakeTrackingBackend:

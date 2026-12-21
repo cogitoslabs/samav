@@ -2,7 +2,6 @@
 
 from pathlib import Path
 
-import neurokit2 as nk
 import numpy as np
 import pytest
 
@@ -13,6 +12,10 @@ from samav.features.cache import extract_or_load_classical_features
 from samav.features.eeg_riemann import extract_eeg_covariance_window
 from samav.features.eeg_spectral import eeg_spectral_column_names, extract_eeg_spectral_window
 from samav.features.peripheral import PERIPHERAL_FEATURE_COLUMNS, extract_peripheral_window
+
+nk = pytest.importorskip("neurokit2")
+pytest.importorskip("mne")
+pytest.importorskip("pyriemann")
 
 
 def _load_baselines_cfg() -> BaselinesConfig:
