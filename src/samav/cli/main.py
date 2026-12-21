@@ -20,6 +20,7 @@ from samav.audit.pipeline import (
     verify_track_ab_report,
 )
 from samav.audit.schemas import AuditVerificationResult, TrackABReport
+from samav.cli.control_plane import control_plane_app
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import SAFE_IDENTIFIER_PATTERN
 from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
@@ -55,6 +56,7 @@ data_app.add_typer(verify_app, name="verify")
 app.add_typer(splits_app, name="splits")
 app.add_typer(audit_app, name="audit")
 app.add_typer(baselines_app, name="baselines")
+app.add_typer(control_plane_app, name="control-plane")
 
 _console = Console()
 _SAFE_DATASET_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)

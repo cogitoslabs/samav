@@ -1,0 +1,13 @@
+CMD: agy --model gemini-4-hydrogen-medium --effort medium --dangerously-skip-permissions -p "/feature doc-review P1-S06"
+
+--- OUTPUT ---
+Completed the documentation review for `P1-S06` ([docs/P1-S06.md](file:///E:/dev/samav/docs/P1-S06.md)) and recorded the results in [.sdlc/doc_review/P1-S06.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S06.md).
+
+**Final Verdict:** `Ready to complete` (0 issues found)
+
+### Checks Verified
+- **Accuracy & Exactness:** Confirmed file paths, module inventories, `BaselinesConfig` (`27` fields in [src/samav/config/schema.py](file:///E:/dev/samav/src/samav/config/schema.py)), CLI options and exit codes in [src/samav/cli/main.py](file:///E:/dev/samav/src/samav/cli/main.py), UI titles/labels/keys/defaults in [src/samav/ui/app.py](file:///E:/dev/samav/src/samav/ui/app.py) and [src/samav/ui/pages/04_classical_baselines.py](file:///E:/dev/samav/src/samav/ui/pages/04_classical_baselines.py), [dvc.yaml](file:///E:/dev/samav/dvc.yaml) stages, [pyproject.toml](file:///E:/dev/samav/pyproject.toml) `biosignal` group, and test counts matching [.sdlc/test_results/P1-S06.md](file:///E:/dev/samav/.sdlc/test_results/P1-S06.md).
+- **Service / Environment Scope:** Confirmed all documented environment variables against [.env.example](file:///E:/dev/samav/.env.example), [configs/paths/local.yaml](file:///E:/dev/samav/configs/paths/local.yaml), [configs/tracking/mlflow.yaml](file:///E:/dev/samav/configs/tracking/mlflow.yaml), [docker/Dockerfile.base](file:///E:/dev/samav/docker/Dockerfile.base), and [.github/workflows/ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+- **Structure, Clarity & Zero-Manual-Lookup:** Confirmed plain-language overview and glossary precede technical details, all steps use copy-pasteable `uv` commands, no manual infra lookups are required, and section ordering matches the template.
+
+STATUS: EXIT 0 (136.8s)
