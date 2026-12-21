@@ -1,0 +1,15 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S07"
+
+--- OUTPUT ---
+Applied all 11 design review fixes (`D-1`–`D-11`) to [P1-S07.md](file:///E:/dev/samav/.specs/features/design/P1-S07.md), marked `acceptance status: accepted` (leaving `action status: open`) in [P1-S07.md](file:///E:/dev/samav/.sdlc/design_review/P1-S07.md), and updated `P1-S07` to `Design Updated` (`2026-12-21`) in [changes.md](file:///E:/dev/samav/.guidelines/changes.md).
+
+### Summary of Rework Updates
+- **Two-Phase Teardown Verification (`D-1`):** `run_smoke_payload()` writes `auto_teardown_verified=True` on `local` and `False` inside remote VMs; `ColabBackend` and `AwsSpotBackend` atomically finalize `gpu_smoke_report.json` under `pipeline_lock` via `finalize_smoke_report_teardown()` after confirming session/worker termination (`verify` fails with exit `1` if unconfirmed).
+- **Secret-Free `aws_spot` Delivery & DVC Setup (`D-2`):** Shared `build_clean_source_archive()` across both remote backends, forbade SkyPilot `workdir:` (mounting only `/tmp/samav_src.tar.gz` via `file_mounts`), added `ObjectStoragePort.download_object`, and updated worker setup to `uv sync --frozen --extra gpu --group mlops` for IAM-authenticated `dvc pull`.
+- **Colab Drive Immutability & OAuth Guardrails (`D-3`):** Reframed Google Drive access as convention-enforced + `chmod -R a-w` `/tmp/samav_cache_ro` local staging (actively probed in `smoke.py`), bounded `colab drivemount` OAuth timeout/error handling, and deferred populating `samav_cache/deap/` to `P1-S08` (non-fatal warning in `P1-S07`).
+- **`SAMAV_SKIP_CLOUD=1` Remote Contract (`D-4`):** Stopped appending `--skip-cloud` to arbitrary `samav` commands; standardized on `SAMAV_SKIP_CLOUD=1` (`resolve_skip_cloud()`) plus a hard guard inside `mlflow_client.mlflow_run()`.
+- **SkyPilot Controller Cost, `PassRole`, & Fallback (`D-5`):** Added `jobs.controller.autostop`, controller-aware `status`/`down --all`, `skypilot_mode: ephemeral_cluster` (`sky launch --down`) fallback, Terraform `spot_worker_passrole_policy_arn`, and `iam:SimulatePrincipalPolicy` pre-flight checks in `AwsSpotBackend.check()`.
+- **Single-Source Config & Anti-Drift GPU Validation (`D-6`, `D-7`):** Removed redundant `accelerators` and `ComputeJobSpec.aws_region="us-east-1"`, made `gdrive_cache_dir` `None` on non-Colab profiles, enforced `any_of[0].accelerators == f"{gpu_type}:1"` + `--gpu` `any_of` rewriting, and moved all timeouts/caps/executable allowlist into `ComputeConfig` (`28` fields $\rightarrow$ `143 <= 256` `MAX_RUN_PARAMS`).
+- **Bounded `RunBundle`, Quote-Aware Command Guard, Spikes & CI Hygiene (`D-8`–`D-11`):** Bounded `RunBundle` collections/keys/metrics and restricted `dvc_targets` to `dvc.yaml`/`.dvc` outputs; reconciled quote-aware POSIX `shlex` tokenization (`uv run` inner-executable check, `-c` forbidden); added `uv lock --check`, temp `--data-dir`, `-o compute.matmul_size=512`, and all negative/concurrency test cases.
+
+STATUS: EXIT 0 (804.7s)

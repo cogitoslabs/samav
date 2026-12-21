@@ -360,6 +360,50 @@ def test_layer_dag_isolation_ast() -> None:
         ):
             assert not _has_prefix(mods, forbidden), f"{base_file} must not import {forbidden}"
 
+    compute_base_mods = _extract_imported_modules(src_root / "compute" / "base.py")
+    for forbidden in (
+        "torch",
+        "pytorch_lightning",
+        "lightning",
+        "sky",
+        "numpy",
+        "pyarrow",
+        "pandas",
+        "sklearn",
+        "hydra",
+        "omegaconf",
+        "boto3",
+        "botocore",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "typer",
+    ):
+        assert not _has_prefix(compute_base_mods, forbidden), (
+            f"compute/base.py must not import {forbidden}"
+        )
+
+    for compute_file in sorted((src_root / "compute").glob("*.py")):
+        mods = _extract_imported_modules(compute_file)
+        for forbidden in (
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "s3fs",
+            "google.cloud",
+            "azure",
+            "mlflow",
+            "sky",
+            "streamlit",
+            "plotly",
+            "typer",
+            "samav.audit",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{compute_file} must not import {forbidden}"
+
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
         for forbidden in (
@@ -512,3 +556,23 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert baselines_schemas_probe.returncode == 0, baselines_schemas_probe.stderr
+
+    compute_schemas_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.compute.base, samav.compute.runtime, samav.cli.main; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'sky' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert compute_schemas_probe.returncode == 0, compute_schemas_probe.stderr

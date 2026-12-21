@@ -72,7 +72,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     root = Path(__file__).resolve().parent.parent
-    spec_path = root / ".specs" / "features" / f"{args.feature}.md"
+    spec_path = root / ".specs" / "features" / "specs" / f"{args.feature}.md"
     current_path = root / ".specs" / "current-feature.md"
     changes_path = root / ".guidelines" / "changes.md"
 

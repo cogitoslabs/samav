@@ -270,6 +270,9 @@ def test_idempotent_s3_sync_with_moto(tmp_path: Path) -> None:
                 self.uploads += 1
                 return self._inner.upload_object_kms(request)
 
+            def download_object(self, request: Any) -> Path:
+                return self._inner.download_object(request)
+
         counting = _CountingStorage(storage)
         adapter2 = DeapAdapter(
             raw_dir=raw_dir,

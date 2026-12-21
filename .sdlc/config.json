@@ -1,33 +1,35 @@
 {
   "agents": {
-    "level1_1": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "level2": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "level3": "agy --model gemini-4-helium-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "level1_2": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\""
+    "level1": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
+    "level2_1": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
+    "level3_1": "agy --model gemini-helium-high --dangerously-skip-permissions -p \"{prompt}\"",
+    "level3_2": "agy --model gemini-helium-xhigh --dangerously-skip-permissions -p \"{prompt}\"",
+    "level2_2": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\""
   },
   "task_agents": {
-    "02_design": "level1_1",
-    "03_design_review": "level1_2",
-    "04a_design_rework": "level1_1",
-    "04b_design_rework_verify": "level1_2",
-    "05_build": "level3",
-    "06a_test": "level3",
-    "06c_test_rework": "level3",
-    "06d_test_rework_verify": "level3",
-    "07_build_review": "level2",
-    "08a_build_rework": "level3",
-    "08b_retest": "level3",
-    "08d_build_rework_verify": "level2",
-    "09_doc": "level3",
-    "10_doc_review": "level3",
-    "11_doc_rework": "level3",
-    "12_doc_rework_verify": "level3"
+    "00_spec_review": "level1",
+    "02_design": "level2_1",
+    "03_design_review": "level2_2",
+    "04a_design_rework": "level2_1",
+    "04b_design_rework_verify": "level2_2",
+    "05_build": "level3_1",
+    "06a_test": "level3_1",
+    "06c_test_rework": "level3_1",
+    "06d_test_rework_verify": "level3_1",
+    "07_build_review": "level3_2",
+    "08a_build_rework": "level3_1",
+    "08b_retest": "level3_1",
+    "08d_build_rework_verify": "level3_2",
+    "09_doc": "level3_1",
+    "10_doc_review": "level3_2",
+    "11_doc_rework": "level3_1",
+    "12_doc_rework_verify": "level3_2"
   },
   "load_cmd": "python .sdlc/load_feature.py {feature}",
   "test_cmd": "uv run ruff check . && uv run mypy && uv run pytest",
   "timeout_sec": 3600,
   "enable_git_checkpoints": true,
-  "start_step": "01_load",
+  "start_step": "00_spec_review",
   "paths": {
     "state_root_dir": ".sdlc/state/{feature}",
     "log_dir": ".sdlc/logs/{feature}",
@@ -37,6 +39,7 @@
     "doc_review_file": ".sdlc/doc_review/{feature}.md"
   },
   "prompts": {
+    "00_spec_review": "/feature spec-review {feature}",
     "02_design": "/feature design {feature}",
     "03_design_review": "/feature design-review {feature}",
     "04a_design_rework": "/feature design-rework {feature}",
@@ -55,6 +58,11 @@
     "12_doc_rework_verify": "/feature doc-rework-verify {feature}"
   },
   "steps": {
+    "00_spec_review": {
+      "phase": "Phase 0: Spec Review",
+      "flag": "spec_reviewed",
+      "next": "01_load"
+    },
     "01_load": {
       "phase": "Phase 1: Design",
       "cmd": "load_cmd",

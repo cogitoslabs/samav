@@ -1,0 +1,21 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S07"
+
+--- OUTPUT ---
+Design verified, so P1-S07 is ready for build. All 11 review items (D-1 to D-11) are now closed and none are open. I updated the status column and the verdict in [P1-S07.md](file:///E:/dev/samav/.sdlc/design_review/P1-S07.md).
+
+The design spec is untracked in git, so `git diff` showed no changes. I checked it directly against each review item instead, using text searches of the spec.
+
+I confirmed the main fixes are written into the design:
+- **D-1:** The backend rewrites the smoke report with the observed teardown result after the runtime stops.
+- **D-2:** Both remote backends share one code-delivery path. The SkyPilot job YAML never uses `workdir:`, and the worker setup installs the `mlops` group so DVC is available.
+- **D-3:** Drive access is described as convention-enforced read-only. The cache is staged to a `chmod a-w` copy, and a write probe checks it. Populating the Drive cache is handled in the spec's acceptance criterion, not by a new `stage-cache` command. This is the one item where I went with the spec's wording over the review's suggestion.
+- **D-4:** `SAMAV_SKIP_CLOUD=1` is exported on the remote VM, and `--skip-cloud` is no longer appended to commands that lack it.
+- **D-5:** The SkyPilot controller's cost and autostop are accounted for. An ephemeral-cluster fallback exists, and `iam:PassRole` readiness is checked.
+- **D-6:** GPU fields are derived from one source, and the cache path is empty on non-Colab profiles.
+- **D-7:** Limits and the executable allowlist live in `ComputeConfig`. The `us-east-1` default is removed from the shared Python schema. The `spot_gpu.yaml` profile still sets `aws_region: us-east-1` at line 195 of the design spec.
+- **D-8:** `run_bundle.json` contents are bounded and validated.
+- **D-9:** The command guard is one reconciled rule that forbids `python -c`.
+- **D-10:** The PyTorch lockfile spikes are listed, and `uv lock --check` is in CI.
+- **D-11:** CI uses a temp directory and `compute.matmul_size=512`.
+
+STATUS: EXIT 0 (86.5s)

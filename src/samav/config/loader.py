@@ -1,5 +1,6 @@
 """Safe YAML pre-checks and Hydra composition backed by strict Pydantic v2."""
 
+import os
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -151,6 +152,14 @@ def load_config(request: ConfigLoadRequest) -> SamavConfig:
         normalized_mapping[key] = value
 
     return validate_config_mapping(normalized_mapping)
+
+
+def resolve_skip_cloud(cli_flag: bool) -> bool:
+    """Return True when cli_flag is set or SAMAV_SKIP_CLOUD env var is truthy."""
+    if cli_flag:
+        return True
+    raw_env = os.environ.get("SAMAV_SKIP_CLOUD", "").strip().lower()
+    return raw_env in {"1", "true", "yes"}
 
 
 def resolve_default_config_dir() -> Path:

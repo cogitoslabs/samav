@@ -7,7 +7,7 @@ trigger: always_on
 - `.specs/Solution Specificaiton.md` (read relevant sections only; avoid full re-reads)
 - `.specs/Phase 1 Implementation Plan.md`
 - `.specs/coding-standards.md`
-- `.specs/features/` (functional specs) & `.specs/features/design/` (design specs)
+- `.specs/features/` (raw/input specs), `.specs/features/specs/` (reviewed functional specs) & `.specs/features/design/` (design specs)
 - `.specs/current-feature.md` & `.guidelines/changes.md`
 
 ## Core Rules

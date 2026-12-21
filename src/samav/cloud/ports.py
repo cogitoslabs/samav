@@ -127,6 +127,18 @@ class S3ObjectUploadRequest(BaseModel):
     max_bytes: int = Field(ge=1)
 
 
+class S3ObjectDownloadRequest(BaseModel):
+    """Validated specification for a bounded S3 object download."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    bucket: str = Field(min_length=3, max_length=63)
+    key: str = Field(min_length=1, max_length=512)
+    dest_path: StrictPath
+    region: str = Field(pattern=r"^[a-z]{2}-[a-z]+-[0-9]$")
+    max_bytes: int = Field(ge=1)
+
+
 class ObjectStoragePort(Protocol):
     """Vendor-agnostic boundary for checksummed, encrypted object storage."""
 
@@ -139,3 +151,48 @@ class ObjectStoragePort(Protocol):
     ) -> str | None: ...
 
     def upload_object_kms(self, request: S3ObjectUploadRequest) -> str: ...
+
+    def download_object(self, request: S3ObjectDownloadRequest) -> StrictPath: ...
+
+
+class SpotPriceQuote(BaseModel):
+    """Latest observed EC2 Spot price quote for an instance type."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    instance_type: str
+    availability_zone: str
+    spot_price_usd_per_hour: float = Field(ge=0.0)
+    timestamp_iso: str
+
+
+class SpotIamCheckResult(BaseModel):
+    """Pre-flight IAM readiness check result for AWS Spot worker provisioning."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    role_name: str
+    instance_profile_exists: bool
+    pass_role_allowed: bool | None = None
+    run_instances_allowed: bool | None = None
+    controller_pass_role_allowed: bool | None = None
+    detail: str
+
+
+class SpotPricingPort(Protocol):
+    """Vendor-agnostic boundary for EC2 Spot pricing and IAM PassRole readiness."""
+
+    def get_latest_spot_prices(
+        self,
+        region: str,
+        instance_types: tuple[str, ...],
+    ) -> tuple[SpotPriceQuote, ...]: ...
+
+    def verify_spot_iam_readiness(
+        self,
+        region: str,
+        role_name: str,
+        *,
+        check_controller_role: bool = False,
+        controller_role_name: str = "skypilot-v1",
+    ) -> SpotIamCheckResult: ...

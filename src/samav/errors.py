@@ -51,3 +51,7 @@ class FeatureExtractionError(SamavError):
 
 class BaselineError(SamavError):
     """Raised when classical baseline training, verification, or tracking fails."""
+
+
+class ComputeError(SamavError):
+    """Raised when ephemeral GPU compute orchestration, validation, or sync fails."""

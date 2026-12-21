@@ -3,6 +3,7 @@
 import json
 import logging
 import math
+import os
 import re
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -30,7 +31,7 @@ from samav.utils.provenance import get_git_sha, hash_config, is_git_dirty
 
 logger = logging.getLogger(__name__)
 
-MAX_RUN_PARAMS: Final[int] = 128
+MAX_RUN_PARAMS: Final[int] = 256
 MAX_PARAM_VALUE_LENGTH: Final[int] = 500
 MAX_ARTIFACT_BYTES: Final[int] = 100 * 1024 * 1024
 RESERVED_PROVENANCE_TAGS: Final[frozenset[str]] = frozenset(
@@ -337,6 +338,10 @@ def mlflow_run(
     backend: TrackingBackend | None = None,
 ) -> Iterator[TrackedRunHandle]:
     """Open a provenance-tagged MLflow run, upload resolved config, and finalize status."""
+    if os.environ.get("SAMAV_SKIP_CLOUD", "").strip().lower() in {"1", "true", "yes"}:
+        msg = "mlflow_run blocked because SAMAV_SKIP_CLOUD=1 is set in the environment"
+        raise TrackingError(msg)
+
     effective_tracking = request.tracking or request.config.tracking
     if effective_tracking is None:
         msg = "TrackingConfig is required via request.tracking or request.config.tracking"

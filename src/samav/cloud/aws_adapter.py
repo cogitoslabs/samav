@@ -4,8 +4,11 @@ This is the ONLY module in ``src/`` permitted to import ``boto3`` or ``botocore`
 """
 
 import math
+import os
 import time
 from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import boto3
@@ -18,7 +21,10 @@ from samav.cloud.ports import (
     InstanceRef,
     InstanceState,
     InstanceStatus,
+    S3ObjectDownloadRequest,
     S3ObjectUploadRequest,
+    SpotIamCheckResult,
+    SpotPriceQuote,
     SsmCommandRequest,
     SsmCommandResult,
     SsmCommandState,
@@ -27,6 +33,7 @@ from samav.errors import CloudInfraError
 
 if TYPE_CHECKING:
     from types_boto3_ec2.client import EC2Client
+    from types_boto3_iam.client import IAMClient
     from types_boto3_s3.client import S3Client
     from types_boto3_ssm.client import SSMClient
 
@@ -326,3 +333,221 @@ class AwsObjectStorageAdapter:
             raise CloudInfraError(msg) from exc
 
         return f"s3://{request.bucket}/{request.key}"
+
+    def download_object(self, request: S3ObjectDownloadRequest) -> Path:
+        """Download an S3 object safely with pre-flight ContentLength size bounds."""
+        s3 = self._s3(request.region)
+        try:
+            head_resp = s3.head_object(Bucket=request.bucket, Key=request.key)
+            content_length = int(head_resp.get("ContentLength", 0))
+        except (ClientError, BotoCoreError, ValueError, TypeError) as exc:
+            msg = f"Failed to head s3://{request.bucket}/{request.key} in {request.region}: {exc}"
+            raise CloudInfraError(msg) from exc
+
+        if content_length > request.max_bytes:
+            msg = (
+                f"Remote object s3://{request.bucket}/{request.key} exceeds max_bytes "
+                f"({content_length} > {request.max_bytes})"
+            )
+            raise CloudInfraError(msg)
+
+        dest = request.dest_path
+        if dest.is_symlink():
+            msg = f"Refusing symlink download destination: {dest}"
+            raise CloudInfraError(msg)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path = dest.with_name(f"{dest.name}.tmp")
+        try:
+            s3.download_file(
+                Bucket=request.bucket,
+                Key=request.key,
+                Filename=str(tmp_path),
+            )
+            actual_size = tmp_path.stat().st_size
+            if actual_size > request.max_bytes:
+                tmp_path.unlink(missing_ok=True)
+                msg = (
+                    f"Downloaded object s3://{request.bucket}/{request.key} exceeds max_bytes "
+                    f"({actual_size} > {request.max_bytes})"
+                )
+                raise CloudInfraError(msg)
+            os.replace(tmp_path, dest)
+        except CloudInfraError:
+            raise
+        except (ClientError, BotoCoreError, OSError) as exc:
+            tmp_path.unlink(missing_ok=True)
+            msg = f"Failed to download s3://{request.bucket}/{request.key}: {exc}"
+            raise CloudInfraError(msg) from exc
+
+        return dest
+
+
+def _simulate_policy_action(
+    iam: "IAMClient",
+    *,
+    policy_source_arn: str,
+    action_names: list[str],
+    resource_arns: list[str],
+) -> dict[str, bool] | None:
+    """Return {action: allowed} via simulate_principal_policy, or None if unauthorized."""
+    try:
+        resp = iam.simulate_principal_policy(
+            PolicySourceArn=policy_source_arn,
+            ActionNames=action_names,
+            ResourceArns=resource_arns,
+        )
+    except (ClientError, BotoCoreError):
+        return None
+
+    results: dict[str, bool] = {}
+    for entry in resp.get("EvaluationResults", []):
+        action = entry.get("EvalActionName")
+        decision = entry.get("EvalDecision")
+        if isinstance(action, str):
+            results[action] = decision == "allowed"
+    return results
+
+
+class AwsSpotPricingAdapter:
+    """AWS boto3 implementation of SpotPricingPort for pricing and IAM readiness."""
+
+    def _ec2(self, region: str) -> "EC2Client":
+        return boto3.client("ec2", region_name=region)
+
+    def _iam(self) -> "IAMClient":
+        return boto3.client("iam")
+
+    def get_latest_spot_prices(
+        self,
+        region: str,
+        instance_types: tuple[str, ...],
+    ) -> tuple[SpotPriceQuote, ...]:
+        """Return the latest Linux/UNIX Spot price per requested instance type."""
+        if not instance_types:
+            return ()
+        try:
+            resp = self._ec2(region).describe_spot_price_history(
+                Filters=[
+                    {"Name": "instance-type", "Values": list(instance_types)},
+                    {"Name": "product-description", "Values": ["Linux/UNIX"]},
+                ],
+                StartTime=datetime.now(tz=UTC),
+            )
+        except (ClientError, BotoCoreError) as exc:
+            msg = f"Failed to query Spot price history in {region}: {exc}"
+            raise CloudInfraError(msg) from exc
+
+        best_by_type: dict[str, SpotPriceQuote] = {}
+        for item in resp.get("SpotPriceHistory", []):
+            inst_type = item.get("InstanceType")
+            az = item.get("AvailabilityZone")
+            raw_price = item.get("SpotPrice")
+            raw_ts = item.get("Timestamp")
+            if not (isinstance(inst_type, str) and isinstance(az, str) and raw_price is not None):
+                continue
+            try:
+                price_val = float(raw_price)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(price_val) or price_val < 0.0:
+                continue
+            ts_iso = raw_ts.isoformat() if raw_ts is not None else ""
+            quote = SpotPriceQuote(
+                instance_type=inst_type,
+                availability_zone=az,
+                spot_price_usd_per_hour=price_val,
+                timestamp_iso=ts_iso,
+            )
+            existing = best_by_type.get(inst_type)
+            if existing is None or quote.spot_price_usd_per_hour < existing.spot_price_usd_per_hour:
+                best_by_type[inst_type] = quote
+
+        return tuple(best_by_type[t] for t in sorted(best_by_type))
+
+    def verify_spot_iam_readiness(
+        self,
+        region: str,
+        role_name: str,
+        *,
+        check_controller_role: bool = False,
+        controller_role_name: str = "skypilot-v1",
+    ) -> SpotIamCheckResult:
+        """Verify Spot worker instance profile exists and simulate iam:PassRole readiness."""
+        del region
+        iam = self._iam()
+        instance_profile_exists = False
+        role_arn: str | None = None
+        notes: list[str] = []
+
+        try:
+            profile_resp = iam.get_instance_profile(InstanceProfileName=role_name)
+            instance_profile_exists = bool(profile_resp.get("InstanceProfile", {}).get("Arn"))
+            role_resp = iam.get_role(RoleName=role_name)
+            raw_role_arn = role_resp.get("Role", {}).get("Arn")
+            role_arn = raw_role_arn if isinstance(raw_role_arn, str) else None
+        except ClientError as exc:
+            code = str(exc.response.get("Error", {}).get("Code", ""))
+            notes.append(f"Instance profile/role check returned {code or 'ClientError'}")
+        except BotoCoreError as exc:
+            notes.append(f"Instance profile/role check failed: {exc}")
+
+        pass_role_allowed: bool | None = None
+        run_instances_allowed: bool | None = None
+        controller_pass_role_allowed: bool | None = None
+
+        if role_arn is not None:
+            try:
+                caller_arn = str(boto3.client("sts").get_caller_identity().get("Arn", ""))
+            except (ClientError, BotoCoreError):
+                caller_arn = ""
+
+            if caller_arn and ":assumed-role/" not in caller_arn:
+                pass_res = _simulate_policy_action(
+                    iam,
+                    policy_source_arn=caller_arn,
+                    action_names=["iam:PassRole"],
+                    resource_arns=[role_arn],
+                )
+                if pass_res is not None:
+                    pass_role_allowed = pass_res.get("iam:PassRole")
+                run_res = _simulate_policy_action(
+                    iam,
+                    policy_source_arn=caller_arn,
+                    action_names=["ec2:RunInstances"],
+                    resource_arns=["*"],
+                )
+                if run_res is not None:
+                    run_instances_allowed = run_res.get("ec2:RunInstances")
+
+            if check_controller_role:
+                try:
+                    ctrl_resp = iam.get_role(RoleName=controller_role_name)
+                    ctrl_arn = ctrl_resp.get("Role", {}).get("Arn")
+                except (ClientError, BotoCoreError):
+                    ctrl_arn = None
+                    notes.append(f"Controller role {controller_role_name!r} not found")
+                if isinstance(ctrl_arn, str) and ctrl_arn:
+                    ctrl_res = _simulate_policy_action(
+                        iam,
+                        policy_source_arn=ctrl_arn,
+                        action_names=["iam:PassRole"],
+                        resource_arns=[role_arn],
+                    )
+                    if ctrl_res is not None:
+                        controller_pass_role_allowed = ctrl_res.get("iam:PassRole")
+                        if controller_pass_role_allowed is False:
+                            notes.append(
+                                f"Controller role {controller_role_name!r} lacks iam:PassRole "
+                                f"on {role_name!r}; attach spot_worker_passrole_policy_arn or "
+                                "use skypilot_mode=ephemeral_cluster"
+                            )
+
+        detail = "; ".join(notes) if notes else "Spot IAM check completed"
+        return SpotIamCheckResult(
+            role_name=role_name,
+            instance_profile_exists=instance_profile_exists,
+            pass_role_allowed=pass_role_allowed,
+            run_instances_allowed=run_instances_allowed,
+            controller_pass_role_allowed=controller_pass_role_allowed,
+            detail=detail,
+        )

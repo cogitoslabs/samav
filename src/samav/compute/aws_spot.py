@@ -1,0 +1,767 @@
+"""AwsSpotBackend orchestrating SkyPilot Spot GPU jobs with secret-free packaging."""
+
+import os
+import shlex
+import shutil
+import subprocess
+import tempfile
+import uuid
+from pathlib import Path
+from typing import Final, Literal
+
+import yaml
+
+from samav.cloud.control_plane import default_command_runner, read_terraform_outputs
+from samav.cloud.ports import (
+    ObjectStoragePort,
+    S3ObjectDownloadRequest,
+    SpotPricingPort,
+)
+from samav.compute.base import (
+    BackendCheckReport,
+    ComputeJobSpec,
+    ComputeSubmitResult,
+    RuntimeJobRecord,
+    SyncResult,
+    TeardownResult,
+)
+from samav.compute.runtime import (
+    ProcessRunner,
+    build_clean_source_archive,
+    safe_extract_tarball,
+    tokenize_safe_job_command,
+)
+from samav.compute.smoke import finalize_smoke_report_teardown
+from samav.compute.sync import SMOKE_REPORT_FILENAME, sync_pending_bundles, sync_run_bundle
+from samav.config.loader import resolve_skip_cloud
+from samav.config.schema import ComputeBackendName, ComputeConfig, SamavConfig
+from samav.errors import CloudInfraError, ComputeError, ConfigValidationError
+from samav.utils.provenance import get_git_sha
+
+_DRY_RUN_ROLE: Final[str] = "samav-dev-spot-worker"
+_DRY_RUN_BUCKET: Final[str] = "samav-mlops-dry-run-placeholder"
+_DRY_RUN_KMS_ARN: Final[str] = (
+    "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000"
+)
+
+
+def _default_object_storage_port() -> ObjectStoragePort:
+    from samav.cloud.aws_adapter import AwsObjectStorageAdapter
+
+    return AwsObjectStorageAdapter()
+
+
+def _default_spot_pricing_port() -> SpotPricingPort:
+    from samav.cloud.aws_adapter import AwsSpotPricingAdapter
+
+    return AwsSpotPricingAdapter()
+
+
+def _default_sky_runner(
+    argv: tuple[str, ...],
+    *,
+    env: dict[str, str],
+    timeout: int,
+) -> subprocess.CompletedProcess[str]:
+    try:
+        return subprocess.run(
+            list(argv),
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=timeout,
+        )
+    except FileNotFoundError as exc:
+        msg = f"Required executable {argv[0]!r} not found on PATH"
+        raise ComputeError(msg) from exc
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        msg = f"SkyPilot CLI command failed ({' '.join(argv[:3])}): {exc}"
+        raise ComputeError(msg) from exc
+
+
+def parse_sky_records(stdout: str, *, source: str) -> list[RuntimeJobRecord]:
+    """Parse `sky jobs queue` or `sky status` stdout into RuntimeJobRecord entries."""
+    records: list[RuntimeJobRecord] = []
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if (
+            not line
+            or line.startswith(("-", "ID ", "NAME ", "No ", "Managed "))
+            or "Clusters" in line
+        ):
+            continue
+        parts = line.split()
+        entry_id = parts[0]
+        entry_name = parts[1] if len(parts) > 1 else entry_id
+        status = parts[2] if len(parts) > 2 else "UNKNOWN"
+        note = None
+        if "sky-jobs-controller" in line:
+            note = "SkyPilot managed-jobs controller CPU VM (subject to controller autostop)"
+        records.append(
+            RuntimeJobRecord(
+                backend="aws_spot",
+                runtime_id=entry_id,
+                name=entry_name,
+                status=status,
+                gpu_or_instance=source,
+                note=note,
+            )
+        )
+    return records
+
+
+def render_skypilot_job_yaml(
+    spec: ComputeJobSpec,
+    *,
+    archive_local_path: Path,
+    spot_worker_role_name: str,
+    mlops_bucket_name: str,
+    kms_key_arn: str,
+    aws_region: str,
+    git_sha: str,
+    bundle_id: str,
+) -> tuple[str, str]:
+    """Render (sky_config_yaml, task_yaml) with zero workdir/secret mounts."""
+    profile = spec.profile
+    argv = tokenize_safe_job_command(
+        spec.command,
+        allowed_executables=profile.allowed_executables,
+    )
+
+    if profile.skypilot_mode == "managed_job":
+        sky_config: dict[str, object] = {
+            "aws": {
+                "remote_identity": {
+                    "sky-jobs-controller-*": "SERVICE_ACCOUNT",
+                    "*": spot_worker_role_name,
+                },
+            },
+            "jobs": {
+                "controller": {
+                    "autostop": {
+                        "idle_minutes": profile.autostop_idle_minutes,
+                        "down": True,
+                    },
+                },
+            },
+        }
+    else:
+        sky_config = {
+            "aws": {
+                "remote_identity": spot_worker_role_name,
+            },
+        }
+
+    any_of_entries = [
+        {
+            "instance_type": item.instance_type,
+            "accelerators": item.accelerators,
+            "use_spot": True,
+        }
+        for item in profile.any_of
+    ]
+
+    dvc_pull_lines: list[str] = []
+    if spec.dvc_pull_targets:
+        quoted_pull = " ".join(shlex.quote(t) for t in spec.dvc_pull_targets)
+        dvc_pull_lines.append(f"uv run --frozen --group mlops dvc pull -- {quoted_pull}")
+
+    upload_script = "uv run --frozen --no-sync python -c " + shlex.quote(
+        "import os, tarfile\n"
+        "from pathlib import Path\n"
+        "from samav.cloud.aws_adapter import AwsObjectStorageAdapter\n"
+        "from samav.cloud.ports import S3ObjectUploadRequest\n"
+        "from samav.data.adapters.deap import compute_sha256\n"
+        "data_dir = Path('/tmp/samav_work/data')\n"
+        f"compute_dir = data_dir / {profile.compute_subdir!r}\n"
+        "out_tar = Path('/tmp/samav_out.tar.gz')\n"
+        "with tarfile.open(out_tar, 'w:gz') as tf:\n"
+        "    if compute_dir.is_dir():\n"
+        "        for p in sorted(compute_dir.rglob('*')):\n"
+        "            if p.is_file() and not p.is_symlink():\n"
+        "                tf.add(p, arcname=p.relative_to(data_dir).as_posix())\n"
+        f"    for rel in {list(spec.output_rel_paths)!r}:\n"
+        "        cand = data_dir / rel\n"
+        "        if cand.is_file() and not cand.is_symlink():\n"
+        "            tf.add(cand, arcname=rel)\n"
+        "adapter = AwsObjectStorageAdapter()\n"
+        f"bucket = {mlops_bucket_name!r}\n"
+        f"kms = {kms_key_arn!r}\n"
+        f"region = {aws_region!r}\n"
+        f"prefix = 'compute-runs/{bundle_id}'\n"
+        f"max_b = {profile.max_bundle_bytes}\n"
+        "adapter.upload_object_kms(S3ObjectUploadRequest("
+        "bucket=bucket, key=f'{prefix}/out.tar.gz', kms_key_arn=kms, "
+        "local_path=out_tar, sha256=compute_sha256(out_tar), "
+        "region=region, max_bytes=max_b))\n"
+    )
+
+    exec_python = "python3 -c " + shlex.quote(
+        "import os, subprocess; "
+        "env = dict(os.environ); env['SAMAV_SKIP_CLOUD'] = '1'; "
+        f"raise SystemExit(subprocess.run({list(argv)!r}, cwd='/tmp/samav_work', "
+        "env=env, shell=False, check=False).returncode)"
+    )
+
+    run_lines = [
+        "set -euo pipefail",
+        "export SAMAV_SKIP_CLOUD=1",
+        f"export SAMAV_GIT_SHA={shlex.quote(git_sha)}",
+        f"export SAMAV_MLOPS_BUCKET={shlex.quote(mlops_bucket_name)}",
+        f"export SAMAV_KMS_KEY_ARN={shlex.quote(kms_key_arn)}",
+        f"export SAMAV_AWS_REGION={shlex.quote(aws_region)}",
+        "cd /tmp/samav_work",
+        *dvc_pull_lines,
+        exec_python,
+        upload_script,
+    ]
+
+    setup_cmd = "\n".join(
+        [
+            "set -euo pipefail",
+            "rm -rf /tmp/samav_work && mkdir -p /tmp/samav_work",
+            "tar -xzf /tmp/samav_src.tar.gz -C /tmp/samav_work",
+            "command -v uv >/dev/null 2>&1 || python3 -m pip install -q uv",
+            "cd /tmp/samav_work",
+            "uv python install 3.12",
+            "uv sync --frozen --extra gpu --group mlops --python 3.12",
+        ]
+    )
+
+    task_doc: dict[str, object] = {
+        "name": f"samav-{spec.job_name}",
+        "resources": {
+            "cloud": "aws",
+            "region": aws_region,
+            "use_spot": True,
+            "autostop": {
+                "idle_minutes": profile.autostop_idle_minutes,
+                "down": True,
+            },
+            "any_of": any_of_entries,
+        },
+        "file_mounts": {
+            "/tmp/samav_src.tar.gz": str(archive_local_path),  # noqa: S108
+        },
+        "envs": {
+            "SAMAV_SKIP_CLOUD": "1",
+            "SAMAV_ENV": spec.env,
+            "SAMAV_BUNDLE_ID": bundle_id,
+        },
+        "setup": setup_cmd,
+        "run": "\n".join(run_lines),
+    }
+
+    sky_cfg_yaml = yaml.safe_dump(sky_config, sort_keys=False)
+    task_yaml = yaml.safe_dump(task_doc, sort_keys=False)
+    return sky_cfg_yaml, task_yaml
+
+
+class AwsSpotBackend:
+    """AWS Spot GPU backend via SkyPilot Managed Jobs or ephemeral cluster fallback."""
+
+    def __init__(
+        self,
+        *,
+        config: SamavConfig,
+        profile: ComputeConfig,
+        repo_root: Path,
+        data_dir: Path | None = None,
+        env: str = "dev",
+        runner: ProcessRunner | None = None,
+        storage_port: ObjectStoragePort | None = None,
+        pricing_port: SpotPricingPort | None = None,
+    ) -> None:
+        self._config = config
+        self._profile = profile
+        self._repo_root = repo_root.resolve()
+        self._data_dir = (data_dir if data_dir is not None else config.paths.data_dir).resolve()
+        self._env = env
+        self._runner = runner
+        self._storage_port = storage_port
+        self._pricing_port = pricing_port
+
+    @property
+    def name(self) -> ComputeBackendName:
+        return "aws_spot"
+
+    def _resolve_infra(
+        self,
+        *,
+        env: str,
+        override_region: str | None,
+        dry_run: bool,
+    ) -> dict[str, str]:
+        stack_dir = self._repo_root / "infra" / "envs" / env
+        tf_outputs: dict[str, str] = {}
+        if stack_dir.is_dir():
+            try:
+                tf_outputs = read_terraform_outputs(
+                    stack_dir,
+                    runner=default_command_runner,
+                    allow_empty_in_dry_run=dry_run,
+                )
+            except (CloudInfraError, ConfigValidationError):
+                if not dry_run:
+                    raise
+        resolved_region = (
+            override_region or tf_outputs.get("aws_region") or self._profile.aws_region
+        )
+        if resolved_region is None:
+            msg = "AWS region could not be resolved from --region, Terraform, or ComputeConfig"
+            raise ComputeError(msg)
+        return {
+            "aws_region": resolved_region,
+            "mlops_bucket_name": tf_outputs.get("mlops_bucket_name", _DRY_RUN_BUCKET),
+            "kms_key_arn": tf_outputs.get("kms_key_arn", _DRY_RUN_KMS_ARN),
+            "spot_worker_role_name": tf_outputs.get(
+                "spot_worker_role_name",
+                f"samav-{env}-spot-worker" if dry_run else "",
+            ),
+            "spot_worker_passrole_policy_arn": tf_outputs.get(
+                "spot_worker_passrole_policy_arn",
+                "",
+            ),
+        }
+
+    def _run_sky(
+        self,
+        args: tuple[str, ...],
+        *,
+        env: dict[str, str] | None = None,
+        timeout: int,
+    ) -> subprocess.CompletedProcess[str]:
+        full_argv = ("sky", *args)
+        active_env = env if env is not None else dict(os.environ)
+        if self._runner is not None:
+            proc: subprocess.CompletedProcess[str] = self._runner(
+                full_argv,
+                env=active_env,
+                timeout=timeout,
+            )
+            return proc
+        return _default_sky_runner(full_argv, env=active_env, timeout=timeout)
+
+    def _pricing(self) -> SpotPricingPort:
+        if self._pricing_port is not None:
+            return self._pricing_port
+        return _default_spot_pricing_port()
+
+    def _storage(self) -> ObjectStoragePort:
+        if self._storage_port is not None:
+            return self._storage_port
+        return _default_object_storage_port()
+
+    def check(self, *, dry_run: bool = False) -> BackendCheckReport:
+        remediation = "In WSL2/Linux: uv sync --extra gpu (or uv tool install 'skypilot[aws]')"
+        cli_ok = shutil.which("sky") is not None
+        if dry_run:
+            return BackendCheckReport(
+                backend="aws_spot",
+                status="ok",
+                cli_available=cli_ok,
+                hourly_cost_cap_usd=self._profile.max_hourly_cost_usd,
+                detail="AWS Spot dry-run check (live IAM/Spot pricing skipped)",
+                remediation=remediation,
+            )
+
+        warnings: list[str] = []
+        if not cli_ok and self._runner is None:
+            return BackendCheckReport(
+                backend="aws_spot",
+                status="unconfigured",
+                cli_available=False,
+                hourly_cost_cap_usd=self._profile.max_hourly_cost_usd,
+                detail="SkyPilot `sky` CLI not found on PATH",
+                remediation=remediation,
+            )
+
+        try:
+            infra = self._resolve_infra(env=self._env, override_region=None, dry_run=False)
+        except (CloudInfraError, ConfigValidationError, ComputeError) as exc:
+            return BackendCheckReport(
+                backend="aws_spot",
+                status="unconfigured",
+                cli_available=cli_ok,
+                hourly_cost_cap_usd=self._profile.max_hourly_cost_usd,
+                detail=f"Terraform outputs unavailable: {exc}",
+                remediation=f"Run: uv run samav control-plane apply --env {self._env}",
+            )
+
+        role_name = infra["spot_worker_role_name"]
+        if not role_name:
+            return BackendCheckReport(
+                backend="aws_spot",
+                status="unconfigured",
+                cli_available=cli_ok,
+                iam_ready=False,
+                hourly_cost_cap_usd=self._profile.max_hourly_cost_usd,
+                detail="Terraform output spot_worker_role_name is missing",
+                remediation=f"Run: uv run samav control-plane apply --env {self._env}",
+            )
+
+        pricing = self._pricing()
+        iam_check = pricing.verify_spot_iam_readiness(
+            infra["aws_region"],
+            role_name,
+            check_controller_role=self._profile.skypilot_mode == "managed_job",
+        )
+        iam_ready = iam_check.instance_profile_exists and (iam_check.pass_role_allowed is not False)
+        if iam_check.controller_pass_role_allowed is False:
+            warnings.append(iam_check.detail)
+        if self._profile.skypilot_mode == "managed_job":
+            warnings.append(
+                "managed_job mode uses a lightweight CPU sky-jobs-controller-* VM "
+                f"(autostop {self._profile.autostop_idle_minutes}m idle -> down); "
+                "use -o compute.skypilot_mode=ephemeral_cluster for zero controller VM"
+            )
+
+        instance_types = tuple(item.instance_type for item in self._profile.any_of)
+        spot_prices: dict[str, float] = {}
+        try:
+            quotes = pricing.get_latest_spot_prices(infra["aws_region"], instance_types)
+            spot_prices = {q.instance_type: q.spot_price_usd_per_hour for q in quotes}
+        except CloudInfraError as exc:
+            warnings.append(f"Spot price lookup failed: {exc}")
+
+        if spot_prices and min(spot_prices.values()) > self._profile.max_hourly_cost_usd:
+            warnings.append(
+                f"Lowest Spot price (${min(spot_prices.values()):.3f}/hr) exceeds cap "
+                f"(${self._profile.max_hourly_cost_usd:.2f}/hr)"
+            )
+
+        status: str = "ok" if iam_ready and not warnings else "warn"
+        if not iam_check.instance_profile_exists:
+            status = "unconfigured"
+        check_status: Literal["ok", "warn", "unconfigured"] = (
+            "ok" if status == "ok" else ("unconfigured" if status == "unconfigured" else "warn")
+        )
+        return BackendCheckReport(
+            backend="aws_spot",
+            status=check_status,
+            cli_available=cli_ok,
+            authenticated=True,
+            hourly_cost_cap_usd=self._profile.max_hourly_cost_usd,
+            spot_prices_usd=spot_prices,
+            iam_ready=iam_ready,
+            detail=iam_check.detail,
+            remediation=remediation if not cli_ok else None,
+            warnings=tuple(warnings),
+        )
+
+    def _copy_extracted_outputs(self, stage_dir: Path) -> tuple[Path | None, Path | None]:
+        smoke_report_path: Path | None = None
+        bundle_path: Path | None = None
+        for src in sorted(stage_dir.rglob("*")):
+            if not src.is_file() or src.is_symlink():
+                continue
+            rel = src.relative_to(stage_dir)
+            dest = (self._data_dir / rel).resolve()
+            if not dest.is_relative_to(self._data_dir):
+                msg = f"Extracted Spot artifact escapes data_dir: {rel}"
+                raise ComputeError(msg)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_name(f"{dest.name}.tmp")
+            shutil.copy2(src, tmp)
+            os.replace(tmp, dest)
+            if rel.name == SMOKE_REPORT_FILENAME:
+                smoke_report_path = dest
+            if rel.name == "run_bundle.json":
+                bundle_path = dest
+        return smoke_report_path, bundle_path
+
+    def submit(self, spec: ComputeJobSpec, *, dry_run: bool = False) -> ComputeSubmitResult:
+        profile = spec.profile
+        if (
+            not profile.use_spot
+            or not profile.down
+            or not (0.0 < profile.max_hourly_cost_usd <= 2.0)
+        ):
+            msg = "AWS Spot guardrails failed: require use_spot=True, down=True, 0 < cap <= 2.0"
+            raise ComputeError(msg)
+
+        infra = self._resolve_infra(
+            env=spec.env,
+            override_region=spec.aws_region,
+            dry_run=dry_run,
+        )
+        role_name = infra["spot_worker_role_name"] or _DRY_RUN_ROLE
+        bundle_id = f"{spec.job_name}-{uuid.uuid4().hex[:8]}"
+        git_sha = get_git_sha(self._repo_root)
+
+        with tempfile.TemporaryDirectory(prefix="samav_spot_") as tmp_dir_str:
+            tmp_dir = Path(tmp_dir_str)
+            os.chmod(tmp_dir, 0o700)
+            archive_path = tmp_dir / "samav_src.tar.gz"
+            build_clean_source_archive(
+                self._repo_root,
+                archive_path,
+                max_bytes=profile.max_bundle_bytes,
+            )
+            sky_cfg_yaml, task_yaml = render_skypilot_job_yaml(
+                spec,
+                archive_local_path=archive_path,
+                spot_worker_role_name=role_name,
+                mlops_bucket_name=infra["mlops_bucket_name"],
+                kms_key_arn=infra["kms_key_arn"],
+                aws_region=infra["aws_region"],
+                git_sha=git_sha,
+                bundle_id=bundle_id,
+            )
+            rendered = (
+                f"# --- SKYPILOT_CONFIG ({profile.skypilot_mode}) ---\n"
+                f"{sky_cfg_yaml}\n"
+                f"# --- TASK YAML ({profile.profile_name}) ---\n"
+                f"{task_yaml}"
+            )
+
+            if dry_run:
+                return ComputeSubmitResult(
+                    job_name=spec.job_name,
+                    backend="aws_spot",
+                    profile_name=profile.profile_name,
+                    dry_run=True,
+                    exit_code=0,
+                    rendered_spec=rendered,
+                    auto_stopped=True,
+                )
+
+            # Live pre-flight IAM & Spot cost cap checks.
+            pricing = self._pricing()
+            iam_check = pricing.verify_spot_iam_readiness(
+                infra["aws_region"],
+                role_name,
+                check_controller_role=profile.skypilot_mode == "managed_job",
+            )
+            if not iam_check.instance_profile_exists or iam_check.pass_role_allowed is False:
+                msg = f"AWS Spot IAM pre-flight failed: {iam_check.detail}"
+                raise ComputeError(msg)
+            if (
+                profile.skypilot_mode == "managed_job"
+                and iam_check.controller_pass_role_allowed is False
+            ):
+                msg = f"AWS Spot controller PassRole check failed: {iam_check.detail}"
+                raise ComputeError(msg)
+
+            instance_types = tuple(item.instance_type for item in profile.any_of)
+            quotes = pricing.get_latest_spot_prices(infra["aws_region"], instance_types)
+            if quotes:
+                lowest = min(q.spot_price_usd_per_hour for q in quotes)
+                if lowest > profile.max_hourly_cost_usd:
+                    msg = (
+                        f"Spot price (${lowest:.3f}/hr) exceeds max_hourly_cost_usd "
+                        f"(${profile.max_hourly_cost_usd:.2f}/hr)"
+                    )
+                    raise ComputeError(msg)
+
+            sky_cfg_path = tmp_dir / "sky_config.yaml"
+            task_yaml_path = tmp_dir / "task.yaml"
+            sky_cfg_path.write_text(sky_cfg_yaml, encoding="utf-8")
+            task_yaml_path.write_text(task_yaml, encoding="utf-8")
+            sky_env = dict(os.environ)
+            sky_env["SKYPILOT_CONFIG"] = str(sky_cfg_path)
+
+            launch_name = f"samav-{spec.job_name[:20]}-{uuid.uuid4().hex[:6]}"
+            if profile.skypilot_mode == "managed_job":
+                launch_args: tuple[str, ...] = (
+                    "jobs",
+                    "launch",
+                    "-n",
+                    launch_name,
+                    "-y",
+                    str(task_yaml_path),
+                )
+            else:
+                launch_args = (
+                    "launch",
+                    "-c",
+                    launch_name,
+                    "-y",
+                    "--retry-until-up",
+                    "--idle-minutes-to-autostop",
+                    str(profile.autostop_idle_minutes),
+                    "--down",
+                    str(task_yaml_path),
+                )
+
+            exec_timeout = profile.max_runtime_minutes * 60 + profile.exec_grace_timeout_seconds
+            launch_proc = self._run_sky(launch_args, env=sky_env, timeout=exec_timeout)
+            exit_code = int(launch_proc.returncode)
+            warnings: list[str] = []
+
+            observed_stopped = False
+            try:
+                active = self.status()
+                worker_active = [
+                    r for r in active if launch_name in r.name or launch_name in r.runtime_id
+                ]
+                observed_stopped = len(worker_active) == 0
+                if not observed_stopped:
+                    warnings.append(f"Worker {launch_name} still present after launch exit")
+            except ComputeError as exc:
+                warnings.append(f"Could not verify worker teardown: {exc}")
+
+            local_out_tar = tmp_dir / "samav_out.tar.gz"
+            smoke_report_path: Path | None = None
+            bundle_path: Path | None = None
+            try:
+                self._storage().download_object(
+                    S3ObjectDownloadRequest(
+                        bucket=infra["mlops_bucket_name"],
+                        key=f"compute-runs/{bundle_id}/out.tar.gz",
+                        dest_path=local_out_tar,
+                        region=infra["aws_region"],
+                        max_bytes=profile.max_bundle_bytes,
+                    )
+                )
+                stage_dir = tmp_dir / "extracted"
+                safe_extract_tarball(
+                    local_out_tar,
+                    stage_dir,
+                    max_members=profile.max_tar_members,
+                    max_file_bytes=profile.max_bundle_bytes,
+                    max_total_bytes=profile.max_bundle_bytes * 2,
+                )
+                smoke_report_path, bundle_path = self._copy_extracted_outputs(stage_dir)
+            except CloudInfraError as exc:
+                warnings.append(f"Failed to download Spot outputs from S3: {exc}")
+
+            if smoke_report_path is not None:
+                finalized = finalize_smoke_report_teardown(
+                    smoke_report_path,
+                    auto_teardown_verified=observed_stopped,
+                    compute_cfg=profile,
+                )
+                if finalized.status != "pass":
+                    exit_code = 1
+
+            mlflow_run_id: str | None = None
+            if bundle_path is not None and not resolve_skip_cloud(spec.skip_cloud):
+                effective_cfg = self._config.model_copy(update={"compute": profile})
+                sync_res = sync_run_bundle(
+                    bundle_path,
+                    config=effective_cfg,
+                    repo_root=self._repo_root,
+                    data_dir=self._data_dir,
+                    skip_dvc=spec.skip_dvc,
+                )
+                mlflow_run_id = next(iter(sync_res.mlflow_run_ids.values()), None)
+                warnings.extend(sync_res.warnings)
+                warnings.extend(sync_res.errors)
+
+            return ComputeSubmitResult(
+                job_name=spec.job_name,
+                backend="aws_spot",
+                profile_name=profile.profile_name,
+                dry_run=False,
+                exit_code=exit_code,
+                rendered_spec=rendered,
+                bundle_path=bundle_path,
+                smoke_report_path=smoke_report_path,
+                mlflow_run_id=mlflow_run_id,
+                auto_stopped=observed_stopped,
+                warnings=tuple(warnings),
+            )
+
+    def status(self) -> tuple[RuntimeJobRecord, ...]:
+        records: list[RuntimeJobRecord] = []
+        for sub_args, source in (
+            (("jobs", "queue"), "managed_job"),
+            (("status",), "cluster"),
+        ):
+            try:
+                proc = self._run_sky(
+                    sub_args,
+                    timeout=self._profile.cli_probe_timeout_seconds,
+                )
+            except ComputeError:
+                continue
+            if proc.returncode == 0:
+                records.extend(parse_sky_records(proc.stdout or "", source=source))
+        return tuple(records)
+
+    def down(
+        self,
+        *,
+        all_jobs: bool = False,
+        session_id: str | None = None,
+        dry_run: bool = False,
+    ) -> TeardownResult:
+        if all_jobs:
+            cancel_args: tuple[str, ...] = ("jobs", "cancel", "-y", "-a")
+            down_args: tuple[str, ...] = ("down", "-y", "-a")
+        elif session_id is not None:
+            cancel_args = ("jobs", "cancel", "-y", session_id)
+            down_args = ("down", "-y", session_id)
+        else:
+            return TeardownResult(
+                backend="aws_spot",
+                dry_run=dry_run,
+                detail="No matching SkyPilot target specified; pass --all or --session <id>",
+            )
+
+        cmds = (("sky", *cancel_args), ("sky", *down_args))
+        if dry_run:
+            return TeardownResult(
+                backend="aws_spot",
+                dry_run=True,
+                commands=cmds,
+                detail=(
+                    "Dry-run: would cancel SkyPilot managed jobs and tear down clusters/controller"
+                ),
+            )
+
+        warnings: list[str] = []
+        stopped: list[str] = []
+        for sub_args in (cancel_args, down_args):
+            try:
+                proc = self._run_sky(
+                    sub_args,
+                    timeout=self._profile.teardown_timeout_seconds,
+                )
+                if proc.returncode == 0:
+                    stopped.append(" ".join(sub_args))
+                else:
+                    detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+                    warnings.append(f"sky {' '.join(sub_args[:2])} warning: {detail[:240]}")
+            except ComputeError as exc:
+                warnings.append(str(exc))
+
+        remaining = tuple(rec.runtime_id for rec in self.status())
+        return TeardownResult(
+            backend="aws_spot",
+            dry_run=False,
+            stopped_ids=tuple(stopped),
+            remaining_ids=remaining,
+            commands=cmds,
+            warnings=tuple(warnings),
+            detail="Issued SkyPilot managed job cancel and cluster/controller teardown",
+        )
+
+    def sync(
+        self,
+        bundle_path: Path | None = None,
+        *,
+        skip_dvc: bool = False,
+        dry_run: bool = False,
+    ) -> SyncResult:
+        effective_cfg = self._config.model_copy(update={"compute": self._profile})
+        if bundle_path is not None:
+            return sync_run_bundle(
+                bundle_path,
+                config=effective_cfg,
+                repo_root=self._repo_root,
+                data_dir=self._data_dir,
+                skip_dvc=skip_dvc,
+                dry_run=dry_run,
+            )
+        compute_dir = self._data_dir / self._profile.compute_subdir
+        return sync_pending_bundles(
+            compute_dir,
+            config=effective_cfg,
+            repo_root=self._repo_root,
+            data_dir=self._data_dir,
+            skip_dvc=skip_dvc,
+            dry_run=dry_run,
+        )

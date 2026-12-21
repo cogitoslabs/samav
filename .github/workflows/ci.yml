@@ -16,7 +16,7 @@ concurrency:
 jobs:
   quality-and-tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -26,6 +26,9 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: true
+
+      - name: Verify lockfile consistency
+        run: uv lock --check
 
       - name: Install locked dependencies
         run: uv sync --frozen --group ui --group biosignal
@@ -71,9 +74,20 @@ jobs:
           uv run samav baselines run deap --synthetic --skip-cloud --skip-dvc
           uv run samav baselines verify deap --synthetic --skip-dvc
 
+      - name: Run hybrid compute dry-run & local smoke verification
+        run: |
+          SMOKE_TMP_DIR="$(mktemp -d)"
+          uv run samav compute smoke --backend colab --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          uv run samav compute smoke --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          uv run samav compute submit --name echo-test --cmd "echo samav-ok" --backend colab --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          uv run samav compute submit --name echo-test --cmd "echo samav-ok" --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          uv run samav compute smoke --backend local --skip-cloud --data-dir "${SMOKE_TMP_DIR}" -o compute.matmul_size=512
+          uv run samav compute verify --allow-cpu --data-dir "${SMOKE_TMP_DIR}"
+          rm -rf "${SMOKE_TMP_DIR}"
+
   terraform-validate:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -97,7 +111,7 @@ jobs:
 
   dvc-and-compose-lint:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -131,7 +145,7 @@ jobs:
 
   container-check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7

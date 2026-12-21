@@ -20,9 +20,17 @@ dependencies = [
     "pandas>=2.2,<4.0",
     "pyarrow>=18.0,<27.0",
     "pydantic>=2.14,<3.0",
+    "pyyaml>=6.0,<7.0",
     "rich>=14.0,<16.0",
     "scikit-learn>=1.6,<2.0",
     "typer>=0.15,<1.0",
+]
+
+[project.optional-dependencies]
+gpu = [
+    "torch>=2.15.0,<3.0",
+    "pytorch-lightning>=2.6.6,<3.0",
+    "skypilot[aws]>=0.15.0,<1.0; sys_platform != 'win32'",
 ]
 
 [project.scripts]
@@ -35,7 +43,7 @@ dev = [
     "pytest>=8.0",
     "pytest-cov>=6.0",
     "ruff>=0.11",
-    "types-boto3[ec2,s3,ssm]>=1.35.0,<2.0",
+    "types-boto3[ec2,iam,s3,ssm]>=1.35.0,<2.0",
 ]
 mlops = [
     "dvc>=3.67.1,<4.0",
@@ -94,7 +102,7 @@ module = ["mlflow", "mlflow.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*", "sklearn", "sklearn.*", "streamlit", "streamlit.*", "plotly", "plotly.*", "moto", "moto.*", "mne", "mne.*", "pyriemann", "pyriemann.*", "neurokit2", "neurokit2.*", "lightgbm", "lightgbm.*"]
+module = ["pyarrow", "pyarrow.*", "sklearn", "sklearn.*", "streamlit", "streamlit.*", "plotly", "plotly.*", "moto", "moto.*", "mne", "mne.*", "pyriemann", "pyriemann.*", "neurokit2", "neurokit2.*", "lightgbm", "lightgbm.*", "torch", "torch.*", "pytorch_lightning", "pytorch_lightning.*", "lightning", "lightning.*", "sky", "sky.*", "yaml", "yaml.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]
