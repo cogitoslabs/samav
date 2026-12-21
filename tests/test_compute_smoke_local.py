@@ -17,7 +17,7 @@ from samav.cli.main import app
 from samav.cloud.ports import S3ObjectDownloadRequest, S3ObjectUploadRequest
 from samav.compute.base import GpuSmokeReport, HardwareTelemetry, RunBundle
 from samav.compute.runtime import atomic_write_json
-from samav.compute.smoke import _check_storage_access, verify_smoke_report
+from samav.compute.smoke import _check_storage_access, run_smoke_payload, verify_smoke_report
 from samav.compute.sync import (
     SMOKE_REPORT_FILENAME,
     SYNC_LOCK_FILENAME,
@@ -376,6 +376,8 @@ def test_sync_run_bundle_idempotent_dvc_validation_and_locking(tmp_path: Path) -
     assert res1.synced_bundle_ids == (bundle_id,)
     assert len(dvc_calls) == 1
     assert "--" in dvc_calls[0]
+    assert "data/processed/deap" in dvc_calls[0]
+    assert "processed/deap" not in dvc_calls[0]
     updated_report = GpuSmokeReport.model_validate_json(report_path.read_text(encoding="utf-8"))
     assert updated_report.mlflow_run_id == res1.mlflow_run_ids[bundle_id]
 
@@ -536,9 +538,9 @@ def test_run_bundle_rejects_excess_tags_metrics_and_control_chars() -> None:
 def test_sync_param_collision_and_dvc_failure_retry_is_idempotent(tmp_path: Path) -> None:
     """Colliding param raises; DVC push failure keeps pending state without dup MLflow runs."""
     cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
-    data_dir = tmp_path / "data"
-    compute_dir = data_dir / "compute"
     repo_root = tmp_path / "repo"
+    data_dir = repo_root / "data"
+    compute_dir = data_dir / "compute"
     repo_root.mkdir()
     (repo_root / "dvc.yaml").write_text(
         "stages:\n  deap:\n    outs:\n      - data/processed/deap\n",
@@ -726,17 +728,27 @@ def test_smoke_storage_checks_colab_gdrive_ro_and_aws_s3_probe(
     )
     assert src == "gdrive_ro"
     assert status == "fail"
-    assert "permitted write" in detail
+    assert "writable mode bits" in detail
 
-    # Simulating PermissionError on open() passes the write-rejection probe
+    # Simulating read-only POSIX mode bits (0o555) + PermissionError on open() passes
     orig_open = Path.open
+    orig_lstat = Path.lstat
+
+    class _FakeRoStat:
+        st_mode = 0o040555
 
     def _deny_probe_open(self: Path, *args: Any, **kwargs: Any) -> Any:
         if self.name == ".write_probe":
             raise PermissionError("read-only staging dir")
         return orig_open(self, *args, **kwargs)
 
+    def _ro_lstat(self: Path, *args: Any, **kwargs: Any) -> Any:
+        if self == fake_ro or self.is_relative_to(fake_ro):
+            return _FakeRoStat()
+        return orig_lstat(self, *args, **kwargs)
+
     monkeypatch.setattr(Path, "open", _deny_probe_open)
+    monkeypatch.setattr(Path, "lstat", _ro_lstat)
     src_ok, status_ok, _detail_ok, warns_ok = _check_storage_access(
         colab_cfg.compute,
         data_dir=tmp_path / "data",
@@ -745,6 +757,17 @@ def test_smoke_storage_checks_colab_gdrive_ro_and_aws_s3_probe(
     assert src_ok == "gdrive_ro"
     assert status_ok == "pass"
     assert any("P1-S08" in w for w in warns_ok)
+
+    # B-4: Simulating uid=0 (Colab root) skips write_probe and passes via mode bits
+    monkeypatch.setattr("os.geteuid", lambda: 0, raising=False)
+    src_root, status_root, detail_root, warns_root = _check_storage_access(
+        colab_cfg.compute,
+        data_dir=tmp_path / "data",
+        skip_cloud=False,
+    )
+    assert (src_root, status_root) == ("gdrive_ro", "pass")
+    assert "root write probe skipped" in detail_root
+    assert any("CAP_DAC_OVERRIDE" in w for w in warns_root)
 
     spot_cfg = load_config(
         ConfigLoadRequest(
@@ -796,3 +819,119 @@ def test_smoke_storage_checks_colab_gdrive_ro_and_aws_s3_probe(
     )
     assert (s_src_f, s_fail) == ("s3_mlops", "fail")
     assert "AccessDenied" in s_detail_f
+
+
+def test_smoke_sub_threshold_latency_clamps_above_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-12: Sub-5e-5 ms matmul latency must not round to 0.0 and fail Pydantic validation."""
+    cfg = load_config(
+        ConfigLoadRequest(
+            config_dir=resolve_default_config_dir(),
+            overrides=("compute.matmul_size=256",),
+        )
+    )
+    monkeypatch.setattr(
+        "samav.compute.smoke._run_matmul_benchmark",
+        lambda *_args, **_kwargs: (1e-5, 0.25),
+    )
+    report, bundle = run_smoke_payload(
+        config=cfg,
+        data_dir=tmp_path / "data",
+        repo_root=Path(__file__).resolve().parents[1],
+        skip_cloud=True,
+    )
+    assert report.matmul_latency_ms > 0.0
+    assert bundle.metrics["matmul_latency_ms"] > 0.0
+
+
+def test_sync_preserves_remote_provenance_and_handles_dvc_compute_error(tmp_path: Path) -> None:
+    """B-13: Replay preserves remote git_sha/config_hash and catches ComputeError from DVC."""
+    cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
+    repo_root = tmp_path / "repo"
+    data_dir = repo_root / "data"
+    compute_dir = data_dir / "compute"
+    repo_root.mkdir()
+    (repo_root / "dvc.yaml").write_text(
+        "stages:\n  deap:\n    outs:\n      - data/processed/deap\n",
+        encoding="utf-8",
+    )
+    (data_dir / "processed" / "deap").mkdir(parents=True)
+
+    remote_sha = "c" * 40
+    remote_hash = "d" * 64
+    bundle_path = compute_dir / "runs" / "rem-1" / "run_bundle.json"
+    atomic_write_json(
+        bundle_path,
+        RunBundle(
+            bundle_id="rem-1",
+            job_name="gpu_smoke_test",
+            backend="colab",
+            profile_name="colab_gpu",
+            created_at_utc="2026-12-21T00:00:00+00:00",
+            git_sha=remote_sha,
+            git_dirty=False,
+            config_hash=remote_hash,
+            mlflow_experiment_name="samav-compute",
+            run_name="gpu_smoke_test-colab",
+            dvc_targets=("data/processed/deap",),
+            sync_state="pending",
+        ),
+    )
+
+    # Corrupt sibling bundle should be isolated (not abort sync_pending_bundles)
+    corrupt_path = compute_dir / "runs" / "zzz-corrupt" / "run_bundle.json"
+    corrupt_path.parent.mkdir(parents=True)
+    corrupt_path.write_text("{not-json", encoding="utf-8")
+
+    fake_tracking = _FakeTrackingBackend()
+
+    def _raising_dvc(
+        cmd: tuple[str, ...],
+        cwd: Path | None,
+    ) -> subprocess.CompletedProcess[str]:
+        del cmd, cwd
+        raise ComputeError("dvc binary missing")
+
+    res = sync_pending_bundles(
+        compute_dir,
+        config=cfg,
+        repo_root=repo_root,
+        data_dir=data_dir,
+        tracking_backend=fake_tracking,
+        runner=_raising_dvc,
+    )
+    assert res.failed_bundle_ids == ("rem-1",)
+    assert any("Skipped invalid queued bundle" in w for w in res.warnings)
+    run_id = res.mlflow_run_ids["rem-1"]
+    logged_tags = fake_tracking.get_run(run_id).tags
+    assert logged_tags["git_sha"] == remote_sha
+    assert logged_tags["config_hash"] == remote_hash
+    assert logged_tags["git_dirty"] == "false"
+
+    # Skipped bundle passed directly returns skipped_bundle_ids without replaying
+    skipped_path = compute_dir / "runs" / "skip-1" / "run_bundle.json"
+    atomic_write_json(
+        skipped_path,
+        RunBundle(
+            bundle_id="skip-1",
+            job_name="gpu_smoke_test",
+            backend="local",
+            profile_name="local_cpu",
+            created_at_utc="2026-12-21T00:00:00+00:00",
+            git_sha=remote_sha,
+            config_hash=remote_hash,
+            mlflow_experiment_name="samav-compute",
+            run_name="gpu_smoke_test-local",
+            sync_state="skipped",
+        ),
+    )
+    skip_res = sync_run_bundle(
+        skipped_path,
+        config=cfg,
+        repo_root=repo_root,
+        data_dir=data_dir,
+        tracking_backend=fake_tracking,
+    )
+    assert skip_res.skipped_bundle_ids == ("skip-1",)

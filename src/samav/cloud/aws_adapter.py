@@ -7,7 +7,7 @@ import math
 import os
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -15,6 +15,7 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from samav.cloud.ports import (
+    DEFAULT_SKYPILOT_CONTROLLER_ROLE_NAME,
     SSM_MAX_POLL_ATTEMPTS,
     SSM_POLL_INTERVAL_SECONDS,
     DeployStagingUpload,
@@ -422,28 +423,36 @@ class AwsSpotPricingAdapter:
         region: str,
         instance_types: tuple[str, ...],
     ) -> tuple[SpotPriceQuote, ...]:
-        """Return the latest Linux/UNIX Spot price per requested instance type."""
+        """Return the minimum current Linux/UNIX Spot price per requested instance type."""
         if not instance_types:
             return ()
+        now = datetime.now(tz=UTC)
+        lookback_start = now - timedelta(hours=1)
         try:
             resp = self._ec2(region).describe_spot_price_history(
                 Filters=[
                     {"Name": "instance-type", "Values": list(instance_types)},
                     {"Name": "product-description", "Values": ["Linux/UNIX"]},
                 ],
-                StartTime=datetime.now(tz=UTC),
+                StartTime=lookback_start,
+                EndTime=now,
             )
         except (ClientError, BotoCoreError) as exc:
             msg = f"Failed to query Spot price history in {region}: {exc}"
             raise CloudInfraError(msg) from exc
 
-        best_by_type: dict[str, SpotPriceQuote] = {}
+        latest_per_az: dict[tuple[str, str], tuple[datetime, SpotPriceQuote]] = {}
         for item in resp.get("SpotPriceHistory", []):
             inst_type = item.get("InstanceType")
             az = item.get("AvailabilityZone")
             raw_price = item.get("SpotPrice")
             raw_ts = item.get("Timestamp")
-            if not (isinstance(inst_type, str) and isinstance(az, str) and raw_price is not None):
+            if not (
+                isinstance(inst_type, str)
+                and isinstance(az, str)
+                and raw_price is not None
+                and isinstance(raw_ts, datetime)
+            ):
                 continue
             try:
                 price_val = float(raw_price)
@@ -451,16 +460,23 @@ class AwsSpotPricingAdapter:
                 continue
             if not math.isfinite(price_val) or price_val < 0.0:
                 continue
-            ts_iso = raw_ts.isoformat() if raw_ts is not None else ""
+            ts_utc = raw_ts if raw_ts.tzinfo is not None else raw_ts.replace(tzinfo=UTC)
             quote = SpotPriceQuote(
                 instance_type=inst_type,
                 availability_zone=az,
                 spot_price_usd_per_hour=price_val,
-                timestamp_iso=ts_iso,
+                timestamp_iso=ts_utc.isoformat(),
             )
-            existing = best_by_type.get(inst_type)
+            az_key = (inst_type, az)
+            existing_az = latest_per_az.get(az_key)
+            if existing_az is None or ts_utc > existing_az[0]:
+                latest_per_az[az_key] = (ts_utc, quote)
+
+        best_by_type: dict[str, SpotPriceQuote] = {}
+        for _ts, quote in latest_per_az.values():
+            existing = best_by_type.get(quote.instance_type)
             if existing is None or quote.spot_price_usd_per_hour < existing.spot_price_usd_per_hour:
-                best_by_type[inst_type] = quote
+                best_by_type[quote.instance_type] = quote
 
         return tuple(best_by_type[t] for t in sorted(best_by_type))
 
@@ -470,7 +486,7 @@ class AwsSpotPricingAdapter:
         role_name: str,
         *,
         check_controller_role: bool = False,
-        controller_role_name: str = "skypilot-v1",
+        controller_role_name: str = DEFAULT_SKYPILOT_CONTROLLER_ROLE_NAME,
     ) -> SpotIamCheckResult:
         """Verify Spot worker instance profile exists and simulate iam:PassRole readiness."""
         del region
@@ -501,10 +517,33 @@ class AwsSpotPricingAdapter:
             except (ClientError, BotoCoreError):
                 caller_arn = ""
 
-            if caller_arn and ":assumed-role/" not in caller_arn:
+            policy_source_arn: str | None = None
+            if caller_arn and ":assumed-role/" in caller_arn:
+                assumed_part = caller_arn.split(":assumed-role/", 1)[1]
+                assumed_role_name = assumed_part.split("/", 1)[0]
+                if assumed_role_name.startswith("AWSReservedSSO_"):
+                    notes.append(
+                        f"Caller uses AWS SSO reserved role {assumed_role_name!r}; "
+                        "skipping caller simulate_principal_policy"
+                    )
+                elif assumed_role_name:
+                    try:
+                        caller_role_resp = iam.get_role(RoleName=assumed_role_name)
+                        raw_caller_arn = caller_role_resp.get("Role", {}).get("Arn")
+                        if isinstance(raw_caller_arn, str) and raw_caller_arn:
+                            policy_source_arn = raw_caller_arn
+                    except (ClientError, BotoCoreError) as exc:
+                        notes.append(
+                            f"Could not resolve underlying IAM role {assumed_role_name!r} "
+                            f"for caller simulation: {exc}"
+                        )
+            elif caller_arn:
+                policy_source_arn = caller_arn
+
+            if policy_source_arn:
                 pass_res = _simulate_policy_action(
                     iam,
-                    policy_source_arn=caller_arn,
+                    policy_source_arn=policy_source_arn,
                     action_names=["iam:PassRole"],
                     resource_arns=[role_arn],
                 )
@@ -512,7 +551,7 @@ class AwsSpotPricingAdapter:
                     pass_role_allowed = pass_res.get("iam:PassRole")
                 run_res = _simulate_policy_action(
                     iam,
-                    policy_source_arn=caller_arn,
+                    policy_source_arn=policy_source_arn,
                     action_names=["ec2:RunInstances"],
                     resource_arns=["*"],
                 )

@@ -3,6 +3,7 @@
 import io
 import subprocess
 import tarfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -10,10 +11,17 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from samav.cloud.aws_adapter import AwsSpotPricingAdapter
 from samav.cloud.ports import SpotIamCheckResult, SpotPriceQuote
-from samav.compute.aws_spot import AwsSpotBackend, render_skypilot_job_yaml
+from samav.compute.aws_spot import AwsSpotBackend, parse_sky_records, render_skypilot_job_yaml
 from samav.compute.base import ComputeJobSpec, GpuSmokeReport, HardwareTelemetry
-from samav.compute.colab import ColabBackend, parse_cu_balance, windows_to_wsl_path
+from samav.compute.colab import (
+    ColabBackend,
+    parse_colab_sessions,
+    parse_cu_balance,
+    render_colab_bootstrap_script,
+    windows_to_wsl_path,
+)
 from samav.compute.router import resolve_compute_profile
 from samav.compute.runtime import (
     assert_archive_secret_free,
@@ -179,6 +187,11 @@ def test_tokenize_safe_job_command_allows_valid(cmd: str) -> None:
         "echo a || echo b",
         "echo a | cat",
         "echo a > /tmp/x",
+        "echo ok >&2",
+        "echo a |& cat",
+        "echo a &> /tmp/x",
+        "echo a ;;; echo b",
+        "echo a <> /tmp/x",
         "echo $(whoami)",
         "echo `whoami`",
         "uv run bash -c id",
@@ -271,6 +284,17 @@ def test_colab_dry_run_wsl_paths_usage_and_teardown(tmp_path: Path) -> None:
     )
     assert parse_cu_balance("unparseable text") is None
     assert parse_cu_balance("Remaining: 142.5 compute units") == 142.5
+    assert parse_cu_balance("Compute Units used: 19.5 / 200.0 remaining") == 200.0
+    assert parse_cu_balance("Compute units used: 19.5") is None
+    parsed_sessions = parse_colab_sessions(
+        "====================\n"
+        "Session   Status  GPU\n"
+        "--------------------\n"
+        "No sessions found.\n"
+        "Total: 0\n"
+        "samav-real-1 active L4\n"
+    )
+    assert [r.runtime_id for r in parsed_sessions] == ["samav-real-1"]
 
     cfg = _load_profile("colab_gpu")
     assert cfg.compute is not None
@@ -368,7 +392,10 @@ def test_colab_dry_run_wsl_paths_usage_and_teardown(tmp_path: Path) -> None:
     assert finalized.status == "fail"
 
 
-def test_aws_spot_yaml_security_and_preflight_guards(tmp_path: Path) -> None:
+def test_aws_spot_yaml_security_and_preflight_guards(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """SkyPilot YAML omits workdir/secrets, includes --group mlops, and enforces cost/IAM."""
     cfg = _load_profile("spot_gpu")
     assert cfg.compute is not None
@@ -394,10 +421,27 @@ def test_aws_spot_yaml_security_and_preflight_guards(tmp_path: Path) -> None:
     assert list(task_doc["file_mounts"].keys()) == ["/tmp/samav_src.tar.gz"]  # noqa: S108
     assert "--group mlops" in task_doc["setup"]
     assert "uv run --frozen --no-sync python -c" in task_doc["run"]
+    assert "JOB_RC=0" in task_doc["run"]
+    assert "tee data/compute/bootstrap.log || JOB_RC=$?" in task_doc["run"]
+    assert 'exit "${JOB_RC}"' in task_doc["run"]
     assert "PYTHONPATH=/tmp/samav_work/src python3" not in task_doc["run"]
+    assert f"SAMAV_GIT_SHA={'a' * 40}" in task_doc["run"]
     assert sky_doc["aws"]["remote_identity"]["sky-jobs-controller-*"] == "SERVICE_ACCOUNT"
     assert sky_doc["aws"]["remote_identity"]["*"] == "samav-dev-spot-worker"
     assert sky_doc["jobs"]["controller"]["autostop"]["down"] is True
+
+    # Unknown git_sha must NOT be exported to avoid ProvenanceError on remote host
+    _, unknown_sha_task = render_skypilot_job_yaml(
+        spec,
+        archive_local_path=tmp_path / "samav_src.tar.gz",
+        spot_worker_role_name="samav-dev-spot-worker",
+        mlops_bucket_name="samav-mlops-dev",
+        kms_key_arn="arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000",
+        aws_region="us-east-1",
+        git_sha="unknown",
+        bundle_id="echo-test-12345678",
+    )
+    assert "SAMAV_GIT_SHA" not in yaml.safe_load(unknown_sha_task)["run"]
 
     # ephemeral_cluster mode has flat remote_identity and no controller autostop block
     eph_cfg = _load_profile("spot_gpu")
@@ -489,10 +533,35 @@ def test_aws_spot_yaml_security_and_preflight_guards(tmp_path: Path) -> None:
     assert any(cmd[:2] == ("sky", "down") for cmd in seen_sky)
     assert down_res.dry_run is False
 
-    # Pre-flight abort on Spot price exceeding cap (using fake repo dir without tf outputs)
+    # Live submit fails explicitly when Terraform env dir/outputs are missing (no dry-run fallback)
+    missing_tf_repo = tmp_path / "missing_tf_repo"
+    missing_tf_repo.mkdir()
+    (missing_tf_repo / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    with pytest.raises(ComputeError, match="Terraform environment directory not found"):
+        AwsSpotBackend(
+            config=cfg,
+            profile=cfg.compute,
+            repo_root=missing_tf_repo,
+            data_dir=tmp_path / "data",
+            runner=_sky_runner,
+            pricing_port=_FakePricing(price=0.25, pass_ok=True),
+        ).submit(spec, dry_run=False)
+
+    # Pre-flight abort on Spot price exceeding cap (with stubbed Terraform outputs)
     fake_repo = tmp_path / "fake_repo"
-    fake_repo.mkdir()
+    (fake_repo / "infra" / "envs" / "dev").mkdir(parents=True)
     (fake_repo / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "samav.compute.aws_spot.read_terraform_outputs",
+        lambda *_args, **_kwargs: {
+            "aws_region": "us-east-1",
+            "mlops_bucket_name": "samav-mlops-dev",
+            "kms_key_arn": (
+                "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000"
+            ),
+            "spot_worker_role_name": "samav-dev-spot-worker",
+        },
+    )
     with pytest.raises(ComputeError, match="Spot price"):
         AwsSpotBackend(
             config=cfg,
@@ -540,12 +609,26 @@ def test_router_inserts_canonical_spot_instance_and_cross_backend_switch() -> No
     assert to_spot.gdrive_cache_dir is None
     assert to_spot.mount_gdrive_ro is False
     assert to_spot.any_of[0].instance_type == "g6.xlarge"
+    assert to_spot.max_hourly_cost_usd == 0.60
+
+    to_heavy = resolve_compute_profile(colab_cfg, backend="aws_spot", gpu_type="L40S")
+    assert to_heavy.profile_name == "heavy_gpu"
+    assert to_heavy.max_hourly_cost_usd == 1.50
+    assert to_heavy.any_of[0].instance_type == "g6e.xlarge"
 
     to_local = resolve_compute_profile(spot_cfg, backend="local")
     assert to_local.backend == "local"
     assert to_local.gpu_type == "CPU"
     assert to_local.any_of == ()
     assert to_local.max_hourly_cost_usd == 0.0
+
+    # Reject use_spot=True on colab/local
+    with pytest.raises(ValidationError):
+        ComputeConfig.model_validate(
+            {**colab_cfg.compute.model_dump(mode="python"), "use_spot": True}
+        )
+    with pytest.raises(ValidationError):
+        ComputeConfig.model_validate({**to_local.model_dump(mode="python"), "use_spot": True})
 
 
 def test_safe_extract_tarball_rejects_symlink_abs_path_and_archive_oversize(
@@ -637,13 +720,27 @@ def test_colab_exec_failure_with_still_active_session_marks_teardown_unverified(
     assert res.auto_stopped is False
 
 
-def test_aws_spot_submit_managed_and_ephemeral_launch_modes(tmp_path: Path) -> None:
+def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify managed_job vs ephemeral_cluster CLI args, SKYPILOT_CONFIG, S3 fetch, and dvc_pull."""
     cfg = _load_profile("spot_gpu")
     assert cfg.compute is not None
     fake_repo = tmp_path / "fake_repo"
-    fake_repo.mkdir()
+    (fake_repo / "infra" / "envs" / "dev").mkdir(parents=True)
     (fake_repo / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "samav.compute.aws_spot.read_terraform_outputs",
+        lambda *_args, **_kwargs: {
+            "aws_region": "us-east-1",
+            "mlops_bucket_name": "samav-mlops-dev",
+            "kms_key_arn": (
+                "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000"
+            ),
+            "spot_worker_role_name": "samav-dev-spot-worker",
+        },
+    )
 
     # dvc_pull_targets renders in task YAML
     _, dvc_task_yaml = render_skypilot_job_yaml(
@@ -786,3 +883,186 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(tmp_path: Path) -> N
             assert rep.auto_teardown_verified is False
             assert rep.status == "fail"
             assert res.exit_code == 1
+
+
+def test_aws_spot_status_error_and_terminal_job_filtering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-2: status probe error sets auto_stopped=False; terminal jobs do not look active."""
+    assert (
+        parse_sky_records(
+            "ID NAME STATUS\n1 samav-done SUCCEEDED\n2 samav-fail FAILED\n3 samav-live RUNNING\n",
+            source="managed_job",
+        )[0].runtime_id
+        == "3"
+    )
+
+    cfg = _load_profile("spot_gpu")
+    assert cfg.compute is not None
+    fake_repo = tmp_path / "fake_repo_b2"
+    (fake_repo / "infra" / "envs" / "dev").mkdir(parents=True)
+    (fake_repo / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "samav.compute.aws_spot.read_terraform_outputs",
+        lambda *_args, **_kwargs: {
+            "aws_region": "us-east-1",
+            "mlops_bucket_name": "samav-mlops-dev",
+            "kms_key_arn": (
+                "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000"
+            ),
+            "spot_worker_role_name": "samav-dev-spot-worker",
+        },
+    )
+
+    class _FakePricingOk:
+        def get_latest_spot_prices(
+            self, region: str, instance_types: tuple[str, ...]
+        ) -> tuple[SpotPriceQuote, ...]:
+            del region, instance_types
+            return (
+                SpotPriceQuote(
+                    instance_type="g6.xlarge",
+                    availability_zone="us-east-1a",
+                    spot_price_usd_per_hour=0.25,
+                    timestamp_iso="2026-12-21T00:00:00+00:00",
+                ),
+            )
+
+        def verify_spot_iam_readiness(
+            self,
+            region: str,
+            role_name: str,
+            *,
+            check_controller_role: bool = False,
+            controller_role_name: str = "skypilot-v1",
+        ) -> SpotIamCheckResult:
+            del region, check_controller_role, controller_role_name
+            return SpotIamCheckResult(
+                role_name=role_name,
+                instance_profile_exists=True,
+                pass_role_allowed=True,
+                controller_pass_role_allowed=True,
+                detail="ok",
+            )
+
+    class _FakeStorage:
+        def head_object_sha256(self, bucket: str, key: str, *, region: str | None = None) -> None:
+            del bucket, key, region
+
+        def upload_object_kms(self, request: Any) -> Any:
+            raise AssertionError(request)
+
+        def download_object(self, request: Any) -> Path:
+            _make_fake_smoke_tar(request.dest_path, bundle_id="smoke-spot-b2", backend="aws_spot")
+            return Path(request.dest_path)
+
+    def _error_status_runner(
+        argv: tuple[str, ...],
+        *,
+        env: dict[str, str],
+        timeout: int,
+    ) -> subprocess.CompletedProcess[str]:
+        del env, timeout
+        if argv[1:3] == ("jobs", "queue"):
+            return subprocess.CompletedProcess(list(argv), 1, "", "sky queue failed")
+        return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+    res_err = AwsSpotBackend(
+        config=cfg,
+        profile=cfg.compute,
+        repo_root=fake_repo,
+        data_dir=tmp_path / "data_err",
+        runner=_error_status_runner,
+        pricing_port=_FakePricingOk(),
+        storage_port=_FakeStorage(),
+    ).submit(
+        ComputeJobSpec(job_name="b2-job", command="echo ok", profile=cfg.compute, skip_cloud=True),
+        dry_run=False,
+    )
+    assert res_err.auto_stopped is False
+    assert res_err.exit_code == 1
+    assert any("Could not verify worker teardown" in w for w in res_err.warnings)
+
+
+def test_aws_spot_pricing_uses_lookback_and_latest_per_az(monkeypatch: pytest.MonkeyPatch) -> None:
+    """B-5: get_latest_spot_prices picks latest timestamp per AZ before min across AZs."""
+    now = datetime.now(tz=UTC)
+    captured_kwargs: dict[str, Any] = {}
+
+    class _FakeEc2:
+        def describe_spot_price_history(self, **kwargs: Any) -> dict[str, Any]:
+            captured_kwargs.update(kwargs)
+            return {
+                "SpotPriceHistory": [
+                    {
+                        "InstanceType": "g6.xlarge",
+                        "AvailabilityZone": "us-east-1a",
+                        "SpotPrice": "0.20",  # stale cheap quote
+                        "Timestamp": now - timedelta(minutes=50),
+                    },
+                    {
+                        "InstanceType": "g6.xlarge",
+                        "AvailabilityZone": "us-east-1a",
+                        "SpotPrice": "0.95",  # current expensive quote in 1a
+                        "Timestamp": now - timedelta(minutes=5),
+                    },
+                    {
+                        "InstanceType": "g6.xlarge",
+                        "AvailabilityZone": "us-east-1b",
+                        "SpotPrice": "0.55",  # current quote in 1b
+                        "Timestamp": now - timedelta(minutes=10),
+                    },
+                ]
+            }
+
+    adapter = AwsSpotPricingAdapter()
+    monkeypatch.setattr(adapter, "_ec2", lambda _region: _FakeEc2())
+    quotes = adapter.get_latest_spot_prices("us-east-1", ("g6.xlarge",))
+    assert "StartTime" in captured_kwargs
+    assert "EndTime" in captured_kwargs
+    assert captured_kwargs["EndTime"] > captured_kwargs["StartTime"]
+    assert len(quotes) == 1
+    assert quotes[0].availability_zone == "us-east-1b"
+    assert quotes[0].spot_price_usd_per_hour == 0.55
+
+
+def test_colab_bootstrap_git_sha_and_decode_replace() -> None:
+    """B-7 & B-8: Colab bootstrap exports valid git_sha only and decodes log safely."""
+    cfg = _load_profile("colab_gpu")
+    assert cfg.compute is not None
+    spec = ComputeJobSpec(job_name="echo-test", command="echo ok", profile=cfg.compute)
+    with_sha = render_colab_bootstrap_script(spec, argv=("echo", "ok"), git_sha="b" * 40)
+    assert f"EXPORT_GIT_SHA = '{'b' * 40}'" in with_sha
+    assert 'errors="replace"' in with_sha
+    assert "followlinks=False" in with_sha
+    without_sha = render_colab_bootstrap_script(spec, argv=("echo", "ok"), git_sha="unknown")
+    assert "EXPORT_GIT_SHA = None" in without_sha
+
+
+def test_safe_extract_tarball_rejects_drive_letter_and_corrupt_archive(tmp_path: Path) -> None:
+    """B-11: Reject Windows drive-letter tar entries and wrap corrupt archives as ComputeError."""
+    drv_tar = tmp_path / "drv.tar.gz"
+    with tarfile.open(drv_tar, mode="w:gz") as tf:
+        info = tarfile.TarInfo(name="C:/evil.txt")
+        info.size = 2
+        tf.addfile(info, io.BytesIO(b"hi"))
+    with pytest.raises(ComputeError, match="unsafe tar member name"):
+        safe_extract_tarball(
+            drv_tar,
+            tmp_path / "dest_drv",
+            max_members=10,
+            max_file_bytes=1024,
+            max_total_bytes=2048,
+        )
+
+    bad_gz = tmp_path / "corrupt.tar.gz"
+    bad_gz.write_bytes(b"not a gzip archive")
+    with pytest.raises(ComputeError, match="Failed to extract tarball"):
+        safe_extract_tarball(
+            bad_gz,
+            tmp_path / "dest_corrupt",
+            max_members=10,
+            max_file_bytes=1024,
+            max_total_bytes=2048,
+        )

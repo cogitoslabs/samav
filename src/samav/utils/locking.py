@@ -1,6 +1,7 @@
 """Cross-platform O_CREAT | O_EXCL pipeline locking with stale-lock recovery."""
 
 import ctypes
+import ctypes.wintypes
 import json
 import os
 import socket
@@ -27,11 +28,24 @@ def is_same_host_pid_alive(pid: int) -> bool:
     if sys.platform == "win32":
         # On Windows, os.kill(pid, 0) sends CTRL_C_EVENT instead of probing liveness.
         kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.BOOL,
+            ctypes.wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = ctypes.wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.LPDWORD,
+        ]
+        kernel32.GetExitCodeProcess.restype = ctypes.wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
         handle = kernel32.OpenProcess(_WIN_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
         if not handle:
             return ctypes.get_last_error() == _WIN_ERROR_ACCESS_DENIED
         try:
-            exit_code = ctypes.c_ulong()
+            exit_code = ctypes.wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
                 return False
             return exit_code.value == _WIN_STILL_ACTIVE

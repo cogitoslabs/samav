@@ -3,6 +3,7 @@
 from pathlib import Path
 from typing import Final
 
+import yaml
 from pydantic import ValidationError
 
 from samav.compute.aws_spot import AwsSpotBackend
@@ -24,6 +25,22 @@ _CANONICAL_SPOT_INSTANCE: Final[dict[str, tuple[str, str]]] = {
     "A10G": ("g5.xlarge", "A10G:1"),
     "L40S": ("g6e.xlarge", "L40S:1"),
 }
+
+
+def _load_target_profile_defaults(profile_name: str) -> ComputeConfig:
+    """Load default ComputeConfig values from configs/compute/<profile_name>.yaml."""
+    profile_path = (
+        Path(__file__).resolve().parents[3] / "configs" / "compute" / f"{profile_name}.yaml"
+    )
+    if not profile_path.is_file():
+        msg = f"Target compute profile YAML not found: {profile_path}"
+        raise ComputeError(msg)
+    try:
+        raw_doc: object = yaml.safe_load(profile_path.read_text(encoding="utf-8"))
+        return ComputeConfig.model_validate(raw_doc)
+    except (OSError, yaml.YAMLError, ValidationError) as exc:
+        msg = f"Failed to load target compute profile {profile_name!r}: {exc}"
+        raise ComputeError(msg) from exc
 
 
 def resolve_compute_profile(
@@ -74,22 +91,37 @@ def resolve_compute_profile(
 
     else:
         # aws_spot
-        data["cloud"] = "aws"
-        data["mount_gdrive_ro"] = False
-        data["gdrive_cache_dir"] = None
-        data["use_spot"] = True
-        if data["skypilot_mode"] is None:
-            data["skypilot_mode"] = "managed_job"
-        if data["aws_region"] is None:
-            data["aws_region"] = "us-east-1"
-        if float(data["max_hourly_cost_usd"]) <= 0.0:
-            data["max_hourly_cost_usd"] = 0.60
-
         chosen_gpu: GpuType = (
             gpu_type
             if gpu_type is not None
             else (base.gpu_type if base.backend == "aws_spot" else "L4")
         )
+        target_profile_name = "heavy_gpu" if chosen_gpu == "L40S" else "spot_gpu"
+        spot_defaults: ComputeConfig | None = None
+        if base.backend != "aws_spot" or (
+            chosen_gpu == "L40S" and base.profile_name != "heavy_gpu"
+        ):
+            spot_defaults = _load_target_profile_defaults(target_profile_name)
+
+        data["cloud"] = "aws"
+        data["mount_gdrive_ro"] = False
+        data["gdrive_cache_dir"] = None
+        data["use_spot"] = True
+        if data["skypilot_mode"] is None:
+            data["skypilot_mode"] = (
+                spot_defaults.skypilot_mode if spot_defaults is not None else "managed_job"
+            )
+        if data["aws_region"] is None:
+            if spot_defaults is None or spot_defaults.aws_region is None:
+                msg = f"Target AWS Spot profile {target_profile_name!r} is missing aws_region"
+                raise ComputeError(msg)
+            data["aws_region"] = spot_defaults.aws_region
+        if spot_defaults is not None and (
+            float(data["max_hourly_cost_usd"]) <= 0.0
+            or (chosen_gpu == "L40S" and base.profile_name != "heavy_gpu")
+        ):
+            data["max_hourly_cost_usd"] = spot_defaults.max_hourly_cost_usd
+
         data["gpu_type"] = chosen_gpu
         expected_accel = f"{chosen_gpu}:1"
 
@@ -110,8 +142,10 @@ def resolve_compute_profile(
             msg = f"Unsupported AWS Spot gpu_type: {chosen_gpu!r}"
             raise ComputeError(msg)
 
-        if base.backend != "aws_spot":
-            data["profile_name"] = "heavy_gpu" if chosen_gpu == "L40S" else "spot_gpu"
+        if base.backend != "aws_spot" or (
+            chosen_gpu == "L40S" and base.profile_name != "heavy_gpu"
+        ):
+            data["profile_name"] = target_profile_name
 
     try:
         return ComputeConfig.model_validate(data)

@@ -62,8 +62,6 @@ module "compute_iam" {
   source = "../../modules/compute_iam"
 
   env                   = var.env
-  account_id            = data.aws_caller_identity.current.account_id
-  aws_region            = var.aws_region
   mlops_bucket_arn      = module.storage.mlops_bucket_arn
   kms_key_arn           = module.storage.kms_key_arn
   shared_raw_bucket_arn = var.shared_raw_bucket_arn

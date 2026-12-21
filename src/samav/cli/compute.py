@@ -351,7 +351,7 @@ def compute_smoke_cmd(
         if res.mlflow_run_id:
             _console.print(f"MLflow Run ID: [cyan]{res.mlflow_run_id}[/cyan]")
         if res.dry_run:
-            _console.print(res.rendered_spec)
+            _console.print(res.rendered_spec, markup=False)
         for warn in res.warnings:
             _console.print(f"[yellow]WARN:[/yellow] {warn}")
 
@@ -530,7 +530,7 @@ def compute_submit_cmd(
             f"profile={res.profile_name} auto_stopped={res.auto_stopped}"
         )
         if res.dry_run:
-            _console.print(res.rendered_spec)
+            _console.print(res.rendered_spec, markup=False)
         for warn in res.warnings:
             _console.print(f"[yellow]WARN:[/yellow] {warn}")
 
@@ -738,3 +738,6 @@ def compute_down_cmd(
         _console.print(f"[{res.backend}] {res.detail}")
         for warn in res.warnings:
             _console.print(f"[yellow]WARN ({res.backend}):[/yellow] {warn}")
+
+    if not dry_run and any(r.warnings or r.remaining_ids for r in results):
+        raise typer.Exit(code=1)

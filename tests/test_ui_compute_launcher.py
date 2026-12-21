@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from samav.compute.base import BackendCheckReport, RuntimeJobRecord, TeardownResult
+from samav.compute.base import BackendCheckReport, RuntimeJobRecord, SyncResult, TeardownResult
 from samav.compute.colab import ColabBackend
 
 st_testing = pytest.importorskip("streamlit.testing.v1")
@@ -98,6 +98,14 @@ def test_ui_compute_launcher_dry_run_local_smoke_and_state_clearing(
     assert any("Dry-run spec rendered" in s.value for s in at.success)
     assert any("colab_gpu" in c.value for c in at.code)
 
+    # Dry-run Terminate All Runtimes displays info & commands without calling live teardown
+    down_btn = next(b for b in at.button if b.label == "Terminate All Runtimes")
+    down_btn.click().run()
+    assert not at.exception
+    assert "colab:True" in down_calls
+    assert "aws_spot:True" in down_calls
+    down_calls.clear()
+
     # Switch backend to local -> stale success banner cleared
     backend_sel = next(s for s in at.selectbox if s.key == "compute_backend_select")
     backend_sel.set_value("local").run()
@@ -112,7 +120,7 @@ def test_ui_compute_launcher_dry_run_local_smoke_and_state_clearing(
     assert not at.exception
     assert any("Smoke test passed on local" in s.value for s in at.success)
     assert any("PASS" in m.value for m in at.metric)
-    assert len(at.dataframe) >= 1
+    assert len(at.dataframe) == 3
 
     # Refresh Status button
     refresh_btn = next(b for b in at.button if b.label == "Refresh Status")
@@ -126,10 +134,47 @@ def test_ui_compute_launcher_dry_run_local_smoke_and_state_clearing(
     assert not at.exception
     assert any("Sync complete:" in s.value for s in at.success)
 
-    # Terminate All Runtimes button invokes both remote backends
+    # Live Terminate All Runtimes without confirmation checkbox shows warning and skips teardown
+    down_btn = next(b for b in at.button if b.label == "Terminate All Runtimes")
+    down_btn.click().run()
+    assert not at.exception
+    assert any("Confirm terminate" in w.value for w in at.warning)
+    assert down_calls == []
+
+    # Check confirmation checkbox -> live teardown runs on both remote backends
+    confirm_cb = next(c for c in at.checkbox if c.key == "compute_confirm_terminate")
+    confirm_cb.set_value(True).run()
     down_btn = next(b for b in at.button if b.label == "Terminate All Runtimes")
     down_btn.click().run()
     assert not at.exception
     assert any("stub teardown colab" in s.value for s in at.success)
     assert "colab:False" in down_calls
     assert "aws_spot:False" in down_calls
+
+
+def test_ui_compute_launcher_displays_sync_failure_error(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """B-14(b): Failed sync bundles render st.error instead of green st.success."""
+    data_dir = tmp_path / "data"
+    monkeypatch.setenv("SAMAV_DATA_DIR", data_dir.as_posix())
+    monkeypatch.setenv("SAMAV_SKIP_CLOUD", "1")
+    _stub_remote_backends(monkeypatch)
+    monkeypatch.setattr(
+        "samav.compute.sync.sync_pending_bundles",
+        lambda *_args, **_kwargs: SyncResult(
+            dry_run=False,
+            failed_bundle_ids=("bad-1",),
+            errors=("bad-1: dvc push failed",),
+        ),
+    )
+
+    at = st_testing.AppTest.from_file(str(PAGE_PATH), default_timeout=120)
+    at.run()
+    assert not at.exception
+    sync_btn = next(b for b in at.button if b.label == "Sync Queued Bundles to MLflow/DVC")
+    sync_btn.click().run()
+    assert not at.exception
+    assert len(at.success) == 0
+    assert any("dvc push failed" in e.value for e in at.error)

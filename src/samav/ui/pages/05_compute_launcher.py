@@ -67,6 +67,7 @@ def _stat_token(label: str, path: Path) -> tuple[str, bool, int | None, int | No
 def _cached_verify_smoke(
     _cfg: SamavConfig,
     report_path_str: str,
+    allow_cpu: bool,
     smoke_stat: tuple[str, bool, int | None, int | None],
 ) -> GpuSmokeVerificationResult:
     del smoke_stat
@@ -76,7 +77,7 @@ def _cached_verify_smoke(
     return verify_smoke_report(
         Path(report_path_str),
         compute_cfg=_cfg.compute,
-        allow_cpu=True,
+        allow_cpu=allow_cpu,
     )
 
 
@@ -85,10 +86,11 @@ def _cached_backend_check(
     _cfg: SamavConfig,
     backend_name: ComputeBackendName,
     repo_root_str: str,
+    dry_run: bool,
 ) -> BackendCheckReport:
     prof = resolve_compute_profile(_cfg, backend=backend_name)
     backend = get_compute_backend(_cfg, profile=prof, repo_root=Path(repo_root_str))
-    return backend.check(dry_run=backend_name == "aws_spot")
+    return backend.check(dry_run=dry_run)
 
 
 def _build_latency_chart(latency_ms: float, vram_gb: float | None) -> go.Figure:
@@ -110,7 +112,8 @@ def _format_mlflow_run_value(run_id: str | None, tracking_uri: str | None) -> tu
     if not run_id:
         return "None", False
     if tracking_uri and tracking_uri.startswith(("http://", "https://")):
-        return f"{tracking_uri.rstrip('/')}/#/experiments/0/runs/{run_id}", True
+        base = tracking_uri.rstrip("/")
+        return f"{base}/#/experiments?searchFilter={run_id}", True
     return run_id, False
 
 
@@ -119,6 +122,7 @@ def main() -> None:
     st.session_state.setdefault("compute_last_error", None)
     st.session_state.setdefault("compute_last_banner", None)
     st.session_state.setdefault("compute_last_dry_run_spec", None)
+    st.session_state.setdefault("compute_last_teardown_cmds", None)
 
     st.title("Compute Launcher")
     st.caption("Hybrid ephemeral GPU compute — Google Colab Pro, AWS Spot (SkyPilot), and Local.")
@@ -165,12 +169,13 @@ def main() -> None:
             width="stretch",
         )
 
-    context_key = f"{selected_backend}:{selected_gpu}:{dry_run}"
+    context_key = f"{selected_backend}:{selected_gpu}:{dry_run}:{skip_cloud}"
     if st.session_state["compute_last_context"] != context_key:
         st.session_state["compute_last_context"] = context_key
         st.session_state["compute_last_error"] = None
         st.session_state["compute_last_banner"] = None
         st.session_state["compute_last_dry_run_spec"] = None
+        st.session_state["compute_last_teardown_cmds"] = None
 
     try:
         if selected_backend == "aws_spot":
@@ -238,6 +243,11 @@ def main() -> None:
             width="stretch",
         )
     with col_down:
+        confirm_terminate = st.checkbox(
+            "Confirm terminate all runtimes",
+            value=False,
+            key="compute_confirm_terminate",
+        )
         down_clicked = st.button(
             "Terminate All Runtimes",
             icon=":material/power_settings_new:",
@@ -257,43 +267,79 @@ def main() -> None:
                 data_dir=data_dir,
             )
             st.cache_data.clear()
-            st.session_state["compute_last_banner"] = (
+            summary_msg = (
                 f"Sync complete: synced={len(sync_res.synced_bundle_ids)}, "
                 f"skipped={len(sync_res.skipped_bundle_ids)}, "
                 f"failed={len(sync_res.failed_bundle_ids)}"
             )
+            if sync_res.failed_bundle_ids:
+                err_details = "; ".join(sync_res.errors) if sync_res.errors else "unknown error"
+                st.session_state["compute_last_banner"] = None
+                st.session_state["compute_last_error"] = f"{summary_msg} ({err_details})"
+            else:
+                st.session_state["compute_last_error"] = None
+                st.session_state["compute_last_banner"] = summary_msg
         except SamavError as exc:
+            st.session_state["compute_last_banner"] = None
             st.session_state["compute_last_error"] = str(exc)
 
     if down_clicked:
-        try:
-            msgs: list[str] = []
-            for target in _REMOTE_BACKENDS:
-                t_prof = resolve_compute_profile(cfg, backend=target)
-                t_impl = get_compute_backend(
-                    cfg,
-                    profile=t_prof,
-                    repo_root=repo_root,
-                    data_dir=data_dir,
+        if not dry_run and not confirm_terminate:
+            st.session_state["compute_last_banner"] = None
+            st.session_state["compute_last_teardown_cmds"] = None
+            st.warning(
+                "Check 'Confirm terminate all runtimes' before terminating live runtimes.",
+                title="Confirmation Required",
+            )
+        else:
+            try:
+                msgs: list[str] = []
+                planned_cmds: list[str] = []
+                had_warnings = False
+                for target in _REMOTE_BACKENDS:
+                    t_prof = resolve_compute_profile(cfg, backend=target)
+                    t_impl = get_compute_backend(
+                        cfg,
+                        profile=t_prof,
+                        repo_root=repo_root,
+                        data_dir=data_dir,
+                    )
+                    t_res = t_impl.down(all_jobs=True, dry_run=dry_run)
+                    msgs.append(f"{target}: {t_res.detail}")
+                    for cmd in t_res.commands:
+                        planned_cmds.append(" ".join(cmd))
+                    if t_res.warnings or t_res.remaining_ids:
+                        had_warnings = True
+                st.cache_data.clear()
+                st.session_state["compute_last_teardown_cmds"] = (
+                    "\n".join(planned_cmds) if (dry_run and planned_cmds) else None
                 )
-                t_res = t_impl.down(all_jobs=True, dry_run=dry_run)
-                msgs.append(f"{target}: {t_res.detail}")
-            st.cache_data.clear()
-            st.session_state["compute_last_banner"] = " | ".join(msgs)
-        except SamavError as exc:
-            st.session_state["compute_last_error"] = str(exc)
+                if had_warnings and not dry_run:
+                    st.session_state["compute_last_banner"] = None
+                    st.session_state["compute_last_error"] = " | ".join(msgs)
+                else:
+                    st.session_state["compute_last_error"] = None
+                    st.session_state["compute_last_banner"] = " | ".join(msgs)
+            except SamavError as exc:
+                st.session_state["compute_last_banner"] = None
+                st.session_state["compute_last_error"] = str(exc)
 
     if st.session_state["compute_last_error"]:
         st.error(st.session_state["compute_last_error"], title="Compute Action Error")
     if st.session_state["compute_last_banner"]:
-        st.success(st.session_state["compute_last_banner"], title="Compute Status")
+        if dry_run and st.session_state["compute_last_teardown_cmds"]:
+            st.info(st.session_state["compute_last_banner"], title="Teardown Dry-Run")
+            st.code(st.session_state["compute_last_teardown_cmds"], language="bash")
+        else:
+            st.success(st.session_state["compute_last_banner"], title="Compute Status")
 
     verify_res = _cached_verify_smoke(
         cfg,
         str(report_path),
+        selected_backend == "local",
         _stat_token("smoke", report_path),
     )
-    check_res = _cached_backend_check(cfg, selected_backend, str(repo_root))
+    check_res = _cached_backend_check(cfg, selected_backend, str(repo_root), dry_run)
 
     if selected_backend == "colab":
         budget_value = (
@@ -336,8 +382,14 @@ def main() -> None:
     st.subheader("Smoke Verification Summary")
     if verify_res.report is not None:
         rep = verify_res.report
+        if rep.backend != selected_backend:
+            st.warning(
+                f"Loaded smoke report is from backend {rep.backend!r}, "
+                f"not selected backend {selected_backend!r}.",
+                title="Backend Mismatch",
+            )
         tracking_uri = cfg.tracking.tracking_uri if cfg.tracking is not None else None
-        run_display, _is_link = _format_mlflow_run_value(rep.mlflow_run_id, tracking_uri)
+        run_display, is_link = _format_mlflow_run_value(rep.mlflow_run_id, tracking_uri)
         summary_rows = [
             {"Metric": "Backend", "Value": rep.backend},
             {"Metric": "GPU Model", "Value": rep.telemetry.gpu_model or "CPU"},
@@ -354,7 +406,7 @@ def main() -> None:
                 "Value": f"{rep.storage_source}: {rep.storage_check_status}",
             },
             {"Metric": "Auto-Teardown Verified", "Value": str(rep.auto_teardown_verified)},
-            {"Metric": "MLflow Run ID", "Value": run_display},
+            {"Metric": "MLflow Run ID", "Value": rep.mlflow_run_id or "None"},
         ]
         c_tbl, c_chart = st.columns([1.2, 1.0])
         with c_tbl:
@@ -367,6 +419,8 @@ def main() -> None:
                     "storage check, and MLflow run ID"
                 ),
             )
+            if is_link and rep.mlflow_run_id:
+                st.markdown(f"[Open MLflow run `{rep.mlflow_run_id[:12]}`]({run_display})")
         with c_chart:
             st.plotly_chart(
                 _build_latency_chart(rep.matmul_latency_ms, rep.telemetry.vram_gb),
@@ -381,6 +435,7 @@ def main() -> None:
 
     st.subheader("Active Runtimes & Queued Bundles")
     active_rows: list[dict[str, str]] = []
+    status_warnings: list[str] = []
     if not dry_run:
         for target in _REMOTE_BACKENDS:
             try:
@@ -401,8 +456,10 @@ def main() -> None:
                             "Note": rec.note or "",
                         }
                     )
-            except SamavError:
-                continue
+            except SamavError as exc:
+                status_warnings.append(f"{target} status probe failed: {exc}")
+    for warn_msg in status_warnings:
+        st.warning(warn_msg, title="Status Probe Warning")
     runtimes_rows = active_rows or [
         {"Backend": "-", "ID": "-", "Name": "None active", "Status": "IDLE", "Note": ""}
     ]

@@ -1,6 +1,7 @@
 """ComputeBackend protocol and strict bounded Pydantic v2 schemas for P1-S07."""
 
 import math
+import re
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal, Protocol
 
@@ -9,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from samav.config.schema import (
     AWS_REGION_PATTERN,
     MAX_TAG_VALUE_LENGTH,
+    RESERVED_PROVENANCE_TAGS,
     SAFE_IDENTIFIER_PATTERN,
     AmpDtype,
     ComputeBackendName,
@@ -25,9 +27,8 @@ MAX_BUNDLE_METRICS: Final[int] = 128
 MAX_BUNDLE_ARTIFACTS: Final[int] = 64
 MAX_BUNDLE_DVC_TARGETS: Final[int] = 16
 MAX_PARAM_VALUE_LENGTH: Final[int] = 500
-RESERVED_BUNDLE_TAG_KEYS: Final[frozenset[str]] = frozenset(
-    {"env", "git_sha", "git_dirty", "config_hash", "phase", "release", "mlflow.parentRunId"}
-)
+RESERVED_BUNDLE_TAG_KEYS: Final[frozenset[str]] = RESERVED_PROVENANCE_TAGS
+_SAFE_ID_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 
 StorageSource = Literal["gdrive_ro", "s3_mlops", "local_data", "skipped"]
 StorageCheckStatus = Literal["pass", "fail", "skipped"]
@@ -161,9 +162,7 @@ class RunBundle(BaseModel):
 
     @model_validator(mode="after")
     def _validate_invariants(self) -> "RunBundle":
-        import re
-
-        id_re = re.compile(SAFE_IDENTIFIER_PATTERN)
+        id_re = _SAFE_ID_REGEX
         if self.run_name != self.job_name and not self.run_name.startswith(f"{self.job_name}-"):
             msg = (
                 f"run_name ({self.run_name!r}) must equal job_name ({self.job_name!r}) "

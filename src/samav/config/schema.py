@@ -19,6 +19,9 @@ SAFE_IDENTIFIER_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 MAX_TRACKING_TAGS: Final[int] = 32
 MAX_TAG_VALUE_LENGTH: Final[int] = 256
 MAX_TRACKING_TIMEOUT_SECONDS: Final[int] = 300
+RESERVED_PROVENANCE_TAGS: Final[frozenset[str]] = frozenset(
+    {"env", "git_sha", "git_dirty", "config_hash", "phase", "release", "mlflow.parentRunId"}
+)
 
 _SAFE_IDENTIFIER_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -756,6 +759,9 @@ class ComputeConfig(BaseModel):
             if self.max_runtime_minutes > 240:
                 msg = "colab backend requires max_runtime_minutes <= 240"
                 raise ValueError(msg)
+            if self.use_spot:
+                msg = "colab backend requires use_spot=False"
+                raise ValueError(msg)
             if self.max_hourly_cost_usd != 0.0:
                 msg = "colab backend requires max_hourly_cost_usd == 0.0"
                 raise ValueError(msg)
@@ -810,6 +816,9 @@ class ComputeConfig(BaseModel):
             raise ValueError(msg)
         if self.mount_gdrive_ro or self.gdrive_cache_dir is not None:
             msg = "local backend forbids mount_gdrive_ro and requires gdrive_cache_dir=None"
+            raise ValueError(msg)
+        if self.use_spot:
+            msg = "local backend requires use_spot=False"
             raise ValueError(msg)
         if self.max_hourly_cost_usd != 0.0:
             msg = "local backend requires max_hourly_cost_usd == 0.0"

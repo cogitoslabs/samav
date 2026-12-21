@@ -1,5 +1,6 @@
 """ColabBackend automating Google Colab Pro via google-colab-cli (POSIX / WSL2)."""
 
+import logging
 import os
 import re
 import shutil
@@ -7,6 +8,7 @@ import subprocess
 import tempfile
 import uuid
 from pathlib import Path
+from typing import Final
 
 from samav.compute.base import (
     BackendCheckReport,
@@ -19,20 +21,51 @@ from samav.compute.base import (
 from samav.compute.runtime import (
     ProcessRunner,
     build_clean_source_archive,
+    copy_extracted_outputs,
     safe_extract_tarball,
     tokenize_safe_job_command,
 )
 from samav.compute.smoke import finalize_smoke_report_teardown
-from samav.compute.sync import SMOKE_REPORT_FILENAME, sync_pending_bundles, sync_run_bundle
+from samav.compute.sync import (
+    SMOKE_REPORT_FILENAME,
+    sync_backend_bundles,
+    sync_run_bundle,
+)
 from samav.config.loader import resolve_skip_cloud
 from samav.config.schema import ComputeBackendName, ComputeConfig, SamavConfig
 from samav.errors import ComputeError
+from samav.utils.provenance import GIT_SHA_PATTERN, get_git_sha
+
+logger = logging.getLogger(__name__)
 
 _WINDOWS_DRIVE_RE = re.compile(r"^([A-Za-z]):[\\/](.*)$")
-_CU_BALANCE_RE = re.compile(
-    r"(?:remaining|balance|available|compute\s+units?)[^\d]{0,20}(\d+(?:\.\d+)?)",
+_CU_REMAINING_BEFORE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(?:compute\s+units?\s+|cus?\s+)?remaining\b",
     re.IGNORECASE,
 )
+_CU_REMAINING_AFTER_RE = re.compile(
+    r"(?:remaining|balance|available)[^\d\n]{0,20}(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_CU_GENERIC_RE = re.compile(
+    r"compute\s+units?[^\d\n]{0,20}(\d+(?:\.\d+)?)",
+    re.IGNORECASE,
+)
+_SESSION_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+_SESSION_SKIP_PREFIXES: Final[tuple[str, ...]] = (
+    "session",
+    "name",
+    "id ",
+    "id\t",
+    "no active",
+    "no sessions",
+    "none",
+    "total:",
+    "total ",
+    "0 active",
+    "found 0",
+)
+_MAX_GDRIVE_CACHE_COPY_BYTES: Final[int] = 4 * 1024**3
 
 
 def windows_to_wsl_path(path: Path) -> str:
@@ -68,8 +101,19 @@ def _default_colab_runner(
 
 
 def parse_cu_balance(usage_stdout: str) -> float | None:
-    """Best-effort extraction of remaining Colab Compute Units from `colab usage` output."""
-    match = _CU_BALANCE_RE.search(usage_stdout)
+    """Extract remaining Colab Compute Units from `colab usage` output without matching 'used'."""
+    for pattern in (_CU_REMAINING_BEFORE_RE, _CU_REMAINING_AFTER_RE):
+        match = pattern.search(usage_stdout)
+        if match is not None:
+            try:
+                value = float(match.group(1))
+            except ValueError:
+                continue
+            return value if value >= 0.0 else None
+
+    if "used" in usage_stdout.lower():
+        return None
+    match = _CU_GENERIC_RE.search(usage_stdout)
     if match is None:
         return None
     try:
@@ -84,10 +128,17 @@ def parse_colab_sessions(sessions_stdout: str) -> list[RuntimeJobRecord]:
     records: list[RuntimeJobRecord] = []
     for raw_line in sessions_stdout.splitlines():
         line = raw_line.strip()
-        if not line or line.lower().startswith(("session", "name", "---", "no active")):
+        if not line:
+            continue
+        if all(ch in "-=+*_ \t|" for ch in line):
+            continue
+        lower = line.lower()
+        if lower.startswith(_SESSION_SKIP_PREFIXES):
             continue
         parts = line.split()
         session_id = parts[0]
+        if not _SESSION_ID_RE.fullmatch(session_id):
+            continue
         status = parts[1] if len(parts) > 1 else "active"
         gpu = parts[2] if len(parts) > 2 else None
         records.append(
@@ -106,9 +157,11 @@ def render_colab_bootstrap_script(
     spec: ComputeJobSpec,
     *,
     argv: tuple[str, ...],
+    git_sha: str | None = None,
     remote_archive_path: str = "/tmp/samav_src.tar.gz",  # noqa: S108
     remote_work_dir: str = "/tmp/samav_work",  # noqa: S108
     remote_out_tar: str = "/tmp/samav_out.tar.gz",  # noqa: S108
+    max_cache_bytes: int = _MAX_GDRIVE_CACHE_COPY_BYTES,
 ) -> str:
     """Render deterministic, secret-free Python bootstrap script executed via `colab exec`."""
     gdrive_dir = spec.profile.gdrive_cache_dir or ""
@@ -116,6 +169,7 @@ def render_colab_bootstrap_script(
     output_paths = list(spec.output_rel_paths)
     compute_subdir = spec.profile.compute_subdir
     argv_list = list(argv)
+    export_git_sha = git_sha if (git_sha and GIT_SHA_PATTERN.fullmatch(git_sha)) else None
 
     return f'''"""Auto-generated SAMAV P1-S07 Colab Pro bootstrap script."""
 import os
@@ -130,9 +184,11 @@ OUT_TAR = Path({remote_out_tar!r})
 CACHE_RO = Path("/tmp/samav_cache_ro")
 GDRIVE_CACHE_DIR = Path({gdrive_dir!r}) if {bool(gdrive_dir)!r} else None
 MOUNT_GDRIVE_RO = {mount_gdrive!r}
+MAX_CACHE_BYTES = {max_cache_bytes!r}
 COMPUTE_SUBDIR = {compute_subdir!r}
 OUTPUT_REL_PATHS = {output_paths!r}
 JOB_ARGV = {argv_list!r}
+EXPORT_GIT_SHA = {export_git_sha!r}
 
 if WORK_DIR.exists():
     shutil.rmtree(WORK_DIR)
@@ -150,13 +206,29 @@ if MOUNT_GDRIVE_RO:
         shutil.rmtree(CACHE_RO)
     CACHE_RO.mkdir(parents=True, exist_ok=True)
     # Convention-enforced read-only access on /content/drive; OS-enforced a-w on staging dir.
-    if GDRIVE_CACHE_DIR is not None and GDRIVE_CACHE_DIR.is_dir():
-        for src_file in sorted(GDRIVE_CACHE_DIR.rglob("*")):
-            if src_file.is_file() and not src_file.is_symlink():
+    copied_bytes = 0
+    if (
+        GDRIVE_CACHE_DIR is not None
+        and GDRIVE_CACHE_DIR.is_dir()
+        and not GDRIVE_CACHE_DIR.is_symlink()
+    ):
+        for root_str, _dir_names, file_names in os.walk(GDRIVE_CACHE_DIR, followlinks=False):
+            root_path = Path(root_str)
+            for fname in sorted(file_names):
+                src_file = root_path / fname
+                if not src_file.is_file() or src_file.is_symlink():
+                    continue
+                size = src_file.stat().st_size
+                if copied_bytes + size > MAX_CACHE_BYTES:
+                    raise RuntimeError(
+                        "Google Drive cache copy exceeds limit "
+                        f"({{copied_bytes + size}} > {{MAX_CACHE_BYTES}})"
+                    )
                 rel = src_file.relative_to(GDRIVE_CACHE_DIR)
                 dst = CACHE_RO / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src_file, dst)
+                copied_bytes += size
     for root, dirs, files in os.walk(CACHE_RO, topdown=False):
         for fname in files:
             os.chmod(Path(root) / fname, 0o444)
@@ -180,6 +252,8 @@ subprocess.run(
 env = dict(os.environ)
 env["SAMAV_SKIP_CLOUD"] = "1"
 env["SAMAV_COLAB_CACHE_RO"] = str(CACHE_RO)
+if EXPORT_GIT_SHA is not None:
+    env["SAMAV_GIT_SHA"] = EXPORT_GIT_SHA
 
 compute_dir = WORK_DIR / "data" / COMPUTE_SUBDIR
 compute_dir.mkdir(parents=True, exist_ok=True)
@@ -196,7 +270,7 @@ with log_path.open("w", encoding="utf-8") as log_handle:
         check=False,
     )
 
-print(log_path.read_text(encoding="utf-8")[-4000:])
+print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:])
 
 with tarfile.open(OUT_TAR, "w:gz") as out_tf:
     data_dir = WORK_DIR / "data"
@@ -206,8 +280,16 @@ with tarfile.open(OUT_TAR, "w:gz") as out_tf:
                 out_tf.add(item, arcname=item.relative_to(data_dir).as_posix())
     for rel in OUTPUT_REL_PATHS:
         candidate = data_dir / rel
-        if candidate.is_file() and not candidate.is_symlink():
+        if candidate.is_symlink():
+            continue
+        if candidate.is_file():
             out_tf.add(candidate, arcname=rel)
+        elif candidate.is_dir():
+            for r_str, _ds, fs in os.walk(candidate, followlinks=False):
+                for fn in sorted(fs):
+                    fp = Path(r_str) / fn
+                    if fp.is_file() and not fp.is_symlink():
+                        out_tf.add(fp, arcname=fp.relative_to(data_dir).as_posix())
 
 raise SystemExit(proc.returncode)
 '''
@@ -258,10 +340,13 @@ class ColabBackend:
     def check(self, *, dry_run: bool = False) -> BackendCheckReport:
         remediation = "Run in WSL2: uv tool install google-colab-cli && colab usage"
         if dry_run:
+            cli_ok = shutil.which("colab") is not None or (
+                os.name == "nt" and shutil.which("wsl") is not None
+            )
             return BackendCheckReport(
                 backend="colab",
                 status="ok",
-                cli_available=shutil.which("colab") is not None or os.name == "nt",
+                cli_available=cli_ok,
                 authenticated=None,
                 hourly_cost_cap_usd=0.0,
                 detail="Colab dry-run check (live OAuth/CU balance skipped)",
@@ -336,34 +421,13 @@ class ColabBackend:
             warnings=tuple(warnings),
         )
 
-    def _copy_extracted_outputs(self, stage_dir: Path) -> tuple[Path | None, Path | None]:
-        """Copy extracted remote outputs into self._data_dir and locate report/bundle."""
-        smoke_report_path: Path | None = None
-        bundle_path: Path | None = None
-        for src in sorted(stage_dir.rglob("*")):
-            if not src.is_file() or src.is_symlink():
-                continue
-            rel = src.relative_to(stage_dir)
-            dest = (self._data_dir / rel).resolve()
-            if not dest.is_relative_to(self._data_dir):
-                msg = f"Extracted Colab artifact escapes data_dir: {rel}"
-                raise ComputeError(msg)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name(f"{dest.name}.tmp")
-            shutil.copy2(src, tmp)
-            os.replace(tmp, dest)
-            if rel.name == SMOKE_REPORT_FILENAME:
-                smoke_report_path = dest
-            if rel.name == "run_bundle.json":
-                bundle_path = dest
-        return smoke_report_path, bundle_path
-
     def submit(self, spec: ComputeJobSpec, *, dry_run: bool = False) -> ComputeSubmitResult:
         argv = tokenize_safe_job_command(
             spec.command,
             allowed_executables=spec.profile.allowed_executables,
         )
-        bootstrap_script = render_colab_bootstrap_script(spec, argv=argv)
+        git_sha = get_git_sha(self._repo_root)
+        bootstrap_script = render_colab_bootstrap_script(spec, argv=argv, git_sha=git_sha)
         planned_session = f"samav-{spec.job_name[:24]}-{uuid.uuid4().hex[:8]}"
         prefix_str = " ".join(self._cli_prefix())
         rendered = (
@@ -426,6 +490,7 @@ class ColabBackend:
             exec_exit_code = 1
             observed_stopped = False
             warnings: list[str] = []
+            active_exc: BaseException | None = None
             try:
                 if spec.profile.mount_gdrive_ro:
                     try:
@@ -488,14 +553,18 @@ class ColabBackend:
                 if dl_proc.returncode != 0:
                     detail = (dl_proc.stderr or dl_proc.stdout or "download failed").strip()
                     warnings.append(f"Colab output download failed: {detail[:300]}")
+            except BaseException as exc:
+                active_exc = exc
+                raise
             finally:
+                teardown_warnings: list[str] = []
                 try:
                     self._run_cli(
                         ("stop", "-s", planned_session),
                         timeout=spec.profile.teardown_timeout_seconds,
                     )
                 except ComputeError as exc:
-                    warnings.append(f"colab stop error for {planned_session}: {exc}")
+                    teardown_warnings.append(f"colab stop error for {planned_session}: {exc}")
                 try:
                     sess_proc = self._run_cli(
                         ("sessions",),
@@ -508,10 +577,15 @@ class ColabBackend:
                         observed_stopped = planned_session not in active_ids
                     else:
                         observed_stopped = False
-                        warnings.append("Could not verify Colab session list after stop")
+                        teardown_warnings.append("Could not verify Colab session list after stop")
                 except ComputeError as exc:
                     observed_stopped = False
-                    warnings.append(f"colab sessions verification failed: {exc}")
+                    teardown_warnings.append(f"colab sessions verification failed: {exc}")
+                warnings.extend(teardown_warnings)
+                for tw in teardown_warnings:
+                    logger.warning("%s", tw)
+                    if active_exc is not None:
+                        active_exc.add_note(tw)
 
             smoke_report_path: Path | None = None
             bundle_path: Path | None = None
@@ -524,7 +598,11 @@ class ColabBackend:
                     max_file_bytes=spec.profile.max_bundle_bytes,
                     max_total_bytes=spec.profile.max_bundle_bytes * 2,
                 )
-                smoke_report_path, bundle_path = self._copy_extracted_outputs(stage_dir)
+                smoke_report_path, bundle_path = copy_extracted_outputs(
+                    stage_dir,
+                    self._data_dir,
+                    smoke_report_filename=SMOKE_REPORT_FILENAME,
+                )
 
             if smoke_report_path is not None:
                 finalized = finalize_smoke_report_teardown(
@@ -533,6 +611,10 @@ class ColabBackend:
                     compute_cfg=spec.profile,
                 )
                 if finalized.status != "pass":
+                    exec_exit_code = 1
+            elif spec.job_name == "gpu_smoke_test":
+                warnings.append("Smoke test produced no retrievable gpu_smoke_report.json")
+                if exec_exit_code == 0:
                     exec_exit_code = 1
 
             mlflow_run_id: str | None = None
@@ -635,22 +717,12 @@ class ColabBackend:
         skip_dvc: bool = False,
         dry_run: bool = False,
     ) -> SyncResult:
-        effective_cfg = self._config.model_copy(update={"compute": self._profile})
-        if bundle_path is not None:
-            return sync_run_bundle(
-                bundle_path,
-                config=effective_cfg,
-                repo_root=self._repo_root,
-                data_dir=self._data_dir,
-                skip_dvc=skip_dvc,
-                dry_run=dry_run,
-            )
-        compute_dir = self._data_dir / self._profile.compute_subdir
-        return sync_pending_bundles(
-            compute_dir,
-            config=effective_cfg,
+        return sync_backend_bundles(
+            config=self._config,
+            profile=self._profile,
             repo_root=self._repo_root,
             data_dir=self._data_dir,
+            bundle_path=bundle_path,
             skip_dvc=skip_dvc,
             dry_run=dry_run,
         )

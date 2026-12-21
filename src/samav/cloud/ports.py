@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from samav.config.schema import StrictPath
 
+DEFAULT_SKYPILOT_CONTROLLER_ROLE_NAME: Final[str] = "skypilot-v1"
 SSM_COMMAND_TIMEOUT_SECONDS: Final[int] = 300
 SSM_POLL_INTERVAL_SECONDS: Final[float] = 2.0
 SSM_MAX_POLL_ATTEMPTS: Final[int] = 150
@@ -194,5 +195,5 @@ class SpotPricingPort(Protocol):
         role_name: str,
         *,
         check_controller_role: bool = False,
-        controller_role_name: str = "skypilot-v1",
+        controller_role_name: str = DEFAULT_SKYPILOT_CONTROLLER_ROLE_NAME,
     ) -> SpotIamCheckResult: ...

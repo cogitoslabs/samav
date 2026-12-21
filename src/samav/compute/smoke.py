@@ -1,6 +1,8 @@
 """End-to-end GPU/local smoke payload, teardown finalizer, and read-only verifier."""
 
 import math
+import os
+import stat
 import time
 import uuid
 from pathlib import Path
@@ -23,13 +25,12 @@ from samav.compute.runtime import (
     read_bounded_json,
     utc_now_iso,
 )
-from samav.compute.sync import SMOKE_REPORT_FILENAME, write_run_bundle
+from samav.compute.sync import COMPUTE_LOCK_FILENAME, SMOKE_REPORT_FILENAME, write_run_bundle
 from samav.config.schema import ComputeConfig, SamavConfig
 from samav.errors import CloudInfraError, ComputeError
 from samav.utils.locking import pipeline_lock
 from samav.utils.provenance import get_git_sha, hash_config, is_git_dirty
 
-COMPUTE_LOCK_FILENAME: Final[str] = ".compute.lock"
 GDRIVE_MOUNT_ROOT: Final[Path] = Path("/content/drive")
 COLAB_CACHE_RO_DIR: Final[Path] = Path("/tmp/samav_cache_ro")  # noqa: S108
 
@@ -128,19 +129,62 @@ def _check_storage_access(
                 f"Read-only staging directory missing at {COLAB_CACHE_RO_DIR}",
                 warnings,
             )
-        probe_path = COLAB_CACHE_RO_DIR / ".write_probe"
-        try:
-            with probe_path.open("w", encoding="utf-8") as handle:
-                handle.write("probe")
-        except PermissionError:
-            pass
-        else:
-            probe_path.unlink(missing_ok=True)
+        writable_paths: list[str] = []
+        for root_str, dir_names, file_names in os.walk(COLAB_CACHE_RO_DIR, followlinks=False):
+            root_path = Path(root_str)
+            try:
+                if stat.S_IMODE(root_path.lstat().st_mode) & 0o222:
+                    writable_paths.append(str(root_path))
+            except OSError as exc:
+                return (
+                    "gdrive_ro",
+                    "fail",
+                    f"Unable to stat staging directory {root_path}: {exc}",
+                    warnings,
+                )
+            for name in (*dir_names, *file_names):
+                child = root_path / name
+                try:
+                    if stat.S_IMODE(child.lstat().st_mode) & 0o222:
+                        writable_paths.append(str(child))
+                except OSError:
+                    continue
+        if writable_paths:
             return (
                 "gdrive_ro",
                 "fail",
-                f"Staging directory {COLAB_CACHE_RO_DIR} permitted write access",
+                f"Staging directory {COLAB_CACHE_RO_DIR} has writable mode bits on: "
+                f"{writable_paths[:3]}",
                 warnings,
+            )
+
+        is_root = hasattr(os, "geteuid") and os.geteuid() == 0
+        if is_root:
+            warnings.append(
+                "Running as root (uid=0, CAP_DAC_OVERRIDE bypasses POSIX DAC write rejection); "
+                f"verified zero write mode bits on {COLAB_CACHE_RO_DIR}"
+            )
+            ro_detail = (
+                f"Drive mounted (convention RO) and {COLAB_CACHE_RO_DIR} verified "
+                "mode 0o555/0o444 (root write probe skipped)"
+            )
+        else:
+            probe_path = COLAB_CACHE_RO_DIR / ".write_probe"
+            try:
+                with probe_path.open("w", encoding="utf-8") as handle:
+                    handle.write("probe")
+            except PermissionError:
+                pass
+            else:
+                probe_path.unlink(missing_ok=True)
+                return (
+                    "gdrive_ro",
+                    "fail",
+                    f"Staging directory {COLAB_CACHE_RO_DIR} permitted write access",
+                    warnings,
+                )
+            ro_detail = (
+                f"Drive mounted (convention RO) and {COLAB_CACHE_RO_DIR} verified write-rejected"
             )
 
         if compute_cfg.gdrive_cache_dir and not Path(compute_cfg.gdrive_cache_dir).exists():
@@ -151,15 +195,10 @@ def _check_storage_access(
             return (
                 "gdrive_ro",
                 "pass",
-                f"Drive mounted & {COLAB_CACHE_RO_DIR} write-rejected; cache folder pending P1-S08",
+                f"{ro_detail}; cache folder pending P1-S08",
                 warnings,
             )
-        return (
-            "gdrive_ro",
-            "pass",
-            f"Drive mounted (convention RO) and {COLAB_CACHE_RO_DIR} verified write-rejected",
-            warnings,
-        )
+        return ("gdrive_ro", "pass", ro_detail, warnings)
 
     if compute_cfg.backend == "aws_spot":
         if not mlops_bucket or not aws_region:
@@ -218,16 +257,25 @@ def run_smoke_payload(
         if not telemetry.cuda_available:
             errors.append(f"Backend {compute_cfg.backend!r} requires cuda_available=True")
 
-    latency_ms, checksum = _run_matmul_benchmark(
-        compute_cfg.matmul_size,
-        seed=config.seed,
-        cuda_available=telemetry.cuda_available,
-        amp_dtype=telemetry.amp_dtype,
-    )
-    if not math.isfinite(checksum) or not math.isfinite(latency_ms) or latency_ms <= 0.0:
-        errors.append(f"Non-finite or invalid matmul benchmark result: {latency_ms}, {checksum}")
-        checksum = 0.0 if not math.isfinite(checksum) else checksum
-        latency_ms = max(latency_ms, 1e-6) if math.isfinite(latency_ms) else 1e-6
+    if compute_cfg.backend in {"colab", "aws_spot"} and not telemetry.cuda_available:
+        latency_ms = 1e-6
+        checksum = 0.0
+        warnings.append("Skipped matmul benchmark because cuda_available=False on remote backend")
+    else:
+        latency_ms, checksum = _run_matmul_benchmark(
+            compute_cfg.matmul_size,
+            seed=config.seed,
+            cuda_available=telemetry.cuda_available,
+            amp_dtype=telemetry.amp_dtype,
+        )
+        if not math.isfinite(checksum) or not math.isfinite(latency_ms) or latency_ms <= 0.0:
+            errors.append(
+                f"Non-finite or invalid matmul benchmark result: {latency_ms}, {checksum}"
+            )
+            checksum = 0.0 if not math.isfinite(checksum) else checksum
+            latency_ms = max(latency_ms, 1e-6) if math.isfinite(latency_ms) else 1e-6
+
+    rounded_latency_ms = max(round(latency_ms, 4), 1e-6)
 
     storage_source, storage_status, storage_detail, storage_warnings = _check_storage_access(
         compute_cfg,
@@ -260,7 +308,7 @@ def run_smoke_payload(
         config_hash=config_hash,
         telemetry=telemetry,
         matmul_size=compute_cfg.matmul_size,
-        matmul_latency_ms=round(latency_ms, 4),
+        matmul_latency_ms=rounded_latency_ms,
         matmul_checksum=checksum,
         storage_source=storage_source,
         storage_check_status=storage_status,
@@ -295,7 +343,7 @@ def run_smoke_payload(
             "smoke_gpu_model": telemetry.gpu_model or "cpu",
         },
         metrics={
-            "matmul_latency_ms": round(latency_ms, 4),
+            "matmul_latency_ms": rounded_latency_ms,
             "matmul_checksum": checksum,
             "cuda_available": 1.0 if telemetry.cuda_available else 0.0,
         },
@@ -312,6 +360,8 @@ def run_smoke_payload(
         warnings=lock_warnings,
         error_cls=ComputeError,
     ):
+        if lock_warnings:
+            report = report.model_copy(update={"warnings": (*report.warnings, *lock_warnings)})
         atomic_write_json(compute_dir / SMOKE_REPORT_FILENAME, report)
         write_run_bundle(compute_dir / "runs" / bundle_id / "run_bundle.json", bundle)
 

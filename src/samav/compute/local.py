@@ -19,7 +19,11 @@ from samav.compute.runtime import (
     tokenize_safe_job_command,
 )
 from samav.compute.smoke import run_smoke_payload
-from samav.compute.sync import SMOKE_REPORT_FILENAME, sync_pending_bundles, sync_run_bundle
+from samav.compute.sync import (
+    SMOKE_REPORT_FILENAME,
+    sync_backend_bundles,
+    sync_run_bundle,
+)
 from samav.config.loader import resolve_skip_cloud
 from samav.config.schema import ComputeBackendName, SamavConfig
 from samav.errors import ComputeError
@@ -190,24 +194,15 @@ class LocalBackend:
         skip_dvc: bool = False,
         dry_run: bool = False,
     ) -> SyncResult:
-        if bundle_path is not None:
-            return sync_run_bundle(
-                bundle_path,
-                config=self._config,
-                repo_root=self._repo_root,
-                data_dir=self._data_dir,
-                skip_dvc=skip_dvc,
-                dry_run=dry_run,
-            )
         if self._config.compute is None:
             msg = "SamavConfig.compute is required for LocalBackend.sync"
             raise ComputeError(msg)
-        compute_dir = self._data_dir / self._config.compute.compute_subdir
-        return sync_pending_bundles(
-            compute_dir,
+        return sync_backend_bundles(
             config=self._config,
+            profile=self._config.compute,
             repo_root=self._repo_root,
             data_dir=self._data_dir,
+            bundle_path=bundle_path,
             skip_dvc=skip_dvc,
             dry_run=dry_run,
         )

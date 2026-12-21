@@ -1,0 +1,46 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build-rework P1-S07"
+
+--- OUTPUT ---
+root agent idle; waiting for 2 background task(s) to finish
+Running `terraform fmt`/`validate` and the full quality gate (`ruff format --check`, `ruff check`, `mypy`, and `pytest`) in the background. I'll report the results once both finish.
+`terraform fmt` and `terraform validate` passed across `infra/bootstrap`, `infra/envs/dev`, `infra/envs/qa`, and `infra/envs/prod`. Waiting for the full `pytest` suite (`ruff` and `mypy` already passed) to finish.
+Completed `build-rework` for **P1-S07**. All 24 comments (`B-1`–`B-24`) in [P1-S07.md](file:///E:/dev/samav/.sdlc/build_review/P1-S07.md) have been marked `accepted` with `action status` left `open` (and `.sdlc/test_results/P1-S07.md` had zero `fail` rows).
+
+### Summary of Changes
+
+- **High severity (`B-1`–`B-6`):**
+  - [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py): Capture `JOB_RC` around `dvc pull` + job execution (teeing to `data/compute/bootstrap.log`) so `upload_script` always runs before exiting; filter terminal SkyPilot states in `parse_sky_records()` and propagate probe failures via `_probe_status()` so `submit()`/`down()` never report false-positive teardowns; strictly gate dry-run placeholders behind `dry_run=True` and fail live runs when `infra/envs/<env>` or required Terraform outputs are missing.
+  - [smoke.py](file:///E:/dev/samav/src/samav/compute/smoke.py): Verify zero POSIX write bits (`stat.S_IMODE(...) & 0o222 == 0`) on `COLAB_CACHE_RO_DIR` and skip the `open("w")` write probe when running as `uid=0` (Colab root) with a clear warning.
+  - [aws_adapter.py](file:///E:/dev/samav/src/samav/cloud/aws_adapter.py): Query EC2 Spot price history with a 1-hour lookback (`StartTime`/`EndTime`) and select the latest `Timestamp` per `(instance_type, availability_zone)` before picking the minimum price per instance type.
+  - [sync.py](file:///E:/dev/samav/src/samav/compute/sync.py): Resolve and pass validated repo-relative DVC paths (e.g., `data/processed/deap`) to `dvc push`.
+
+- **Medium severity (`B-7`–`B-20`):**
+  - [colab.py](file:///E:/dev/samav/src/samav/compute/colab.py) & [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py): Export `SAMAV_GIT_SHA` on both remote backends strictly when matching `GIT_SHA_PATTERN`; decode Colab bootstrap logs with `errors="replace"`; attach teardown warnings via `logger.warning()` and `exc.add_note()`; bound Drive cache copying (`4 GiB`, `followlinks=False`); pack directory entries safely; fail `exit_code` when a smoke run yields no `gpu_smoke_report.json`.
+  - [runtime.py](file:///E:/dev/samav/src/samav/compute/runtime.py): Replaced `shlex` operator-token check with quote-aware character scanning (blocking compound operators like `>&`, `|&`, `;;;`, `<>`); moved `assert_archive_secret_free()` before `os.replace()` and added symlink-component checks; wrapped tar extraction errors as `ComputeError` and rejected negative sizes and Windows drive-letter prefixes.
+  - [smoke.py](file:///E:/dev/samav/src/samav/compute/smoke.py): Clamped latency with `max(round(latency_ms, 4), 1e-6)`, appended `lock_warnings` to `report.warnings`, and skipped the CPU matmul benchmark on remote backends when `cuda_available=False`.
+  - [sync.py](file:///E:/dev/samav/src/samav/compute/sync.py) & [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py): Added optional provenance overrides (`git_sha_override`, `git_dirty_override`, `config_hash_override`) so replay preserves remote provenance; acquired `.compute.lock` in `_backfill_smoke_report_run_id()`; uploaded a post-run-ID `run_bundle.json` snapshot; isolated corrupt queued bundles; caught `ComputeError` from DVC runner; early-returned on `sync_state == "skipped"`.
+  - [05_compute_launcher.py](file:///E:/dev/samav/src/samav/ui/pages/05_compute_launcher.py): Added confirmation checkbox for live `Terminate All Runtimes` and command preview for dry-run teardown; displayed `st.error` on sync failures; passed `dry_run` to backend checks; included `skip_cloud` in `context_key`; stopped hardcoding `allow_cpu=True` and flagged backend mismatches; rendered clickable MLflow links without hardcoded experiment ID `0`; surfaced `status()` probe warnings.
+  - [compute.py](file:///E:/dev/samav/src/samav/cli/compute.py): Rendered dry-run specs with `markup=False` and exited `1` on teardown warnings or remaining IDs.
+  - [colab.py](file:///E:/dev/samav/src/samav/compute/colab.py): Prioritized `remaining`/`balance`/`available` over `used` in `parse_cu_balance()` and tightened `parse_colab_sessions()` filtering.
+  - [locking.py](file:///E:/dev/samav/src/samav/utils/locking.py): Declared explicit `ctypes.wintypes` `argtypes`/`restype` for 64-bit Windows `kernel32` calls.
+  - [router.py](file:///E:/dev/samav/src/samav/compute/router.py) & [schema.py](file:///E:/dev/samav/src/samav/config/schema.py): Loaded AWS Spot / `heavy_gpu` defaults from target YAML profiles instead of hardcoding values; rejected `use_spot=True` on `colab` and `local`.
+  - [aws_adapter.py](file:///E:/dev/samav/src/samav/cloud/aws_adapter.py) & [ports.py](file:///E:/dev/samav/src/samav/cloud/ports.py): Simulated underlying IAM role ARN for non-SSO assumed-role callers and extracted `DEFAULT_SKYPILOT_CONTROLLER_ROLE_NAME`.
+  - [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml): Reverted the 3 unrelated `timeout-minutes` bumps (`terraform-validate` `10`, `dvc-and-compose-lint` `10`, `container-check` `15`). Note: previously committed `.agents/`, `.sdlc/`, and backfilled `.specs/features/specs/P1-S01.md`–`P1-S06.md` files were left untouched to avoid deleting files or rewriting history without approval.
+
+- **Low severity & tests (`B-21`–`B-24`):**
+  - Extracted `copy_extracted_outputs()` (with symlink checks and `bundle_id` matching) into [runtime.py](file:///E:/dev/samav/src/samav/compute/runtime.py) and `sync_backend_bundles()` into [sync.py](file:///E:/dev/samav/src/samav/compute/sync.py). *(Note: synthesizing fallback `run_bundle.json` for generic `submit` commands that emit none was deferred for P1-S08/P1-S09.)*
+  - Shared `RESERVED_PROVENANCE_TAGS` from [schema.py](file:///E:/dev/samav/src/samav/config/schema.py) (explicitly re-exported in `mlflow_client.py`), compiled `_SAFE_ID_REGEX` at module scope in [base.py](file:///E:/dev/samav/src/samav/compute/base.py), checked `shutil.which("wsl")` in Windows `ColabBackend.check(dry_run=True)`, and fixed `AwsSpotBackend.down()` detail messaging.
+  - Removed unused `account_id` and `aws_region` variables from [variables.tf](file:///E:/dev/samav/infra/modules/compute_iam/variables.tf) and env roots ([dev](file:///E:/dev/samav/infra/envs/dev/main.tf), [qa](file:///E:/dev/samav/infra/envs/qa/main.tf), [prod](file:///E:/dev/samav/infra/envs/prod/main.tf)).
+  - Added offline regression tests across [test_compute_backends.py](file:///E:/dev/samav/tests/test_compute_backends.py), [test_compute_smoke_local.py](file:///E:/dev/samav/tests/test_compute_smoke_local.py), and [test_ui_compute_launcher.py](file:///E:/dev/samav/tests/test_ui_compute_launcher.py).
+
+### Verification
+
+- `uv run ruff format --check .` — **95 files already formatted**
+- `uv run ruff check .` — **All checks passed!**
+- `uv run mypy` — **Success: no issues found in 98 source files**
+- `uv run pytest` — **235 passed, 1 skipped, 1 warning in 319.78s (0:05:19)** (pre-existing SQLAlchemy `SADeprecationWarning` in `tests/test_mlflow_client.py`)
+- `terraform fmt -check -recursive infra` & `terraform validate` (`bootstrap`, `dev`, `qa`, `prod`) — **Success** on all 4 stacks
+
+Next step: run `/feature build-rework-verify P1-S07` to verify the rework.
+
+STATUS: EXIT 0 (859.0s)

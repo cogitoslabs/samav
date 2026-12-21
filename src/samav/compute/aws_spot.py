@@ -28,20 +28,37 @@ from samav.compute.base import (
 from samav.compute.runtime import (
     ProcessRunner,
     build_clean_source_archive,
+    copy_extracted_outputs,
     safe_extract_tarball,
     tokenize_safe_job_command,
 )
 from samav.compute.smoke import finalize_smoke_report_teardown
-from samav.compute.sync import SMOKE_REPORT_FILENAME, sync_pending_bundles, sync_run_bundle
+from samav.compute.sync import (
+    SMOKE_REPORT_FILENAME,
+    sync_backend_bundles,
+    sync_run_bundle,
+)
 from samav.config.loader import resolve_skip_cloud
 from samav.config.schema import ComputeBackendName, ComputeConfig, SamavConfig
 from samav.errors import CloudInfraError, ComputeError, ConfigValidationError
-from samav.utils.provenance import get_git_sha
+from samav.utils.provenance import GIT_SHA_PATTERN, get_git_sha
 
-_DRY_RUN_ROLE: Final[str] = "samav-dev-spot-worker"
 _DRY_RUN_BUCKET: Final[str] = "samav-mlops-dry-run-placeholder"
 _DRY_RUN_KMS_ARN: Final[str] = (
     "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000"
+)
+_TERMINAL_SKY_STATES: Final[frozenset[str]] = frozenset(
+    {
+        "SUCCEEDED",
+        "FAILED",
+        "CANCELLED",
+        "CANCELED",
+        "TERMINATED",
+        "FAILED_SETUP",
+        "FAILED_PRECHECKS",
+        "FAILED_NO_RESOURCE",
+        "FAILED_CONTROLLER",
+    }
 )
 
 
@@ -95,6 +112,8 @@ def parse_sky_records(stdout: str, *, source: str) -> list[RuntimeJobRecord]:
         entry_id = parts[0]
         entry_name = parts[1] if len(parts) > 1 else entry_id
         status = parts[2] if len(parts) > 2 else "UNKNOWN"
+        if status.upper() in _TERMINAL_SKY_STATES:
+            continue
         note = None
         if "sky-jobs-controller" in line:
             note = "SkyPilot managed-jobs controller CPU VM (subject to controller autostop)"
@@ -183,8 +202,16 @@ def render_skypilot_job_yaml(
         "                tf.add(p, arcname=p.relative_to(data_dir).as_posix())\n"
         f"    for rel in {list(spec.output_rel_paths)!r}:\n"
         "        cand = data_dir / rel\n"
-        "        if cand.is_file() and not cand.is_symlink():\n"
+        "        if cand.is_symlink():\n"
+        "            continue\n"
+        "        if cand.is_file():\n"
         "            tf.add(cand, arcname=rel)\n"
+        "        elif cand.is_dir():\n"
+        "            for r, _ds, fs in os.walk(cand, followlinks=False):\n"
+        "                for fn in sorted(fs):\n"
+        "                    fp = Path(r) / fn\n"
+        "                    if fp.is_file() and not fp.is_symlink():\n"
+        "                        tf.add(fp, arcname=fp.relative_to(data_dir).as_posix())\n"
         "adapter = AwsObjectStorageAdapter()\n"
         f"bucket = {mlops_bucket_name!r}\n"
         f"kms = {kms_key_arn!r}\n"
@@ -204,17 +231,29 @@ def render_skypilot_job_yaml(
         "env=env, shell=False, check=False).returncode)"
     )
 
+    compute_log_rel = f"data/{profile.compute_subdir}/bootstrap.log"
+    git_sha_export = (
+        [f"export SAMAV_GIT_SHA={shlex.quote(git_sha)}"]
+        if GIT_SHA_PATTERN.fullmatch(git_sha)
+        else []
+    )
     run_lines = [
         "set -euo pipefail",
         "export SAMAV_SKIP_CLOUD=1",
-        f"export SAMAV_GIT_SHA={shlex.quote(git_sha)}",
+        *git_sha_export,
         f"export SAMAV_MLOPS_BUCKET={shlex.quote(mlops_bucket_name)}",
         f"export SAMAV_KMS_KEY_ARN={shlex.quote(kms_key_arn)}",
         f"export SAMAV_AWS_REGION={shlex.quote(aws_region)}",
         "cd /tmp/samav_work",
-        *dvc_pull_lines,
-        exec_python,
+        f"mkdir -p {shlex.quote(f'data/{profile.compute_subdir}')}",
+        "JOB_RC=0",
+        "(",
+        "  set -euo pipefail",
+        *[f"  {line}" for line in dvc_pull_lines],
+        f"  {exec_python}",
+        f") 2>&1 | tee {shlex.quote(compute_log_rel)} || JOB_RC=$?",
         upload_script,
+        'exit "${JOB_RC}"',
     ]
 
     setup_cmd = "\n".join(
@@ -305,20 +344,55 @@ class AwsSpotBackend:
             except (CloudInfraError, ConfigValidationError):
                 if not dry_run:
                     raise
+        elif not dry_run:
+            msg = f"Terraform environment directory not found for env={env!r}: {stack_dir}"
+            raise ComputeError(msg)
+
         resolved_region = (
             override_region or tf_outputs.get("aws_region") or self._profile.aws_region
         )
         if resolved_region is None:
             msg = "AWS region could not be resolved from --region, Terraform, or ComputeConfig"
             raise ComputeError(msg)
+
+        if dry_run:
+            return {
+                "aws_region": resolved_region,
+                "mlops_bucket_name": tf_outputs.get("mlops_bucket_name", _DRY_RUN_BUCKET),
+                "kms_key_arn": tf_outputs.get("kms_key_arn", _DRY_RUN_KMS_ARN),
+                "spot_worker_role_name": tf_outputs.get(
+                    "spot_worker_role_name",
+                    f"samav-{env}-spot-worker",
+                ),
+                "spot_worker_passrole_policy_arn": tf_outputs.get(
+                    "spot_worker_passrole_policy_arn",
+                    "",
+                ),
+            }
+
+        bucket_name = tf_outputs.get("mlops_bucket_name", "").strip()
+        kms_key_arn = tf_outputs.get("kms_key_arn", "").strip()
+        role_name = tf_outputs.get("spot_worker_role_name", "").strip()
+        missing = [
+            key
+            for key, val in (
+                ("mlops_bucket_name", bucket_name),
+                ("kms_key_arn", kms_key_arn),
+                ("spot_worker_role_name", role_name),
+            )
+            if not val
+        ]
+        if missing:
+            msg = (
+                f"Required Terraform outputs missing for env={env!r}: {', '.join(missing)}. "
+                f"Run: uv run samav control-plane apply --env {env}"
+            )
+            raise ComputeError(msg)
         return {
             "aws_region": resolved_region,
-            "mlops_bucket_name": tf_outputs.get("mlops_bucket_name", _DRY_RUN_BUCKET),
-            "kms_key_arn": tf_outputs.get("kms_key_arn", _DRY_RUN_KMS_ARN),
-            "spot_worker_role_name": tf_outputs.get(
-                "spot_worker_role_name",
-                f"samav-{env}-spot-worker" if dry_run else "",
-            ),
+            "mlops_bucket_name": bucket_name,
+            "kms_key_arn": kms_key_arn,
+            "spot_worker_role_name": role_name,
             "spot_worker_passrole_policy_arn": tf_outputs.get(
                 "spot_worker_passrole_policy_arn",
                 "",
@@ -450,27 +524,6 @@ class AwsSpotBackend:
             warnings=tuple(warnings),
         )
 
-    def _copy_extracted_outputs(self, stage_dir: Path) -> tuple[Path | None, Path | None]:
-        smoke_report_path: Path | None = None
-        bundle_path: Path | None = None
-        for src in sorted(stage_dir.rglob("*")):
-            if not src.is_file() or src.is_symlink():
-                continue
-            rel = src.relative_to(stage_dir)
-            dest = (self._data_dir / rel).resolve()
-            if not dest.is_relative_to(self._data_dir):
-                msg = f"Extracted Spot artifact escapes data_dir: {rel}"
-                raise ComputeError(msg)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            tmp = dest.with_name(f"{dest.name}.tmp")
-            shutil.copy2(src, tmp)
-            os.replace(tmp, dest)
-            if rel.name == SMOKE_REPORT_FILENAME:
-                smoke_report_path = dest
-            if rel.name == "run_bundle.json":
-                bundle_path = dest
-        return smoke_report_path, bundle_path
-
     def submit(self, spec: ComputeJobSpec, *, dry_run: bool = False) -> ComputeSubmitResult:
         profile = spec.profile
         if (
@@ -486,7 +539,7 @@ class AwsSpotBackend:
             override_region=spec.aws_region,
             dry_run=dry_run,
         )
-        role_name = infra["spot_worker_role_name"] or _DRY_RUN_ROLE
+        role_name = infra["spot_worker_role_name"]
         bundle_id = f"{spec.job_name}-{uuid.uuid4().hex[:8]}"
         git_sha = get_git_sha(self._repo_root)
 
@@ -590,17 +643,17 @@ class AwsSpotBackend:
             exit_code = int(launch_proc.returncode)
             warnings: list[str] = []
 
-            observed_stopped = False
-            try:
-                active = self.status()
+            active, probe_errors = self._probe_status()
+            if probe_errors:
+                observed_stopped = False
+                warnings.extend(f"Could not verify worker teardown: {err}" for err in probe_errors)
+            else:
                 worker_active = [
                     r for r in active if launch_name in r.name or launch_name in r.runtime_id
                 ]
                 observed_stopped = len(worker_active) == 0
                 if not observed_stopped:
                     warnings.append(f"Worker {launch_name} still present after launch exit")
-            except ComputeError as exc:
-                warnings.append(f"Could not verify worker teardown: {exc}")
 
             local_out_tar = tmp_dir / "samav_out.tar.gz"
             smoke_report_path: Path | None = None
@@ -623,7 +676,11 @@ class AwsSpotBackend:
                     max_file_bytes=profile.max_bundle_bytes,
                     max_total_bytes=profile.max_bundle_bytes * 2,
                 )
-                smoke_report_path, bundle_path = self._copy_extracted_outputs(stage_dir)
+                smoke_report_path, bundle_path = copy_extracted_outputs(
+                    stage_dir,
+                    self._data_dir,
+                    smoke_report_filename=SMOKE_REPORT_FILENAME,
+                )
             except CloudInfraError as exc:
                 warnings.append(f"Failed to download Spot outputs from S3: {exc}")
 
@@ -634,6 +691,10 @@ class AwsSpotBackend:
                     compute_cfg=profile,
                 )
                 if finalized.status != "pass":
+                    exit_code = 1
+            elif spec.job_name == "gpu_smoke_test":
+                warnings.append("Smoke test produced no retrievable gpu_smoke_report.json")
+                if exit_code == 0:
                     exit_code = 1
 
             mlflow_run_id: str | None = None
@@ -664,8 +725,9 @@ class AwsSpotBackend:
                 warnings=tuple(warnings),
             )
 
-    def status(self) -> tuple[RuntimeJobRecord, ...]:
+    def _probe_status(self) -> tuple[tuple[RuntimeJobRecord, ...], list[str]]:
         records: list[RuntimeJobRecord] = []
+        errors: list[str] = []
         for sub_args, source in (
             (("jobs", "queue"), "managed_job"),
             (("status",), "cluster"),
@@ -675,11 +737,21 @@ class AwsSpotBackend:
                     sub_args,
                     timeout=self._profile.cli_probe_timeout_seconds,
                 )
-            except ComputeError:
+            except ComputeError as exc:
+                errors.append(f"sky {' '.join(sub_args)} failed: {exc}")
                 continue
             if proc.returncode == 0:
                 records.extend(parse_sky_records(proc.stdout or "", source=source))
-        return tuple(records)
+            else:
+                detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+                errors.append(
+                    f"sky {' '.join(sub_args)} returned {proc.returncode}: {detail[:200]}"
+                )
+        return tuple(records), errors
+
+    def status(self) -> tuple[RuntimeJobRecord, ...]:
+        records, _errors = self._probe_status()
+        return records
 
     def down(
         self,
@@ -728,7 +800,17 @@ class AwsSpotBackend:
             except ComputeError as exc:
                 warnings.append(str(exc))
 
-        remaining = tuple(rec.runtime_id for rec in self.status())
+        remaining_records, probe_errors = self._probe_status()
+        warnings.extend(f"Teardown verification probe failed: {err}" for err in probe_errors)
+        remaining = tuple(rec.runtime_id for rec in remaining_records)
+        if len(stopped) == len(cmds) and not warnings and not remaining:
+            detail = "SkyPilot managed job cancel and cluster/controller teardown completed"
+        elif len(stopped) == 0:
+            detail = "SkyPilot teardown commands failed; inspect warnings"
+        else:
+            detail = (
+                f"SkyPilot teardown partially completed ({len(stopped)}/{len(cmds)} commands ok)"
+            )
         return TeardownResult(
             backend="aws_spot",
             dry_run=False,
@@ -736,7 +818,7 @@ class AwsSpotBackend:
             remaining_ids=remaining,
             commands=cmds,
             warnings=tuple(warnings),
-            detail="Issued SkyPilot managed job cancel and cluster/controller teardown",
+            detail=detail,
         )
 
     def sync(
@@ -746,22 +828,12 @@ class AwsSpotBackend:
         skip_dvc: bool = False,
         dry_run: bool = False,
     ) -> SyncResult:
-        effective_cfg = self._config.model_copy(update={"compute": self._profile})
-        if bundle_path is not None:
-            return sync_run_bundle(
-                bundle_path,
-                config=effective_cfg,
-                repo_root=self._repo_root,
-                data_dir=self._data_dir,
-                skip_dvc=skip_dvc,
-                dry_run=dry_run,
-            )
-        compute_dir = self._data_dir / self._profile.compute_subdir
-        return sync_pending_bundles(
-            compute_dir,
-            config=effective_cfg,
+        return sync_backend_bundles(
+            config=self._config,
+            profile=self._profile,
             repo_root=self._repo_root,
             data_dir=self._data_dir,
+            bundle_path=bundle_path,
             skip_dvc=skip_dvc,
             dry_run=dry_run,
         )

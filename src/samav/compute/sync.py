@@ -1,6 +1,7 @@
 """Idempotent RunBundle local replay into MLflow and dvc.yaml-verified DVC push."""
 
 import subprocess
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Final
@@ -20,6 +21,7 @@ from samav.tracking.mlflow_client import (
 )
 from samav.utils.locking import pipeline_lock
 
+COMPUTE_LOCK_FILENAME: Final[str] = ".compute.lock"
 SYNC_LOCK_FILENAME: Final[str] = ".compute_sync.lock"
 SMOKE_REPORT_FILENAME: Final[str] = "gpu_smoke_report.json"
 
@@ -82,14 +84,14 @@ def read_dvc_declared_outputs(repo_root: Path) -> set[str]:
     return declared
 
 
-def _is_registered_dvc_target(
+def _resolve_registered_dvc_target(
     target_rel: str,
     *,
     repo_root: Path,
     data_dir: Path,
     declared_outs: set[str],
-) -> bool:
-    """Validate target resolves inside data_dir and is declared in dvc.yaml or a .dvc file."""
+) -> str | None:
+    """Validate target resolves inside data_dir and return its repo-relative DVC path if valid."""
     resolved_data = data_dir.resolve()
     resolved_repo = repo_root.resolve()
     candidate = (
@@ -107,16 +109,26 @@ def _is_registered_dvc_target(
 
     rel_to_data = resolved_candidate.relative_to(resolved_data).as_posix()
     data_prefixed = f"data/{rel_to_data}"
-    repo_rel = (
-        resolved_candidate.relative_to(resolved_repo).as_posix()
-        if resolved_candidate.is_relative_to(resolved_repo)
-        else target_rel
-    )
+    in_repo = resolved_candidate.is_relative_to(resolved_repo)
+    repo_rel = resolved_candidate.relative_to(resolved_repo).as_posix() if in_repo else None
     norm_target = target_rel.strip("/")
-    if norm_target in declared_outs or repo_rel in declared_outs or data_prefixed in declared_outs:
-        return True
+
+    if repo_rel is not None and repo_rel in declared_outs:
+        return repo_rel
+    if data_prefixed in declared_outs:
+        return data_prefixed
+    if norm_target in declared_outs:
+        return norm_target
+
     dvc_sidecar = Path(f"{resolved_candidate}.dvc")
-    return dvc_sidecar.is_file() and not dvc_sidecar.is_symlink()
+    if dvc_sidecar.is_file() and not dvc_sidecar.is_symlink():
+        if repo_rel is None:
+            msg = (
+                f"DVC target {target_rel!r} with .dvc sidecar is outside repo_root {resolved_repo}"
+            )
+            raise ComputeError(msg)
+        return repo_rel
+    return None
 
 
 def _validate_bundle_artifact_path(
@@ -182,23 +194,34 @@ def _backfill_smoke_report_run_id(
     bundle_id: str,
     mlflow_run_id: str,
     compute_cfg: ComputeConfig,
+    warnings: list[str] | None = None,
 ) -> None:
-    """Update gpu_smoke_report.json with mlflow_run_id if bundle_id matches."""
+    """Update gpu_smoke_report.json with mlflow_run_id under .compute.lock if bundle_id matches."""
     report_path = compute_dir / SMOKE_REPORT_FILENAME
     if not report_path.is_file() or report_path.is_symlink():
         return
-    try:
-        report = read_bounded_json(
-            report_path,
-            GpuSmokeReport,
-            max_bytes=compute_cfg.max_report_bytes,
-        )
-    except ComputeError:
-        return
-    if report.bundle_id != bundle_id or report.mlflow_run_id == mlflow_run_id:
-        return
-    updated = report.model_copy(update={"mlflow_run_id": mlflow_run_id})
-    atomic_write_json(report_path, updated)
+    lock_warnings: list[str] = []
+    with pipeline_lock(
+        compute_dir / COMPUTE_LOCK_FILENAME,
+        timeout_seconds=compute_cfg.lock_timeout_seconds,
+        stale_ttl_seconds=compute_cfg.stale_lock_ttl_seconds,
+        warnings=lock_warnings,
+        error_cls=ComputeError,
+    ):
+        if warnings is not None:
+            warnings.extend(lock_warnings)
+        try:
+            report = read_bounded_json(
+                report_path,
+                GpuSmokeReport,
+                max_bytes=compute_cfg.max_report_bytes,
+            )
+        except ComputeError:
+            return
+        if report.bundle_id != bundle_id or report.mlflow_run_id == mlflow_run_id:
+            return
+        updated = report.model_copy(update={"mlflow_run_id": mlflow_run_id})
+        atomic_write_json(report_path, updated)
 
 
 def _effective_config_for_bundle(config: SamavConfig, bundle: RunBundle) -> SamavConfig:
@@ -214,6 +237,7 @@ def list_queued_bundles(
     compute_dir: Path,
     *,
     compute_cfg: ComputeConfig,
+    warnings: list[str] | None = None,
 ) -> list[tuple[Path, RunBundle]]:
     """Return validated RunBundles under compute_dir/runs sorted by (created_at_utc, bundle_id)."""
     runs_dir = compute_dir / "runs"
@@ -232,7 +256,12 @@ def list_queued_bundles(
     for path in bundle_paths:
         if path.is_symlink():
             continue
-        bundle = read_bounded_json(path, RunBundle, max_bytes=compute_cfg.max_report_bytes)
+        try:
+            bundle = read_bounded_json(path, RunBundle, max_bytes=compute_cfg.max_report_bytes)
+        except ComputeError as exc:
+            if warnings is not None:
+                warnings.append(f"Skipped invalid queued bundle {path.name}: {exc}")
+            continue
         loaded.append((path, bundle))
 
     loaded.sort(key=lambda item: (item[1].created_at_utc, item[1].bundle_id))
@@ -272,9 +301,11 @@ def sync_run_bundle(
             RunBundle,
             max_bytes=compute_cfg.max_report_bytes,
         )
-        if bundle.sync_state == "synced":
+        if bundle.sync_state in {"synced", "skipped"}:
             run_map = (
-                {bundle.bundle_id: bundle.mlflow_run_id} if bundle.mlflow_run_id is not None else {}
+                {bundle.bundle_id: bundle.mlflow_run_id}
+                if bundle.sync_state == "synced" and bundle.mlflow_run_id is not None
+                else {}
             )
             return SyncResult(
                 dry_run=dry_run,
@@ -295,19 +326,22 @@ def sync_run_bundle(
         ]
 
         declared_outs = read_dvc_declared_outputs(repo_root)
+        resolved_dvc_targets: list[str] = []
         if bundle.dvc_targets and not bundle.dvc_pushed and not skip_dvc:
             for target in bundle.dvc_targets:
-                if not _is_registered_dvc_target(
+                resolved_target = _resolve_registered_dvc_target(
                     target,
                     repo_root=repo_root,
                     data_dir=effective_data_dir,
                     declared_outs=declared_outs,
-                ):
+                )
+                if resolved_target is None:
                     msg = (
                         f"DVC target {target!r} is not declared in dvc.yaml stages.*.outs "
                         "or tracked by an existing .dvc file"
                     )
                     raise ComputeError(msg)
+                resolved_dvc_targets.append(resolved_target)
 
         if dry_run:
             return SyncResult(
@@ -319,13 +353,19 @@ def sync_run_bundle(
         current = bundle
         # Phase A: bounded MLflow replay (persist mlflow_run_id before DVC push).
         if current.mlflow_run_id is None:
+            replay_tags = dict(current.tags)
+            replay_tags.setdefault("bundle_backend", current.backend)
+            replay_tags.setdefault("bundle_profile", current.profile_name)
             try:
                 with mlflow_run(
                     TrackedRunRequest(
                         config=effective_cfg,
                         run_name=current.run_name,
-                        tags=current.tags,
+                        tags=replay_tags,
                         repo_path=repo_root,
+                        git_sha_override=current.git_sha,
+                        git_dirty_override=current.git_dirty,
+                        config_hash_override=current.config_hash,
                     ),
                     backend=tracking_backend,
                 ) as handle:
@@ -335,8 +375,17 @@ def sync_run_bundle(
                         handle.log_metrics(current.metrics)
                     for art_path in artifact_files:
                         handle.log_artifact(art_path, artifact_path="compute")
-                    handle.log_artifact(bundle_path, artifact_path="compute")
                     run_id = handle.summary.run_id
+                    with tempfile.TemporaryDirectory(prefix="samav_bundle_art_") as art_tmp:
+                        snapshot_path = Path(art_tmp) / "run_bundle.json"
+                        snapshot = current.model_copy(
+                            update={
+                                "mlflow_run_id": run_id,
+                                "sync_state": "pending" if resolved_dvc_targets else "synced",
+                            }
+                        )
+                        write_run_bundle(snapshot_path, snapshot)
+                        handle.log_artifact(snapshot_path, artifact_path="compute")
             except SamavError as exc:
                 failed = current.model_copy(
                     update={"last_sync_error": str(exc)[:512], "sync_state": "pending"}
@@ -355,11 +404,12 @@ def sync_run_bundle(
                 bundle_id=current.bundle_id,
                 mlflow_run_id=run_id,
                 compute_cfg=compute_cfg,
+                warnings=warnings,
             )
 
         # Phase B: dvc.yaml-verified DVC push.
         dvc_pushed = current.dvc_pushed
-        if current.dvc_targets and not dvc_pushed and not skip_dvc:
+        if resolved_dvc_targets and not dvc_pushed and not skip_dvc:
             dvc_runner = runner if runner is not None else _default_dvc_runner
             cmd = (
                 "uv",
@@ -370,9 +420,24 @@ def sync_run_bundle(
                 "dvc",
                 "push",
                 "--",
-                *current.dvc_targets,
+                *resolved_dvc_targets,
             )
-            proc = dvc_runner(cmd, repo_root)
+            try:
+                proc = dvc_runner(cmd, repo_root)
+            except ComputeError as exc:
+                failed = current.model_copy(
+                    update={"last_sync_error": str(exc)[:512], "sync_state": "pending"}
+                )
+                write_run_bundle(bundle_path, failed)
+                return SyncResult(
+                    dry_run=False,
+                    failed_bundle_ids=(current.bundle_id,),
+                    mlflow_run_ids=(
+                        {current.bundle_id: current.mlflow_run_id} if current.mlflow_run_id else {}
+                    ),
+                    warnings=tuple(warnings),
+                    errors=(f"{current.bundle_id}: dvc push failed: {exc}",),
+                )
             if proc.returncode != 0:
                 detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
                 failed = current.model_copy(
@@ -426,13 +491,13 @@ def sync_pending_bundles(
     if config.compute is None:
         msg = "SamavConfig.compute is required for syncing pending bundles"
         raise ComputeError(msg)
-    bundles = list_queued_bundles(compute_dir, compute_cfg=config.compute)
+    warnings: list[str] = []
+    errors: list[str] = []
+    bundles = list_queued_bundles(compute_dir, compute_cfg=config.compute, warnings=warnings)
     synced: list[str] = []
     skipped: list[str] = []
     failed: list[str] = []
     run_ids: dict[str, str] = {}
-    warnings: list[str] = []
-    errors: list[str] = []
 
     for bundle_path, bundle in bundles:
         if bundle.sync_state == "synced":
@@ -468,4 +533,36 @@ def sync_pending_bundles(
         mlflow_run_ids=run_ids,
         warnings=tuple(warnings),
         errors=tuple(errors),
+    )
+
+
+def sync_backend_bundles(
+    *,
+    config: SamavConfig,
+    profile: ComputeConfig,
+    repo_root: Path,
+    data_dir: Path,
+    bundle_path: Path | None = None,
+    skip_dvc: bool = False,
+    dry_run: bool = False,
+) -> SyncResult:
+    """Shared ComputeBackend.sync() delegation helper for Local, Colab, and AWS Spot."""
+    effective_cfg = config.model_copy(update={"compute": profile})
+    if bundle_path is not None:
+        return sync_run_bundle(
+            bundle_path,
+            config=effective_cfg,
+            repo_root=repo_root,
+            data_dir=data_dir,
+            skip_dvc=skip_dvc,
+            dry_run=dry_run,
+        )
+    compute_dir = data_dir / profile.compute_subdir
+    return sync_pending_bundles(
+        compute_dir,
+        config=effective_cfg,
+        repo_root=repo_root,
+        data_dir=data_dir,
+        skip_dvc=skip_dvc,
+        dry_run=dry_run,
     )
