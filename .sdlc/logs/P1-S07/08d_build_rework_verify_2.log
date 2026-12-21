@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-rework-verify P1-S07"
+
+--- OUTPUT ---
+Verified rework commit `1c4b513` against [P1-S07.md](file:///E:/dev/samav/.sdlc/build_review/P1-S07.md) (table columns and `B-*` IDs preserved; no source edits since `1c4b513`, so `ruff`/`mypy`/`pytest` were not re-run — [08c_verify_fixes_2.log](file:///E:/dev/samav/.sdlc/logs/P1-S07/08c_verify_fixes_2.log) records `235 passed, 1 skipped`).
+
+- **Counts:** `23 closed`, `1 open` (`0 high`, `1 med`, `0 low`).
+- **Closed this pass:**
+  - **B-21 (`low`):** Fallback `run_bundle.json` synthesis in `render_colab_bootstrap_script()` and `ColabBackend.submit()` ([colab.py](file:///E:/dev/samav/src/samav/compute/colab.py#L173-L335), [colab.py](file:///E:/dev/samav/src/samav/compute/colab.py#L488-L505)) matches all 21 `RunBundle` fields ([base.py](file:///E:/dev/samav/src/samav/compute/base.py#L140-L162)) and `SAFE_IDENTIFIER_PATTERN` bounds (`<= 64` chars), alongside the previously extracted `copy_extracted_outputs()` and `sync_backend_bundles()` helpers. Minor non-blocking note: fallback sets `sync_state="pending"` even when `skip_cloud=True`.
+  - **B-24 (`low`):** [test_compute_backends.py](file:///E:/dev/samav/tests/test_compute_backends.py#L424-L432) now asserts `|| JOB_RC=$?` `<` `upload_object_kms` `<` `exit "${JOB_RC}"`, and [test_compute_backends.py](file:///E:/dev/samav/tests/test_compute_backends.py#L992-L1028) now verifies `AwsSpotBackend.submit()` returns `auto_stopped=True` / `exit_code=0` / `status="pass"` for terminal `SUCCEEDED`/`FAILED` jobs (completing (a)–(i)). Non-blocking note: `test_colab_bootstrap_git_sha_and_decode_replace` AST-parses the rendered script and validates a separate `RunBundle` literal rather than executing the fallback snippet.
+- **Remaining `open`:**
+  - **B-20 (`med`):** `1c4b513` added no new unrelated files, but prior unrelated `.agents/`, `.sdlc/`, and `.specs/features/...` changes from `dc93745`/`74f783e` remain on `feat/P1-S07` and still need a user decision on splitting before merge.
+
+Only [P1-S07.md](file:///E:/dev/samav/.sdlc/build_review/P1-S07.md) was updated; nothing was committed.
+
+Open items remain
+
+STATUS: EXIT 0 (188.8s)
