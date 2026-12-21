@@ -1,0 +1,20 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S07"
+
+--- OUTPUT ---
+Completed `/feature doc-rework P1-S07`, updating [P1-S07.md](file:///E:/dev/samav/docs/P1-S07.md) and marking all 7 rows `accepted` (with `action status` left `open`) in [doc_review/P1-S07.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S07.md):
+
+| ID | Summary of Fix | Acceptance | Action |
+| :--- | :--- | :--- | :--- |
+| `DOC-1` | Corrected the `spot_worker_passrole_policy_arn` claim (explicitly noting `samav control-plane apply` captures/discards Terraform stdout and returns only `aws_region`, `tfstate_bucket_name`, `shared_raw_bucket_arn`, and `bootstrap_kms_key_arn`), clarified `AwsSpotBackend._resolve_infra()` loads the policy ARN without consuming or attaching it, and steered users to `-o compute.skypilot_mode=ephemeral_cluster` until a `scripts/` helper exists. | `accepted` | `open` |
+| `DOC-2` | Replaced the Step 4 `submit` command with a self-contained `echo samav-ok` example (noting `build_clean_source_archive()` excludes `data/`), split foreground `control-plane tunnel` (plus optional `control-plane start`) into Terminal 1 and `sync`/`status` into Terminal 2, and separated native PowerShell (`--backend colab`) from WSL2/POSIX (`--all`) teardown. | `accepted` | `open` |
+| `DOC-3` | Updated env var scopes and behavior for `SAMAV_AWS_REGION`, `SAMAV_ENV`, `SAMAV_KMS_KEY_ARN`, `SAMAV_SKIP_CLOUD` (`--in-worker` remote storage probe override), and `SAMAV_MLFLOW_TRACKING_URI` (explicitly noting neither `src/` nor `scripts/` auto-loads `.env`; export or pass `uv run --env-file .env`). | `accepted` | `open` |
+| `DOC-4` | Moved `samav compute check --backend aws_spot --env dev` into the WSL2/POSIX block with `uv tool install 'skypilot[aws]'`, added `uv sync --frozen --group ui` before `uv run samav ui`, and documented the full session-scoped `colab drivemount -s <session> /content/drive` sequence. | `accepted` | `open` |
+| `DOC-5` | Updated `ruff format --check .` to `96 files already formatted` and noted `.sdlc/test_results/P1-S07.md` recorded `95` prior to creating `docs/P1-S07.md` (`ruff 0.17.7` checks Markdown). | `accepted` | `open` |
+| `DOC-6` | Expanded the `Changed Files` exclusion list to match `git diff --name-only b139f14..HEAD` (`.agents/*`, `.guidelines/changes.md`, `.sdlc/*`, `.specs/*`, `docs/P1-S07.md`) and added `src/samav/cloud/control_plane.py` and `src/samav/utils/locking.py` to `Module Inventory`. | `accepted` | `open` |
+| `DOC-7` | Noted `GITHUB_SHA` fallback in `src/samav/utils/provenance.py`, noted `uv` must be installed in WSL2/POSIX for `uv tool install google-colab-cli`, and clarified T-24 ran 6 commands (excluding `uv run samav compute check --dry-run`). | `accepted` | `open` |
+
+**Verification:** `uv run ruff format --check .` exited `0` (`96 files already formatted`). No code files were modified and no commit was created.
+
+*Note on `DOC-1`:* I chose the minimal docs-only fix (steering users to `-o compute.skypilot_mode=ephemeral_cluster` until a helper exists) rather than adding a new IAM-mutating `scripts/` CLI during doc rework. Let me know if you want a follow-up `scripts/` helper created separately.
+
+STATUS: EXIT 0 (170.8s)
