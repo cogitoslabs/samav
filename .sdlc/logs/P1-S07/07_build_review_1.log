@@ -1,0 +1,24 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-review P1-S07"
+
+--- OUTPUT ---
+Build review for **P1-S07** is written to [P1-S07.md](file:///E:/dev/samav/.sdlc/build_review/P1-S07.md).
+
+**Final Verdict:** **Needs changes** (`6 high`, `14 med`, `4 low` — 24 open comments)
+
+### Key `high` Findings
+- **B-1** ([aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L212-L222)): `set -euo pipefail` aborts before `upload_script` when the remote job exits non-zero, losing failure smoke reports, bundles, and logs.
+- **B-2** ([aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L562-L568)): `status()` swallows `ComputeError`/non-zero exits (causing false-positive `auto_teardown_verified=True`), and `parse_sky_records()` doesn't filter terminal job states (causing false-negative `auto_teardown_verified=False`).
+- **B-3** ([aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L293-L325)): `_resolve_infra()` and live `submit()` silently fall back to dry-run placeholders (`_DRY_RUN_BUCKET`, `_DRY_RUN_KMS_ARN`) and `samav-dev-spot-worker` even when `dry_run=False` or `env != "dev"`.
+- **B-4** ([smoke.py](file:///E:/dev/samav/src/samav/compute/smoke.py#L131-L145)): `.write_probe` fails unconditionally on live Google Colab because Colab containers run as `root` (`uid=0`, `CAP_DAC_OVERRIDE`), bypassing `chmod 0o555`/`0o444`.
+- **B-5** ([aws_adapter.py](file:///E:/dev/samav/src/samav/cloud/aws_adapter.py#L429-L464)): `get_latest_spot_prices()` uses `StartTime=now` with no lookback window and picks the minimum historical price rather than the latest timestamp per `(instance_type, AZ)`.
+- **B-6** ([sync.py](file:///E:/dev/samav/src/samav/compute/sync.py#L92-L119)): `dvc push` receives `data_dir`-relative targets (e.g. `processed/deap`) from `cwd=repo_root` instead of repo-relative `data/processed/deap`.
+
+### Notable `med` / Hygiene Highlights
+- **B-7 / B-8 / B-9 / B-16:** Missing `SAMAV_GIT_SHA` on Colab (and crashing `"unknown"` export on `aws_spot`), non-UTF-8 `bootstrap.log` crash before archiving, lost teardown warnings on exceptions, silent exit `0` when a smoke report fails to download, and brittle `colab usage`/`sessions` parsers.
+- **B-10 / B-11 / B-12 / B-13 / B-15 / B-17 / B-18 / B-19:** Compound shell operators bypassing `FORBIDDEN_OPERATOR_TOKENS`, post-`os.replace()` archive secret check, `round(latency_ms, 4)` rounding to `0.0`, `sync.py` provenance/lock/corrupt-bundle issues, Rich markup on rendered specs, missing `ctypes` handle signatures on 64-bit Windows in [locking.py](file:///E:/dev/samav/src/samav/utils/locking.py#L23-L41), hardcoded AWS defaults in [router.py](file:///E:/dev/samav/src/samav/compute/router.py#L82-L86), and skipped IAM simulation for `:assumed-role/` callers.
+- **B-14:** Page 5 ([05_compute_launcher.py](file:///E:/dev/samav/src/samav/ui/pages/05_compute_launcher.py)) silently obeys `dry_run` on `Terminate All Runtimes`, shows `st.success` on failed syncs, runs live `colab` checks during `dry_run=True`, hardcodes `allow_cpu=True`, and drops clickable MLflow links.
+- **B-20:** Branch `feat/P1-S07` (`dc93745`) bundles unrelated `.agents/`, `.sdlc/`, prior `P1-S01`–`P1-S06` specs, and unrelated CI job timeout bumps.
+
+Live verification (Colab Pro L4, `terraform apply` on `dev`, AWS Spot) remains pending as noted in [test_results/P1-S07.md](file:///E:/dev/samav/.sdlc/test_results/P1-S07.md). No code files were modified or committed.
+
+STATUS: EXIT 0 (341.2s)

@@ -1,0 +1,21 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S07"
+
+--- OUTPUT ---
+I reviewed the P1-S07 design and wrote 11 comments to [P1-S07.md](file:///E:/dev/samav/.sdlc/design_review/P1-S07.md). The verdict is **Needs changes**: 1 high, 5 medium and 5 low, all still open.
+
+I checked the design against the live repo. The Terraform wiring inputs (`storage` outputs, `shared_raw_bucket_arn`, `bootstrap_kms_key_arn`) exist, the `head_object_sha256` signature matches, `MAX_RUN_PARAMS` is currently 128, and the CI commands match.
+
+The issues that block build:
+- **D-2 (high):** the secret-free code archive only covers Colab. The AWS Spot path doesn't say how source reaches the VM. A SkyPilot `workdir` could upload `.env` or `.aws` files, which would break the "no AWS keys on remote machines" guarantee. The design also doesn't say how the worker gets the DEAP data (`dvc pull`).
+- **D-1:** `auto_teardown_verified` is written into the smoke report on the remote VM, before teardown has happened. `verify` requires it to be true, so it would either fail or be set without being checked.
+- **D-3:** the Google Drive cache isn't actually read-only. It is only read-only by convention. Nothing in the design fills `samav_cache` either.
+- **D-4:** `--skip-cloud` is appended to every `samav` command. Most subcommands don't accept it, so they would fail on the remote VM.
+- **D-5:** the SkyPilot Managed Jobs controller VM stays up and costs money outside the cost cap. The design also doesn't grant or check the `iam:PassRole` permission it needs.
+- **D-6:** `gpu_type`, `accelerators` and `any_of` all describe the same GPU. Changing the GPU from the CLI or UI would leave the other two stale.
+- **D-8:** the run bundle coming back from the remote VM has no size limits on its params and metrics. Its `dvc_targets` can name any path.
+
+The five low items cover hard-coded defaults, the command-filter rules, lockfile and platform assumptions, and CI test gaps.
+
+Next step is `/feature design-rework P1-S07`.
+
+STATUS: EXIT 0 (150.9s)

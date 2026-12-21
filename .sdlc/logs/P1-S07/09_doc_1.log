@@ -1,0 +1,22 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S07"
+
+--- OUTPUT ---
+Created [P1-S07.md](file:///E:/dev/samav/docs/P1-S07.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`P1-S07` status set to `Docs Completed`, date `2026-12-21`).
+
+### What Was Documented
+- **Plain-language overview & glossary** covering `ComputeBackend` (`local`, `colab`, `aws_spot`), `google-colab-cli`, SkyPilot (`managed_job` / `ephemeral_cluster`), `resolve_amp_dtype()`, `RunBundle`, `GpuSmokeReport`, `iam:PassRole`, and Workbench Page 5.
+- **Verified architecture, configs, and contracts** checked directly against live source:
+  - [pyproject.toml](file:///E:/dev/samav/pyproject.toml) `[gpu]` extra, [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml), and [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) isolation rules.
+  - [colab_gpu.yaml](file:///E:/dev/samav/configs/compute/colab_gpu.yaml), [spot_gpu.yaml](file:///E:/dev/samav/configs/compute/spot_gpu.yaml), and [heavy_gpu.yaml](file:///E:/dev/samav/configs/compute/heavy_gpu.yaml) profiles and shared `ComputeConfig` bounds (`28` fields).
+  - Exact environment variables (`SAMAV_SKIP_CLOUD`, `SAMAV_COLAB_CACHE_RO`, `SAMAV_GIT_SHA`, `SAMAV_MLOPS_BUCKET`, `SAMAV_KMS_KEY_ARN`, `SAMAV_AWS_REGION`, `SAMAV_ENV`, `SAMAV_BUNDLE_ID`, `SKYPILOT_CONFIG`, plus core `.env.example` vars) and concrete local/remote paths.
+  - All `samav compute` CLI subcommands (`check`, `smoke`, `verify`, `submit`, `sync`, `status`, `down`) with exit codes, flags, and [05_compute_launcher.py](file:///E:/dev/samav/src/samav/ui/pages/05_compute_launcher.py) exact UI labels and default widget states.
+  - [infra/modules/compute_iam/main.tf](file:///E:/dev/samav/infra/modules/compute_iam/main.tf) least-privilege IAM role, instance profile, and `iam:PassRole` policy.
+- **How to Use** opening with the `Parameters That Cannot Be Set Automatically (Configure First)` table, followed by offline dry-run/local smoke, WSL2 Colab Pro, `dev` IAM/AWS Spot (`uv run samav control-plane apply --env dev`), generic job submit/sync/teardown, and Workbench UI steps.
+- **Verification counts** cited from [P1-S07.md](file:///E:/dev/samav/.sdlc/test_results/P1-S07.md) (no transient wall-clock timings): `235 passed, 1 skipped, 1 warning`, Ruff lint/format, `mypy` (`98 source files`), `uv lock --check`, Terraform `fmt`/`validate` across all 4 stacks, and the offline CLI smoke chain.
+- **Changed Files** and **Limitations & Known Issues** sections (POSIX/WSL2 requirements, Colab FUSE read-only convention vs. `/tmp/samav_cache_ro` `chmod`, SkyPilot controller overhead, offline-only test scope, and deferred `P1-S08+` items).
+
+### Open Items
+- Live-cloud acceptance steps (Colab Pro L4 smoke, `terraform apply` on `dev` for `infra/modules/compute_iam/`, and live AWS Spot launch) remain unexecuted in the offline pass and are noted under Limitations & Known Issues.
+- Changes are not committed yet; let me know if you want to run `/feature doc-review P1-S07` next.
+
+STATUS: EXIT 0 (249.9s)

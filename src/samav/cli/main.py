@@ -20,8 +20,14 @@ from samav.audit.pipeline import (
     verify_track_ab_report,
 )
 from samav.audit.schemas import AuditVerificationResult, TrackABReport
+from samav.cli.compute import compute_app
 from samav.cli.control_plane import control_plane_app
-from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
+from samav.config.loader import (
+    ConfigLoadRequest,
+    load_config,
+    resolve_default_config_dir,
+    resolve_skip_cloud,
+)
 from samav.config.schema import SAFE_IDENTIFIER_PATTERN
 from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
 from samav.data.schemas import DatasetAuditReport
@@ -57,6 +63,7 @@ app.add_typer(splits_app, name="splits")
 app.add_typer(audit_app, name="audit")
 app.add_typer(baselines_app, name="baselines")
 app.add_typer(control_plane_app, name="control-plane")
+app.add_typer(compute_app, name="compute")
 
 _console = Console()
 _SAFE_DATASET_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
@@ -192,7 +199,7 @@ def run_deap_cmd(
                 subjects=subjects,
                 allow_source_type_change=allow_source_type_change,
                 allow_invalid_windows=allow_invalid_windows,
-                skip_cloud=skip_cloud,
+                skip_cloud=resolve_skip_cloud(skip_cloud),
                 skip_dvc=skip_dvc,
                 dry_run=dry_run,
                 raw_bucket=raw_bucket,
@@ -420,7 +427,7 @@ def splits_generate_cmd(
                 splits_dir=splits_dir,
                 synthetic=synthetic,
                 k_folds_override=k_folds,
-                skip_cloud=skip_cloud,
+                skip_cloud=resolve_skip_cloud(skip_cloud),
                 skip_dvc=skip_dvc,
                 dry_run=dry_run,
             )
@@ -650,7 +657,7 @@ def audit_leakage_cmd(
                 splits_dir=splits_dir,
                 audits_dir=audits_dir,
                 synthetic=synthetic,
-                skip_cloud=skip_cloud,
+                skip_cloud=resolve_skip_cloud(skip_cloud),
                 dry_run=dry_run,
             )
         )
@@ -857,7 +864,7 @@ def baselines_run_cmd(
                 extract_only=extract_only,
                 force_extract=force_extract,
                 require_cached_features=require_cached_features,
-                skip_cloud=skip_cloud,
+                skip_cloud=resolve_skip_cloud(skip_cloud),
                 skip_dvc=skip_dvc,
                 dry_run=dry_run,
             )

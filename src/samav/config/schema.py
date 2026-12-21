@@ -19,6 +19,9 @@ SAFE_IDENTIFIER_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
 MAX_TRACKING_TAGS: Final[int] = 32
 MAX_TAG_VALUE_LENGTH: Final[int] = 256
 MAX_TRACKING_TIMEOUT_SECONDS: Final[int] = 300
+RESERVED_PROVENANCE_TAGS: Final[frozenset[str]] = frozenset(
+    {"env", "git_sha", "git_dirty", "config_hash", "phase", "release", "mlflow.parentRunId"}
+)
 
 _SAFE_IDENTIFIER_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -33,6 +36,15 @@ BaselineModelName = Literal["eeg_classical", "peripheral_classical", "multimodal
 BaselineTarget = Literal["valence", "arousal", "stress"]
 CovEstimator = Literal["lwf", "oas", "scm"]
 RiemannMetric = Literal["riemann", "euclid", "logeuclid"]
+ComputeBackendName = Literal["local", "colab", "aws_spot"]
+GpuType = Literal["CPU", "T4", "L4", "A10G", "A100", "L40S"]
+AmpDtype = Literal["bfloat16", "float16", "float32"]
+SkyPilotMode = Literal["managed_job", "ephemeral_cluster"]
+
+AWS_REGION_PATTERN: Final[str] = r"^[a-z]{2}-[a-z]+-[0-9]$"
+INSTANCE_TYPE_PATTERN: Final[str] = r"^[a-z][a-z0-9]{1,15}\.[a-z0-9]{1,16}$"
+ACCELERATOR_SPEC_PATTERN: Final[str] = r"^(?:T4|L4|A10G|A100|L40S):1$"
+_AWS_REGION_REGEX: Final[re.Pattern[str]] = re.compile(AWS_REGION_PATTERN)
 
 _HOSTNAME_REGEX: Final[re.Pattern[str]] = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
@@ -623,6 +635,201 @@ class BaselinesConfig(BaseModel):
         return self
 
 
+class ComputeFallbackSpec(BaseModel):
+    """Single AWS Spot instance/accelerator fallback candidate for SkyPilot."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    instance_type: str = Field(pattern=INSTANCE_TYPE_PATTERN)
+    accelerators: str = Field(pattern=ACCELERATOR_SPEC_PATTERN)
+    use_spot: Literal[True] = True
+
+
+class ComputeConfig(BaseModel):
+    """Hybrid ephemeral GPU compute profile, cost guardrails, and operational bounds."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    profile_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    backend: ComputeBackendName
+    gpu_type: GpuType
+    gdrive_cache_dir: str | None = None
+    mount_gdrive_ro: bool = False
+    auto_stop_on_exit: Literal[True] = True
+    spot_retry_until_up: bool = False
+    max_runtime_minutes: int = Field(ge=1, le=720)
+    cloud: Literal["local", "colab", "aws"]
+    skypilot_mode: SkyPilotMode | None = None
+    aws_region: str | None = None
+    use_spot: bool = False
+    any_of: Annotated[
+        tuple[ComputeFallbackSpec, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ] = ()
+    max_hourly_cost_usd: float = Field(ge=0.0, le=2.0)
+    autostop_idle_minutes: int = Field(ge=1, le=15)
+    down: Literal[True] = True
+    matmul_size: int = Field(ge=256, le=8192)
+    compute_subdir: str
+    mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    max_bundle_bytes: int = Field(ge=1024, le=104_857_600)
+    max_report_bytes: int = Field(ge=1024, le=10_485_760)
+    max_tar_members: int = Field(ge=1, le=16384)
+    max_queued_bundles: int = Field(ge=1, le=1024)
+    allowed_executables: Annotated[
+        tuple[str, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    cli_probe_timeout_seconds: int = Field(ge=1, le=300)
+    provision_timeout_seconds: int = Field(ge=1, le=900)
+    teardown_timeout_seconds: int = Field(ge=1, le=600)
+    exec_grace_timeout_seconds: int = Field(ge=1, le=900)
+    lock_timeout_seconds: int = Field(ge=1)
+    stale_lock_ttl_seconds: int = Field(ge=1)
+
+    @property
+    def primary_accelerator(self) -> str:
+        """Return SkyPilot-style accelerator descriptor derived from gpu_type."""
+        return "CPU:0" if self.gpu_type == "CPU" else f"{self.gpu_type}:1"
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "ComputeConfig":
+        """Enforce backend-specific cost, teardown, path, and anti-drift GPU invariants."""
+        if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
+            msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
+            raise ValueError(msg)
+
+        _validate_safe_rel_posix_path(self.compute_subdir, field_name="compute_subdir")
+
+        if not (1 <= len(self.allowed_executables) <= 16):
+            msg = "allowed_executables must contain between 1 and 16 entries"
+            raise ValueError(msg)
+        for exe in self.allowed_executables:
+            if not _SAFE_IDENTIFIER_REGEX.fullmatch(exe):
+                msg = (
+                    f"Invalid allowed_executables entry {exe!r}: "
+                    f"expected bare executable name matching {SAFE_IDENTIFIER_PATTERN}"
+                )
+                raise ValueError(msg)
+
+        if self.aws_region is not None and not _AWS_REGION_REGEX.fullmatch(self.aws_region):
+            msg = f"Invalid aws_region {self.aws_region!r}: expected format like 'us-east-1'"
+            raise ValueError(msg)
+
+        if self.gdrive_cache_dir is not None:
+            raw_dir = self.gdrive_cache_dir
+            if len(raw_dir) > 256:
+                msg = "gdrive_cache_dir must be <= 256 characters"
+                raise ValueError(msg)
+            if "\x00" in raw_dir or any(ord(ch) < 32 for ch in raw_dir) or "\\" in raw_dir:
+                msg = "gdrive_cache_dir must not contain control characters or backslashes"
+                raise ValueError(msg)
+            if not raw_dir.startswith("/content/drive/"):
+                msg = "gdrive_cache_dir must start with '/content/drive/'"
+                raise ValueError(msg)
+            parts = PurePosixPath(raw_dir).parts
+            if any(part == ".." for part in parts):
+                msg = "gdrive_cache_dir must not contain '..' traversal segments"
+                raise ValueError(msg)
+
+        if self.backend == "colab":
+            if self.cloud != "colab":
+                msg = "colab backend requires cloud='colab'"
+                raise ValueError(msg)
+            if self.gpu_type not in {"T4", "L4", "A100"}:
+                msg = f"colab backend supports gpu_type in T4/L4/A100, got {self.gpu_type!r}"
+                raise ValueError(msg)
+            if self.any_of:
+                msg = "colab backend must have empty any_of"
+                raise ValueError(msg)
+            if self.skypilot_mode is not None:
+                msg = "colab backend requires skypilot_mode=None"
+                raise ValueError(msg)
+            if self.aws_region is not None:
+                msg = "colab backend requires aws_region=None"
+                raise ValueError(msg)
+            if self.max_runtime_minutes > 240:
+                msg = "colab backend requires max_runtime_minutes <= 240"
+                raise ValueError(msg)
+            if self.use_spot:
+                msg = "colab backend requires use_spot=False"
+                raise ValueError(msg)
+            if self.max_hourly_cost_usd != 0.0:
+                msg = "colab backend requires max_hourly_cost_usd == 0.0"
+                raise ValueError(msg)
+            if self.mount_gdrive_ro and self.gdrive_cache_dir is None:
+                msg = "colab backend with mount_gdrive_ro=True requires gdrive_cache_dir"
+                raise ValueError(msg)
+            return self
+
+        if self.backend == "aws_spot":
+            if self.cloud != "aws":
+                msg = "aws_spot backend requires cloud='aws'"
+                raise ValueError(msg)
+            if self.gpu_type not in {"T4", "L4", "A10G", "L40S"}:
+                msg = (
+                    f"aws_spot backend supports gpu_type in T4/L4/A10G/L40S, got {self.gpu_type!r}"
+                )
+                raise ValueError(msg)
+            if self.skypilot_mode is None:
+                msg = "aws_spot backend requires skypilot_mode to be set"
+                raise ValueError(msg)
+            if self.aws_region is None:
+                msg = "aws_spot backend requires aws_region to be set"
+                raise ValueError(msg)
+            if not self.use_spot:
+                msg = "aws_spot backend requires use_spot=True"
+                raise ValueError(msg)
+            if not self.any_of:
+                msg = "aws_spot backend requires at least one any_of fallback spec"
+                raise ValueError(msg)
+            expected_accel = f"{self.gpu_type}:1"
+            if self.any_of[0].accelerators != expected_accel:
+                msg = (
+                    f"aws_spot any_of[0].accelerators ({self.any_of[0].accelerators!r}) "
+                    f"must match gpu_type ({expected_accel!r})"
+                )
+                raise ValueError(msg)
+            if not (0.0 < self.max_hourly_cost_usd <= 2.0):
+                msg = "aws_spot backend requires 0.0 < max_hourly_cost_usd <= 2.0"
+                raise ValueError(msg)
+            if self.mount_gdrive_ro or self.gdrive_cache_dir is not None:
+                msg = "aws_spot backend forbids mount_gdrive_ro and requires gdrive_cache_dir=None"
+                raise ValueError(msg)
+            return self
+
+        # local backend
+        if self.cloud != "local":
+            msg = "local backend requires cloud='local'"
+            raise ValueError(msg)
+        if self.any_of:
+            msg = "local backend must have empty any_of"
+            raise ValueError(msg)
+        if self.skypilot_mode is not None:
+            msg = "local backend requires skypilot_mode=None"
+            raise ValueError(msg)
+        if self.mount_gdrive_ro or self.gdrive_cache_dir is not None:
+            msg = "local backend forbids mount_gdrive_ro and requires gdrive_cache_dir=None"
+            raise ValueError(msg)
+        if self.use_spot:
+            msg = "local backend requires use_spot=False"
+            raise ValueError(msg)
+        if self.max_hourly_cost_usd != 0.0:
+            msg = "local backend requires max_hourly_cost_usd == 0.0"
+            raise ValueError(msg)
+        return self
+
+
 class SamavConfig(BaseModel):
     """Root validated runtime configuration for SAMAV."""
 
@@ -644,3 +851,4 @@ class SamavConfig(BaseModel):
     splits: SplitsConfig | None = None
     audit: AuditConfig | None = None
     baselines: BaselinesConfig | None = None
+    compute: ComputeConfig | None = None

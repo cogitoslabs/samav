@@ -1,0 +1,21 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S07"
+
+--- OUTPUT ---
+Documentation review for **P1-S07** is complete and saved to [P1-S07.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S07.md) (reviewing [docs/P1-S07.md](file:///E:/dev/samav/docs/P1-S07.md)).
+
+### Summary of Findings
+
+- **DOC-1 (`high`):** `spot_worker_passrole_policy_arn` is claimed to be printed automatically by `samav control-plane apply --env dev`, but `handle_apply()` in [control_plane.py](file:///E:/dev/samav/src/samav/cloud/control_plane.py#L535-L545) does not return or print it, there is no `scripts/` helper to attach it (Zero-Manual-Lookup gap), and [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L367-L368) loads the key without consuming it.
+- **DOC-2 (`med`):** Step 4 sequences blocking `samav control-plane tunnel --env dev` ahead of `sync`/`status` (and omits `start` for stopped EC2), puts `samav compute down --all` in a `powershell` block despite `sky` having no Windows WSL2 fallback, and uses a `submit` command (`data verify deap --synthetic`) that fails against an archive without `data/`.
+- **DOC-3 (`med`):** Env var scope/behavior inaccuracies for `SAMAV_AWS_REGION`, `SAMAV_ENV`, `SAMAV_KMS_KEY_ARN`, `SAMAV_SKIP_CLOUD` (bypassed inside `--in-worker` remote smoke probes), and instructing users to put `SAMAV_MLFLOW_TRACKING_URI` in `.env` even though `.env` is not auto-loaded.
+- **DOC-4 (`med`):** Missing runnable commands/prerequisites in Step 3 (`uv tool install 'skypilot[aws]'`; `aws_spot` check before installing `sky` in WSL2), Step 5 (`uv sync --frozen --group ui` before `samav ui`), and the Drive consent row (session-scoped `colab drivemount -s <session> /content/drive`).
+- **DOC-5 (`low`):** `uv run ruff format --check .` now reports `96 files already formatted` (`ruff 0.17.7` includes [docs/P1-S07.md](file:///E:/dev/samav/docs/P1-S07.md)) vs. `95` recorded prior to doc generation.
+- **DOC-6 (`low`):** Incomplete `Changed Files` exclusion note (missing `.agents/*`, `.guidelines/changes.md`, other `.sdlc/*` files, and `docs/P1-S07.md`) and `Module Inventory` omissions for [control_plane.py](file:///E:/dev/samav/src/samav/cloud/control_plane.py) and [locking.py](file:///E:/dev/samav/src/samav/utils/locking.py).
+- **DOC-7 (`low`):** Minor notes for `GITHUB_SHA` fallback in [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py#L70), requiring `uv` inside WSL2/POSIX for `uv tool install google-colab-cli`, and T-24 covering 6 offline smoke commands vs. Step 1's 7.
+
+**Passed checks:** Required section ordering (`Overview`/`Glossary` → `Parameters That Cannot Be Set Automatically` → workflows → `Limitations & Known Issues`), `ComputeConfig` fields (`28`), all three compute YAML profiles, boundary/AST isolation rules, `MAX_RUN_PARAMS` (`256`), Terraform IAM resources/outputs, CLI flags/exit codes, and all Page 5 UI labels/defaults match live code.
+
+### Final Verdict
+**Needs changes** (`1 high`, `3 med`, `3 low`). Next step: run `/feature doc-rework P1-S07` to address `DOC-1`–`DOC-7`.
+
+STATUS: EXIT 0 (344.5s)

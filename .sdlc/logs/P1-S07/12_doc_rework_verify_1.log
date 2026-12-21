@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S07"
+
+--- OUTPUT ---
+Verified all 7 review items (`DOC-1`–`DOC-7`) in [P1-S07.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S07.md) against the already-committed doc rework (`001c552`, [P1-S07.md](file:///E:/dev/samav/docs/P1-S07.md); `git diff docs/P1-S07.md` is empty) and live source/tooling:
+
+- **DOC-1 (closed):** `skypilot-v1` PassRole row and Zero-Manual-Lookup note accurately reflect [control_plane.py](file:///E:/dev/samav/src/samav/cloud/control_plane.py#L535-L545) (does not print Terraform outputs) and [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L358-L401) (loads but does not consume `spot_worker_passrole_policy_arn`), steering users to `-o compute.skypilot_mode=ephemeral_cluster`.
+- **DOC-2 (closed):** Step 4 splits `samav control-plane start` / foreground `tunnel` (Terminal 1) from `sync` / `status` (Terminal 2) (matching [control_plane.py](file:///E:/dev/samav/src/samav/cli/control_plane.py#L196-L297)), scopes native Windows teardown to `--backend colab` (matching [compute.py](file:///E:/dev/samav/src/samav/cli/compute.py#L685-L743)) vs `--all` in WSL2/POSIX, and replaces `submit` with self-contained `echo samav-ok`.
+- **DOC-3 (closed):** Env var scopes and notes match [compute.py](file:///E:/dev/samav/src/samav/cli/compute.py#L270-L300), [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L217-L290), [mlflow.yaml](file:///E:/dev/samav/configs/tracking/mlflow.yaml#L1-L8), and `.env` non-auto-loading behavior.
+- **DOC-4 (closed):** Step 3 moves `samav compute check --backend aws_spot --env dev` into the WSL2/POSIX block with `uv tool install 'skypilot[aws]'`, Step 5 adds `uv sync --frozen --group ui` (matching [main.py](file:///E:/dev/samav/src/samav/cli/main.py#L1005)), and the Drive OAuth row uses session-scoped `colab drivemount -s <session> /content/drive` (matching [colab.py](file:///E:/dev/samav/src/samav/compute/colab.py#L512-L570)).
+- **DOC-5 (closed):** `uv run ruff format --check .` matches `96 files already formatted` under `ruff 0.17.7` (re-verified live) with an explanation of the pre-doc `95` count in [P1-S07.md](file:///E:/dev/samav/.sdlc/test_results/P1-S07.md).
+- **DOC-6 (closed):** `Changed Files` exclusion list matches `git diff --name-only b139f14..HEAD`, and `Module Inventory` now includes [control_plane.py](file:///E:/dev/samav/src/samav/cloud/control_plane.py#L74-L82) and [locking.py](file:///E:/dev/samav/src/samav/utils/locking.py#L24-L53).
+- **DOC-7 (closed):** Notes `GITHUB_SHA` fallback ([provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py#L70)), `uv` prerequisite inside WSL2/POSIX for `google-colab-cli`, and T-24's 6-command count vs Step 1's 7 commands.
+
+Updated [P1-S07.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S07.md) (uncommitted): **7 closed, 0 open**.
+
+Docs verified — ready to complete
+
+STATUS: EXIT 0 (139.9s)

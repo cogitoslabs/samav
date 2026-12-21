@@ -8,3 +8,4 @@
 | P1-S04 | Leak-Free Split Engine & CI Leakage Gate | Completed | 2026-12-16 |
 | P1-S05 | Track A vs. Track B Leakage Verification | Completed | 2026-12-17 |
 | P1-S06 | Classical EEG & Peripheral Baselines | Completed | 2026-12-21 |
+| P1-S07 | Hybrid Ephemeral GPU Compute Setup (Colab + AWS Spot) | Completed | 2026-12-21 |

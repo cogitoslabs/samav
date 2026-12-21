@@ -1,0 +1,21 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S07"
+
+--- OUTPUT ---
+Completed the detailed design specification for **`P1-S07`** (*Hybrid Ephemeral GPU Compute Setup — Colab + AWS Spot*).
+
+### Artifacts Created & Updated
+- **Design Specification:** [P1-S07.md](file:///E:/dev/samav/.specs/features/design/P1-S07.md)
+- **Feature Tracker:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`P1-S07` $\rightarrow$ `Design Completed`, `2026-12-21`)
+
+### Key Design Highlights Verified Against Live Repo & External Contracts
+1. **Verified Package & CLI Contracts (`2026-12-21`):**
+   - Optional `[gpu]` extra in [pyproject.toml](file:///E:/dev/samav/pyproject.toml): `torch>=2.15.0,<3.0` (`2.16.0`), `pytorch-lightning>=2.6.6,<3.0` (`2.6.6`), and `skypilot[aws]>=0.15.0,<1.0; sys_platform != 'win32'` (`0.15.0`), keeping CPU CI and [Dockerfile.base](file:///E:/dev/samav/docker/Dockerfile.base) lean while supporting torch-optional CPU `numpy.matmul` fallback for `--backend local` CI smoke checks.
+   - `ColabBackend` targets official `google-colab-cli 0.8.1` (`colab new -s <sid> --gpu <gpu>` $\rightarrow$ `colab drivemount` $\rightarrow$ `colab upload` $\rightarrow$ `colab exec` $\rightarrow$ `colab download` $\rightarrow$ `finally: colab stop -s <sid>`), invoking directly on Linux/macOS or via `wsl -- colab ...` on Windows.
+2. **Zero-Credential & Zero-Ingress Security Preservation:**
+   - Allowlist-only source bundle packaging + pre-upload secret assertion guarantees zero `.env`, `.aws`, or IAM secrets ever reach Colab or Google Drive.
+   - SkyPilot `SKYPILOT_CONFIG` maps `"sky-jobs-controller-*: SERVICE_ACCOUNT"` and `"*: samav-<env>-spot-worker"` (`infra/modules/compute_iam/`), preventing SkyPilot's default `LOCAL_CREDENTIALS` upload while keeping [control_plane/main.tf](file:///E:/dev/samav/infra/modules/control_plane/main.tf)'s zero-ingress security group untouched via unified `RunBundle` post-flight local sync (`samav compute sync`).
+3. **Config, Boundary & UI Discipline:**
+   - `ComputeConfig` (`18` fields across `colab_gpu.yaml`, `spot_gpu.yaml`, `heavy_gpu.yaml`) + `MAX_RUN_PARAMS = 256` in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py) (`133 / 256` flattened params, leaving `123` slots for `P1-S08`–`P1-S17`).
+   - Preserves `boto3` isolation via `SpotPricingPort` in [ports.py](file:///E:/dev/samav/src/samav/cloud/ports.py) / [aws_adapter.py](file:///E:/dev/samav/src/samav/cloud/aws_adapter.py), `mlflow` isolation via `mlflow_client.py`, PEP 562 lazy exports in `src/samav/compute/__init__.py`, and Streamlit `1.68` standards for Page 5 (`05_compute_launcher.py`).
+
+STATUS: EXIT 0 (793.0s)

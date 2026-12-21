@@ -3,6 +3,7 @@
 import json
 import logging
 import math
+import os
 import re
 import tempfile
 from collections.abc import Iterator, Mapping
@@ -25,17 +26,15 @@ from samav.config.schema import (
     StrictPath,
     TrackingConfig,
 )
+from samav.config.schema import RESERVED_PROVENANCE_TAGS as RESERVED_PROVENANCE_TAGS
 from samav.errors import TrackingError
 from samav.utils.provenance import get_git_sha, hash_config, is_git_dirty
 
 logger = logging.getLogger(__name__)
 
-MAX_RUN_PARAMS: Final[int] = 128
+MAX_RUN_PARAMS: Final[int] = 256
 MAX_PARAM_VALUE_LENGTH: Final[int] = 500
 MAX_ARTIFACT_BYTES: Final[int] = 100 * 1024 * 1024
-RESERVED_PROVENANCE_TAGS: Final[frozenset[str]] = frozenset(
-    {"env", "git_sha", "git_dirty", "config_hash", "phase", "release", "mlflow.parentRunId"}
-)
 MODEL_VERSION_PATTERN: Final[str] = r"^[1-9][0-9]*$"
 
 _SAFE_KEY_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
@@ -54,6 +53,9 @@ class TrackedRunRequest(BaseModel):
     tags: dict[str, str] = Field(default_factory=dict)
     repo_path: StrictPath | None = None
     parent_run_id: str | None = Field(default=None, pattern=SAFE_IDENTIFIER_PATTERN)
+    git_sha_override: str | None = Field(default=None, min_length=1, max_length=64)
+    git_dirty_override: bool | None = None
+    config_hash_override: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class TrackedRunSummary(BaseModel):
@@ -337,6 +339,10 @@ def mlflow_run(
     backend: TrackingBackend | None = None,
 ) -> Iterator[TrackedRunHandle]:
     """Open a provenance-tagged MLflow run, upload resolved config, and finalize status."""
+    if os.environ.get("SAMAV_SKIP_CLOUD", "").strip().lower() in {"1", "true", "yes"}:
+        msg = "mlflow_run blocked because SAMAV_SKIP_CLOUD=1 is set in the environment"
+        raise TrackingError(msg)
+
     effective_tracking = request.tracking or request.config.tracking
     if effective_tracking is None:
         msg = "TrackingConfig is required via request.tracking or request.config.tracking"
@@ -357,9 +363,21 @@ def mlflow_run(
         msg = f"Combined user tags exceed maximum of {MAX_TRACKING_TAGS}"
         raise TrackingError(msg)
 
-    git_sha = get_git_sha(request.repo_path)
-    git_dirty = is_git_dirty(request.repo_path)
-    config_hash = hash_config(effective_config)
+    git_sha = (
+        request.git_sha_override
+        if request.git_sha_override is not None
+        else get_git_sha(request.repo_path)
+    )
+    git_dirty = (
+        request.git_dirty_override
+        if request.git_dirty_override is not None
+        else is_git_dirty(request.repo_path)
+    )
+    config_hash = (
+        request.config_hash_override
+        if request.config_hash_override is not None
+        else hash_config(effective_config)
+    )
 
     if git_dirty is True:
         logger.warning("Git working tree is dirty; logged results may not be reproducible")

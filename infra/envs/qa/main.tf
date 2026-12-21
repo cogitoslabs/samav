@@ -57,3 +57,13 @@ module "control_plane" {
   subnet_id                  = var.subnet_id
   budget_alert_emails        = var.budget_alert_emails
 }
+
+module "compute_iam" {
+  source = "../../modules/compute_iam"
+
+  env                   = var.env
+  mlops_bucket_arn      = module.storage.mlops_bucket_arn
+  kms_key_arn           = module.storage.kms_key_arn
+  shared_raw_bucket_arn = var.shared_raw_bucket_arn
+  bootstrap_kms_key_arn = var.bootstrap_kms_key_arn
+}

@@ -6,6 +6,7 @@ defaults:
   - splits: default
   - audit: leakage
   - baselines: classical
+  - compute: colab_gpu
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}

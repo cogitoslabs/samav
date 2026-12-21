@@ -1,8 +1,11 @@
 """Cross-platform O_CREAT | O_EXCL pipeline locking with stale-lock recovery."""
 
+import ctypes
+import ctypes.wintypes
 import json
 import os
 import socket
+import sys
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
@@ -13,12 +16,41 @@ from typing import Final
 from samav.errors import DataIngestionError, SamavError
 
 _LOCK_RETRY_SECONDS: Final[float] = 0.25
+_WIN_PROCESS_QUERY_LIMITED_INFORMATION: Final[int] = 0x1000
+_WIN_STILL_ACTIVE: Final[int] = 259
+_WIN_ERROR_ACCESS_DENIED: Final[int] = 5
 
 
 def is_same_host_pid_alive(pid: int) -> bool:
     """Return True if a local process with ``pid`` appears alive."""
     if pid <= 0:
         return False
+    if sys.platform == "win32":
+        # On Windows, os.kill(pid, 0) sends CTRL_C_EVENT instead of probing liveness.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel32.OpenProcess.argtypes = [
+            ctypes.wintypes.DWORD,
+            ctypes.wintypes.BOOL,
+            ctypes.wintypes.DWORD,
+        ]
+        kernel32.OpenProcess.restype = ctypes.wintypes.HANDLE
+        kernel32.GetExitCodeProcess.argtypes = [
+            ctypes.wintypes.HANDLE,
+            ctypes.wintypes.LPDWORD,
+        ]
+        kernel32.GetExitCodeProcess.restype = ctypes.wintypes.BOOL
+        kernel32.CloseHandle.argtypes = [ctypes.wintypes.HANDLE]
+        kernel32.CloseHandle.restype = ctypes.wintypes.BOOL
+        handle = kernel32.OpenProcess(_WIN_PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            return ctypes.get_last_error() == _WIN_ERROR_ACCESS_DENIED
+        try:
+            exit_code = ctypes.wintypes.DWORD()
+            if not kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)):
+                return False
+            return exit_code.value == _WIN_STILL_ACTIVE
+        finally:
+            kernel32.CloseHandle(handle)
     try:
         os.kill(pid, 0)
     except ProcessLookupError:
