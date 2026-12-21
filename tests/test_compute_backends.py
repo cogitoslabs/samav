@@ -1178,3 +1178,21 @@ def test_default_colab_runner_forces_utf8_encoding(monkeypatch: pytest.MonkeyPat
     assert isinstance(env, dict)
     assert env["PYTHONUTF8"] == "1"
     assert env["PYTHONIOENCODING"] == "utf-8"
+
+
+def test_router_resolves_profile_yaml_when_installed_non_editable(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Non-editable wheel installs inside .venv/site-packages fall back to cwd configs/."""
+    from samav.compute import router as router_mod
+
+    fake_file = tmp_path / ".venv" / "lib" / "python3.12" / "site-packages" / "samav" / "compute"
+    fake_file = fake_file / "router.py"
+    repo_root = Path(__file__).resolve().parents[1]
+    monkeypatch.setattr(router_mod, "__file__", str(fake_file))
+    monkeypatch.chdir(repo_root)
+
+    resolved = router_mod._resolve_profile_yaml_path("heavy_gpu")
+    assert resolved == repo_root / "configs" / "compute" / "heavy_gpu.yaml"
+    assert resolved.is_file()

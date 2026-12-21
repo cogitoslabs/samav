@@ -28,11 +28,23 @@ _CANONICAL_SPOT_INSTANCE: Final[dict[str, tuple[str, str]]] = {
 }
 
 
+def _resolve_profile_yaml_path(profile_name: str) -> Path:
+    """Resolve configs/compute/<profile_name>.yaml for editable and --no-editable installs."""
+    rel = Path("configs") / "compute" / f"{profile_name}.yaml"
+    repo_candidate = Path(__file__).resolve().parents[3] / rel
+    if repo_candidate.is_file():
+        return repo_candidate
+    cwd = Path.cwd().resolve()
+    for base in (cwd, *cwd.parents):
+        candidate = base / rel
+        if candidate.is_file():
+            return candidate
+    return repo_candidate
+
+
 def _load_target_profile_defaults(profile_name: str) -> ComputeConfig:
     """Load default ComputeConfig values from configs/compute/<profile_name>.yaml."""
-    profile_path = (
-        Path(__file__).resolve().parents[3] / "configs" / "compute" / f"{profile_name}.yaml"
-    )
+    profile_path = _resolve_profile_yaml_path(profile_name)
     if not profile_path.is_file():
         msg = f"Target compute profile YAML not found: {profile_path}"
         raise ComputeError(msg)
