@@ -34,7 +34,7 @@ MAX_RUN_PARAMS: Final[int] = 128
 MAX_PARAM_VALUE_LENGTH: Final[int] = 500
 MAX_ARTIFACT_BYTES: Final[int] = 100 * 1024 * 1024
 RESERVED_PROVENANCE_TAGS: Final[frozenset[str]] = frozenset(
-    {"env", "git_sha", "git_dirty", "config_hash", "phase", "release"}
+    {"env", "git_sha", "git_dirty", "config_hash", "phase", "release", "mlflow.parentRunId"}
 )
 MODEL_VERSION_PATTERN: Final[str] = r"^[1-9][0-9]*$"
 
@@ -53,6 +53,7 @@ class TrackedRunRequest(BaseModel):
     run_name: str | None = Field(default=None, pattern=SAFE_IDENTIFIER_PATTERN)
     tags: dict[str, str] = Field(default_factory=dict)
     repo_path: StrictPath | None = None
+    parent_run_id: str | None = Field(default=None, pattern=SAFE_IDENTIFIER_PATTERN)
 
 
 class TrackedRunSummary(BaseModel):
@@ -296,6 +297,11 @@ class TrackedRunHandle:
         """Return the immutable run summary snapshot."""
         return self._summary
 
+    @property
+    def backend(self) -> TrackingBackend:
+        """Return the active tracking backend for nested child runs."""
+        return self._backend
+
     def _update_status(self, status: Literal["RUNNING", "FINISHED", "FAILED"]) -> None:
         self._summary = self._summary.model_copy(update={"status": status})
 
@@ -369,6 +375,8 @@ def mlflow_run(
         "phase": effective_config.experiment.phase,
         "release": effective_config.experiment.release,
     }
+    if request.parent_run_id is not None:
+        merged_tags["mlflow.parentRunId"] = request.parent_run_id
 
     dumped_config = effective_config.model_dump(mode="json")
     flat_params = _flatten_mapping(dumped_config)

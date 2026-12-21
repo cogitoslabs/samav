@@ -29,6 +29,10 @@ ModelAlias = Literal["candidate", "staging", "champion"]
 Modality = Literal["eeg", "eda", "ppg"]
 SplitProtocol = Literal["loso", "lso", "bi_disjoint"]
 BiDisjointMode = Literal["diagonal", "full_grid"]
+BaselineModelName = Literal["eeg_classical", "peripheral_classical", "multimodal_classical"]
+BaselineTarget = Literal["valence", "arousal", "stress"]
+CovEstimator = Literal["lwf", "oas", "scm"]
+RiemannMetric = Literal["riemann", "euclid", "logeuclid"]
 
 _HOSTNAME_REGEX: Final[re.Pattern[str]] = re.compile(
     r"^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$"
@@ -504,6 +508,121 @@ class AuditConfig(BaseModel):
         return self
 
 
+class FrequencyBandSpec(BaseModel):
+    """Named EEG frequency band bounds in Hz."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    low_hz: float = Field(gt=0.0)
+    high_hz: float = Field(gt=0.0)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> "FrequencyBandSpec":
+        """Enforce strictly increasing frequency band bounds."""
+        if self.low_hz >= self.high_hz:
+            msg = f"Frequency band {self.name!r} low_hz must be < high_hz"
+            raise ValueError(msg)
+        return self
+
+
+class BaselinesConfig(BaseModel):
+    """Classical EEG & peripheral feature extraction, LightGBM, and security bounds config."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    seed: int = Field(ge=MIN_SEED, le=MAX_SEED)
+    bandpass_low_hz: float = Field(gt=0.0)
+    bandpass_high_hz: float = Field(gt=0.0)
+    welch_n_fft: int = Field(ge=16)
+    welch_n_per_seg: int = Field(ge=16)
+    psd_epsilon: float = Field(gt=0.0, le=1.0)
+    cov_estimator: CovEstimator
+    cov_jitter_epsilon: float = Field(gt=0.0, le=1.0)
+    riemann_metric: RiemannMetric
+    eeg_bands: Annotated[
+        tuple[FrequencyBandSpec, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    lgbm_n_estimators: int = Field(ge=1, le=2000)
+    lgbm_learning_rate: float = Field(gt=0.0, le=1.0)
+    lgbm_num_leaves: int = Field(ge=2, le=256)
+    lgbm_min_child_samples: int = Field(ge=1)
+    lgbm_subsample: float = Field(gt=0.0, le=1.0)
+    lgbm_colsample_bytree: float = Field(gt=0.0, le=1.0)
+    features_subdir: str
+    synthetic_features_subdir: str
+    baselines_subdir: str
+    synthetic_baselines_subdir: str
+    mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    mlflow_parent_run_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    max_artifact_file_bytes: int = Field(ge=1024)
+    max_summary_json_bytes: int = Field(ge=1024)
+    max_npz_bytes: int = Field(ge=1024)
+    max_windows: int = Field(ge=1)
+    ui_cache_entries: int = Field(ge=1, le=256)
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "BaselinesConfig":
+        """Enforce spectral band, Welch, and safe relative subdirectory invariants."""
+        if self.bandpass_high_hz <= self.bandpass_low_hz:
+            msg = "bandpass_high_hz must be strictly greater than bandpass_low_hz"
+            raise ValueError(msg)
+        if self.welch_n_per_seg > self.welch_n_fft:
+            msg = "welch_n_per_seg must be <= welch_n_fft"
+            raise ValueError(msg)
+        if not self.eeg_bands:
+            msg = "eeg_bands must be non-empty"
+            raise ValueError(msg)
+        seen_bands: set[str] = set()
+        for band in self.eeg_bands:
+            if band.name in seen_bands:
+                msg = f"Duplicate EEG band name: {band.name!r}"
+                raise ValueError(msg)
+            seen_bands.add(band.name)
+            if band.low_hz < self.bandpass_low_hz or band.high_hz > self.bandpass_high_hz:
+                msg = (
+                    f"EEG band {band.name!r} [{band.low_hz}, {band.high_hz}] must fall "
+                    f"within [{self.bandpass_low_hz}, {self.bandpass_high_hz}]"
+                )
+                raise ValueError(msg)
+
+        feat_norm = _validate_safe_rel_posix_path(
+            self.features_subdir,
+            field_name="features_subdir",
+        )
+        synth_feat_norm = _validate_safe_rel_posix_path(
+            self.synthetic_features_subdir,
+            field_name="synthetic_features_subdir",
+        )
+        if feat_norm == synth_feat_norm:
+            msg = "synthetic_features_subdir must differ from features_subdir"
+            raise ValueError(msg)
+
+        base_norm = _validate_safe_rel_posix_path(
+            self.baselines_subdir,
+            field_name="baselines_subdir",
+        )
+        synth_base_norm = _validate_safe_rel_posix_path(
+            self.synthetic_baselines_subdir,
+            field_name="synthetic_baselines_subdir",
+        )
+        if base_norm == synth_base_norm:
+            msg = "synthetic_baselines_subdir must differ from baselines_subdir"
+            raise ValueError(msg)
+        return self
+
+
 class SamavConfig(BaseModel):
     """Root validated runtime configuration for SAMAV."""
 
@@ -524,3 +643,4 @@ class SamavConfig(BaseModel):
     dataset: DatasetConfig | None = None
     splits: SplitsConfig | None = None
     audit: AuditConfig | None = None
+    baselines: BaselinesConfig | None = None

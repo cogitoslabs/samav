@@ -15,3 +15,20 @@ stages:
       - data/processed/deap/manifest.parquet
     outs:
       - data/splits/deap
+  features:
+    cmd: uv run samav baselines run deap --extract-only --skip-cloud --skip-dvc
+    deps:
+      - configs/baselines/classical.yaml
+      - src/samav/features
+      - data/processed/deap/manifest.parquet
+    outs:
+      - data/features/deap
+  baselines:
+    cmd: uv run samav baselines run deap --require-cached-features --skip-cloud --skip-dvc
+    deps:
+      - configs/baselines/classical.yaml
+      - src/samav/baselines
+      - data/features/deap
+      - data/splits/deap
+    outs:
+      - data/baselines/deap

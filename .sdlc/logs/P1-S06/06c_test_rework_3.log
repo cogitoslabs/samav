@@ -1,0 +1,22 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature test-rework P1-S06"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the full `uv run pytest` suite (with default `C:` temp directory) to verify the disk-usage and fixture-sharing fixes. I'll report back as soon as it finishes.
+### Root Cause
+Although all 12 rows in [P1-S06.md](file:///E:/dev/samav/.sdlc/test_results/P1-S06.md) were passing, the build verification run (`uv run pytest`) failed in `test_ui_classical_baselines_renders_and_runs` with `OSError: [Errno 28] No space left on device` on `C:` (see [06b_verify_build_4.log](file:///E:/dev/samav/.sdlc/logs/P1-S06/06b_verify_build_4.log)):
+1. Five P1-S06 tests each generated an independent 4-subject synthetic DEAP dataset (`~738.5 MB` each, including `576.8 MB` of unused raw `.dat` pickles), writing `~3.7 GB` per run to `%TEMP%`.
+2. Pytest's default temp retention (`tmp_path_retention_count = 3`, `tmp_path_retention_policy = "all"`) retained `>8.4 GB` across recent runs on `C:`.
+
+### Fixes Applied
+- [pyproject.toml](file:///E:/dev/samav/pyproject.toml#L100-L105): Set `tmp_path_retention_count = 1` and `tmp_path_retention_policy = "failed"` under `[tool.pytest.ini_options]` so passing test temp directories are cleaned up automatically.
+- [conftest.py](file:///E:/dev/samav/tests/conftest.py): Added a session-scoped `synthetic_deap_classical_env` fixture that generates the 4-subject synthetic DEAP dataset, splits, and cached classical features once per session and immediately deletes the unused `synthetic/raw/` `.dat` pickles (`~162 MB` total instead of `~3.7 GB`).
+- [test_classical_features.py](file:///E:/dev/samav/tests/test_classical_features.py), [test_classical_baselines.py](file:///E:/dev/samav/tests/test_classical_baselines.py), [test_ui_classical_baselines.py](file:///E:/dev/samav/tests/test_ui_classical_baselines.py): Switched the 5 P1-S06 integration tests to consume `synthetic_deap_classical_env` while preserving full per-test isolation (restoring tampered `loso.parquet` bytes and clearing `synthetic/baselines/` in `finally:` blocks, and writing feature-cache/MLflow outputs to per-test `tmp_path`).
+
+### Verification Results
+- `uv run ruff check .`: `All checks passed!` (exit code `0`)
+- `uv run ruff format --check .`: `77 files already formatted` (exit code `0`)
+- `uv run mypy`: `Success: no issues found in 81 source files` (exit code `0`)
+- `uv run pytest` (default `C:` temp dir, no workarounds): `175 passed, 1 skipped, 1 warning in 286.86s (0:04:46)` (exit code `0`; `C:` free space recovered from `3.65 GB` to `12.03 GB`).
+
+STATUS: EXIT 0 (543.0s)

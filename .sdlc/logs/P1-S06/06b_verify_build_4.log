@@ -1,0 +1,75 @@
+CMD: uv run ruff check . && uv run mypy && uv run pytest
+
+--- OUTPUT ---
+All checks passed!
+Success: no issues found in 80 source files
+........................................................................ [ 40%]
+........................................................................ [ 81%]
+.........................s.F....                                         [100%]
+================================== FAILURES ===================================
+________________ test_ui_classical_baselines_renders_and_runs _________________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-12/test_ui_classical_baselines_re0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000011C95513B60>
+
+    def test_ui_classical_baselines_renders_and_runs(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verify Page 4 renders, executes synthetic baselines via button, and displays charts."""
+        cfg = load_config(
+            ConfigLoadRequest(
+                config_dir=resolve_default_config_dir(),
+                overrides=(f"paths.data_dir={tmp_path.as_posix()}", "splits.k_folds=4"),
+            )
+        )
+>       data_res = run_deap_pipeline(
+            DeapPipelineRequest(config=cfg, synthetic=True, subjects=4, skip_cloud=True)
+        )
+
+tests\test_ui_classical_baselines.py:34: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:355: in run_deap_pipeline
+    np.savez_compressed(
+.venv\Lib\site-packages\numpy\lib\_npyio_impl.py:753: in savez_compressed
+    _savez(file, args, kwds, True, allow_pickle=allow_pickle)
+.venv\Lib\site-packages\numpy\lib\_npyio_impl.py:786: in _savez
+    format.write_array(fid, val,
+.venv\Lib\site-packages\numpy\lib\_format_impl.py:777: in write_array
+    fp.write(chunk.tobytes('C'))
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+self = <zipfile._ZipWriteFile object at 0x0000011C94A66B30>
+data = b'Sp\x9e\xf1\\~o\x1c\x17E(#D%I(\x14\x15Q\xf8\xde\xd7\xb9\xa9\xb4\x91\x92$\xd20J22K\xf6\x1ee\xef-\x9bJ\x93|\xcfu\xdf\x8...6\xe1\x8d/W1l\xed-\xac\xfd\xf7\x13-n\xbf\xc5Y\x7f\x1ebP\xed\r\xec9q\x12\xbd\x05\x9e\xe0\x8fu\xc2\x94\xf3[\x99:\xf7\xff'
+
+    def write(self, data):
+        if self.closed:
+            raise ValueError('I/O operation on closed file.')
+    
+        # Accept any data that supports the buffer protocol
+        if isinstance(data, (bytes, bytearray)):
+            nbytes = len(data)
+        else:
+            data = memoryview(data)
+            nbytes = data.nbytes
+        self._file_size += nbytes
+    
+        self._crc = crc32(data, self._crc)
+        if self._compressor:
+            data = self._compressor.compress(data)
+            self._compress_size += len(data)
+>       self._fileobj.write(data)
+E       OSError: [Errno 28] No space left on device
+
+C:\Users\rajav\AppData\Roaming\uv\python\cpython-3.12-windows-x86_64-none\Lib\zipfile\__init__.py:1237: OSError
+============================== warnings summary ===============================
+tests/test_mlflow_client.py::test_sqlite_mlflow_run_integration_and_readback
+  E:\dev\samav\.venv\Lib\site-packages\mlflow\store\tracking\sqlalchemy_store.py:357: SADeprecationWarning: The ``noload`` loader strategy is deprecated and will be removed in a future release.  This option produces incorrect results by returning ``None`` for related items. (deprecated since: 2.1)
+    sqlalchemy.orm.configure_mappers()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_ui_classical_baselines.py::test_ui_classical_baselines_renders_and_runs
+1 failed, 174 passed, 1 skipped, 1 warning in 324.84s (0:05:24)
+
+STATUS: EXIT 1 (331.5s)

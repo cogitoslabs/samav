@@ -1,0 +1,18 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S06"
+
+--- OUTPUT ---
+Completed the detailed design specification for **P1-S06 (Classical EEG & Peripheral Baselines)**:
+
+- **Design Spec:** [P1-S06.md](file:///E:/dev/samav/.specs/features/design/P1-S06.md)
+- **Change Log Updated:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L10) (`Status` set to `Design Completed`, `2026-12-17`)
+
+### Key Design Highlights
+- **Dependency Group & Build-Time Spike (`DEC-02`):** Adds `biosignal` (`mne`, `pyriemann>=0.12`, `neurokit2>=0.3.0`, `lightgbm`) under PEP 735 `[dependency-groups]` in [pyproject.toml](file:///E:/dev/samav/pyproject.toml) (matching `dev`, `mlops`, `ui`) with mypy overrides and lazy imports. Because these 4 packages are not yet installed in `.venv`, they are marked **build-time spike required** with explicit verification steps and degraded fallbacks.
+- **Window-Local Feature Cache (`DEC-05`, `DEC-11`):** Extracts 320 EEG spectral features (`rPSD` + `DE` using `np.trapezoid` on `float64`), $32 \times 32$ SPD Ledoit-Wolf covariances, and 8 NeuroKit2 PPG/EDA features (with narrow-exception `NaN` fallback for Ruff `BLE001`) once into `classical_features.parquet`, `eeg_covariances.npy`, and `feature_cache_meta.json` keyed by extraction-only `feature_config_hash`.
+- **Leak-Free Fold-Local Training (`DEC-03`, `DEC-10`):** Enforces `assert_no_leakage` on `loso`, `lso`, and `bi_disjoint` before fitting `SimpleImputer`, `StandardScaler`, `TangentSpace(metric="riemann")`, and `LGBMClassifier` strictly on `role == "train"` via `sklearn.pipeline.Pipeline` + `FeatureUnion`, persisting all 27 combinations to `oof_predictions.parquet` (ready for `P1-S12`) and `baseline_summary.json`.
+- **MLflow Parent/Child Runs & Param Budget (`DEC-01`, `DEC-04`):** Adds optional `parent_run_id` to `TrackedRunRequest` in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py) (zero breaking changes to `TrackingBackend`) and keeps `SamavConfig` flattened params within `MAX_RUN_PARAMS = 128`.
+- **CLI, DVC & UI Page 4 (`DEC-06`, `DEC-09`):** Adds `samav baselines run/verify`, two-stage `dvc.yaml` (`features` & `baselines`), and zero-logic Streamlit Page 4 (`04_classical_baselines.py`) with leaderboard, modality bar chart, confusion matrix heatmap, and per-subject Balanced Accuracy boxplots.
+
+Next step: run `/feature design-review P1-S06` or `/feature build P1-S06`.
+
+STATUS: EXIT 0 (329.5s)

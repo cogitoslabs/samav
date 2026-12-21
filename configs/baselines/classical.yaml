@@ -1,0 +1,32 @@
+seed: ${seed}
+bandpass_low_hz: 1.0
+bandpass_high_hz: 45.0
+welch_n_fft: 512
+welch_n_per_seg: 512
+psd_epsilon: 1.0e-12
+cov_estimator: lwf
+cov_jitter_epsilon: 1.0e-6
+riemann_metric: riemann
+eeg_bands:
+  - { name: delta, low_hz: 1.0, high_hz: 4.0 }
+  - { name: theta, low_hz: 4.0, high_hz: 8.0 }
+  - { name: alpha, low_hz: 8.0, high_hz: 13.0 }
+  - { name: beta, low_hz: 13.0, high_hz: 30.0 }
+  - { name: gamma, low_hz: 30.0, high_hz: 45.0 }
+lgbm_n_estimators: 200
+lgbm_learning_rate: 0.05
+lgbm_num_leaves: 31
+lgbm_min_child_samples: 20
+lgbm_subsample: 0.8
+lgbm_colsample_bytree: 0.8
+features_subdir: features
+synthetic_features_subdir: synthetic/features
+baselines_subdir: baselines
+synthetic_baselines_subdir: synthetic/baselines
+mlflow_experiment_name: samav-classical-baselines
+mlflow_parent_run_name: r1.1-classical-baselines
+max_artifact_file_bytes: 536870912
+max_summary_json_bytes: 4194304
+max_npz_bytes: 268435456
+max_windows: 500000
+ui_cache_entries: 32

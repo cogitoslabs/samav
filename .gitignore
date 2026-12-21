@@ -12,7 +12,10 @@ data/raw/
 data/processed/
 data/splits/
 data/audits/
+data/features/
+data/baselines/
 data/synthetic/
+*.npy
 *.zip
 !data/.gitkeep
 !data/**/*.dvc

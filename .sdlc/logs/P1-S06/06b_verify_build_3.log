@@ -1,0 +1,1781 @@
+CMD: uv run ruff check . && uv run mypy && uv run pytest
+
+--- OUTPUT ---
+All checks passed!
+Success: no issues found in 80 source files
+.......FFF...F.......................................................... [ 40%]
+....F................................................................... [ 81%]
+.........................FFFFFFF                                         [100%]
+================================== FAILURES ===================================
+_____________ test_cli_baselines_run_verify_and_tamper_detection ______________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_cli_baselines_run_verify_0')
+
+    def test_cli_baselines_run_verify_and_tamper_detection(tmp_path: Path) -> None:
+        """End-to-end offline CLI run/verify on 4-subject synthetic DEAP + tamper rejection."""
+>       data_dir = _setup_synthetic_deap_and_splits(tmp_path)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_classical_baselines.py:129: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_classical_baselines.py:107: in _setup_synthetic_deap_and_splits
+    run_deap_pipeline(DeapPipelineRequest(config=cfg, synthetic=True, subjects=4, skip_cloud=True))
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_cli_baselines_run_verify_0/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=128, expected_subjects=32, min_synthetic_subjects=2, max_synth...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+___________________ test_leakage_gate_blocks_tampered_split ___________________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_leakage_gate_blocks_tampe0')
+
+    def test_leakage_gate_blocks_tampered_split(tmp_path: Path) -> None:
+        """Confirm assert_no_leakage runs before training and blocks tampered splits."""
+>       data_dir = _setup_synthetic_deap_and_splits(tmp_path)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_classical_baselines.py:198: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_classical_baselines.py:107: in _setup_synthetic_deap_and_splits
+    run_deap_pipeline(DeapPipelineRequest(config=cfg, synthetic=True, subjects=4, skip_cloud=True))
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_leakage_gate_blocks_tampe0/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=128, expected_subjects=32, min_synthetic_subjects=2, max_synth...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+____________________ test_mlflow_parent_and_27_child_runs _____________________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_mlflow_parent_and_27_chil0')
+
+    def test_mlflow_parent_and_27_child_runs(tmp_path: Path) -> None:
+        """Verify 1 parent run + 27 nested child runs via _FakeTrackingBackend."""
+>       data_dir = _setup_synthetic_deap_and_splits(tmp_path)
+                   ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_classical_baselines.py:228: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_classical_baselines.py:107: in _setup_synthetic_deap_and_splits
+    run_deap_pipeline(DeapPipelineRequest(config=cfg, synthetic=True, subjects=4, skip_cloud=True))
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_mlflow_parent_and_27_chil0/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=128, expected_subjects=32, min_synthetic_subjects=2, max_synth...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+_______________ test_feature_cache_idempotency_and_invalidation _______________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_feature_cache_idempotency0')
+
+    def test_feature_cache_idempotency_and_invalidation(tmp_path: Path) -> None:
+        """Verify cache hits on same/LGBM-only config changes and misses on Welch/force changes."""
+        cfg = load_config(
+            ConfigLoadRequest(
+                config_dir=resolve_default_config_dir(),
+                overrides=(f"paths.data_dir={tmp_path.as_posix()}",),
+            )
+        )
+        assert cfg.baselines is not None
+        assert cfg.dataset is not None
+    
+>       data_res = run_deap_pipeline(
+            DeapPipelineRequest(
+                config=cfg,
+                synthetic=True,
+                subjects=4,
+                skip_cloud=True,
+            )
+        )
+
+tests\test_classical_features.py:98: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_feature_cache_idempotency0/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=128, expected_subjects=32, min_synthetic_subjects=2, max_synth...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+__________ test_synthetic_end_to_end_canonicalization_and_isolation ___________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_synthetic_end_to_end_cano0')
+
+    def test_synthetic_end_to_end_canonicalization_and_isolation(tmp_path: Path) -> None:
+        cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+        assert cfg.dataset is not None
+        data_dir = tmp_path / "data"
+    
+>       result = run_deap_pipeline(
+            DeapPipelineRequest(
+                config=cfg,
+                data_dir=data_dir,
+                synthetic=True,
+                subjects=4,
+                skip_cloud=True,
+                skip_dvc=True,
+            ),
+            clock=lambda: "2026-12-15T00:00:00+00:00",
+        )
+
+tests\test_deap_canonical.py:128: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_synthetic_end_to_end_cano0/data/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=128, expected_subjects=32, min_synthetic_subjects=2, max_synth...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+_____________ test_negative_tampering_oversize_and_symlink_guards _____________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_negative_tampering_oversi0')
+
+    def test_negative_tampering_oversize_and_symlink_guards(tmp_path: Path) -> None:
+        """Verify tampered deltas, tampered split parquet, oversize JSON, and symlink .npz fail."""
+        cfg, data_dir = _build_compact_config(tmp_path)
+>       processed_dir, splits_dir = _prepare_synthetic_data_and_splits(cfg, data_dir)
+                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_track_ab_audit.py:283: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_track_ab_audit.py:129: in _prepare_synthetic_data_and_splits
+    deap_res = run_deap_pipeline(
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_negative_tampering_oversi0/data/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=8, expected_subjects=32, min_synthetic_subjects=2, max_synthet...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+_______________ test_mlflow_logging_contract_with_mock_backend ________________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_mlflow_logging_contract_w0')
+
+    def test_mlflow_logging_contract_with_mock_backend(tmp_path: Path) -> None:
+        """Verify MLflow experiment override, tags, all 16 metrics, and artifact upload."""
+        cfg, data_dir = _build_compact_config(tmp_path)
+>       processed_dir, splits_dir = _prepare_synthetic_data_and_splits(cfg, data_dir)
+                                    ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+tests\test_track_ab_audit.py:365: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+tests\test_track_ab_audit.py:129: in _prepare_synthetic_data_and_splits
+    deap_res = run_deap_pipeline(
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_mlflow_logging_contract_w0/data/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=8, expected_subjects=32, min_synthetic_subjects=2, max_synthet...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+________________ test_ui_classical_baselines_renders_and_runs _________________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_ui_classical_baselines_re0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000020E4719EFC0>
+
+    def test_ui_classical_baselines_renders_and_runs(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verify Page 4 renders, executes synthetic baselines via button, and displays charts."""
+        cfg = load_config(
+            ConfigLoadRequest(
+                config_dir=resolve_default_config_dir(),
+                overrides=(f"paths.data_dir={tmp_path.as_posix()}", "splits.k_folds=4"),
+            )
+        )
+>       data_res = run_deap_pipeline(
+            DeapPipelineRequest(config=cfg, synthetic=True, subjects=4, skip_cloud=True)
+        )
+
+tests\test_ui_classical_baselines.py:34: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_ui_classical_baselines_re0/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=128, expected_subjects=32, min_synthetic_subjects=2, max_synth...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+________________ test_deap_inspector_renders_synthetic_dataset ________________
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_deap_inspector_renders_sy0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000020E4710D4F0>
+
+    def test_deap_inspector_renders_synthetic_dataset(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        base_cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+        assert base_cfg.dataset is not None
+        compact_ds = base_cfg.dataset.model_copy(
+            update={
+                "sample_rate_hz": 8,
+                "expected_trials_per_subject": 4,
+                "baseline_sec": 1,
+                "trial_sec": 4,
+                "window_sec": 2,
+                "step_sec": 2,
+                "expected_samples_per_trial": 40,
+            }
+        )
+        cfg = base_cfg.model_copy(update={"dataset": compact_ds})
+        data_dir = tmp_path / "data"
+>       run_deap_pipeline(
+            DeapPipelineRequest(
+                config=cfg,
+                data_dir=data_dir,
+                synthetic=True,
+                subjects=2,
+                skip_cloud=True,
+                skip_dvc=True,
+            )
+        )
+
+tests\test_ui_inspector.py:35: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_deap_inspector_renders_sy0/data/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=8, expected_subjects=32, min_synthetic_subjects=2, max_synthet...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 2, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+______ test_deap_inspector_uses_live_dvc_status_over_stale_audit_report _______
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_deap_inspector_uses_live_0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000020E4699ADB0>
+
+    def test_deap_inspector_uses_live_dvc_status_over_stale_audit_report(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import json
+    
+        base_cfg = load_config(ConfigLoadRequest(config_dir=_CONFIG_DIR))
+        assert base_cfg.dataset is not None
+        compact_ds = base_cfg.dataset.model_copy(
+            update={
+                "sample_rate_hz": 8,
+                "expected_trials_per_subject": 4,
+                "baseline_sec": 1,
+                "trial_sec": 4,
+                "window_sec": 2,
+                "step_sec": 2,
+                "expected_samples_per_trial": 40,
+            }
+        )
+        cfg = base_cfg.model_copy(update={"dataset": compact_ds})
+        data_dir = tmp_path / "data"
+>       run_deap_pipeline(
+            DeapPipelineRequest(
+                config=cfg,
+                data_dir=data_dir,
+                synthetic=True,
+                subjects=2,
+                skip_cloud=True,
+                skip_dvc=True,
+            )
+        )
+
+tests\test_ui_inspector.py:81: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_deap_inspector_uses_live_0/data/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=8, expected_subjects=32, min_synthetic_subjects=2, max_synthet...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 2, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+_____ test_leakage_audit_page_renders_and_handles_button_and_scope_switch _____
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_leakage_audit_page_render0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000020E467D3080>
+
+    def test_leakage_audit_page_renders_and_handles_button_and_scope_switch(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verify Page 3 renders Track A/B verdicts, 4 KPIs, 2 Plotly charts, and resets on switch."""
+        base_cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
+        assert base_cfg.dataset is not None
+        compact_ds = base_cfg.dataset.model_copy(
+            update={
+                "sample_rate_hz": 8,
+                "expected_trials_per_subject": 40,
+                "baseline_sec": 1,
+                "trial_sec": 4,
+                "window_sec": 2,
+                "step_sec": 2,
+                "expected_samples_per_trial": 40,
+            }
+        )
+        data_dir = tmp_path / "data"
+        isolated_cfg = base_cfg.model_copy(
+            update={
+                "dataset": compact_ds,
+                "paths": base_cfg.paths.model_copy(update={"root_dir": tmp_path, "data_dir": data_dir}),
+            }
+        )
+>       run_deap_pipeline(
+            DeapPipelineRequest(
+                config=isolated_cfg,
+                data_dir=data_dir,
+                synthetic=True,
+                subjects=4,
+                skip_cloud=True,
+                skip_dvc=True,
+            )
+        )
+
+tests\test_ui_leakage_audit.py:43: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_leakage_audit_page_render0/data/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=8, expected_subjects=32, min_synthetic_subjects=2, max_synthet...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+__ test_split_auditor_renders_gates_charts_and_resets_banner_on_scope_switch __
+
+tmp_path = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_split_auditor_renders_gat0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x0000020E46791CA0>
+
+    def test_split_auditor_renders_gates_charts_and_resets_banner_on_scope_switch(
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """Verify Split Auditor renders green PASS cards, Plotly charts, generate button, and reset."""
+        base_cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
+        assert base_cfg.dataset is not None
+        compact_ds = base_cfg.dataset.model_copy(
+            update={
+                "sample_rate_hz": 8,
+                "expected_trials_per_subject": 40,
+                "baseline_sec": 1,
+                "trial_sec": 4,
+                "window_sec": 2,
+                "step_sec": 2,
+                "expected_samples_per_trial": 40,
+            }
+        )
+        data_dir = tmp_path / "data"
+        isolated_cfg = base_cfg.model_copy(
+            update={
+                "dataset": compact_ds,
+                "paths": base_cfg.paths.model_copy(update={"root_dir": tmp_path, "data_dir": data_dir}),
+            }
+        )
+>       run_deap_pipeline(
+            DeapPipelineRequest(
+                config=isolated_cfg,
+                data_dir=data_dir,
+                synthetic=True,
+                subjects=4,
+                skip_cloud=True,
+                skip_dvc=True,
+            )
+        )
+
+tests\test_ui_split_auditor.py:45: 
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+src\samav\data\pipeline.py:262: in run_deap_pipeline
+    generate_synthetic_deap_raw(
+_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _
+
+raw_dir = WindowsPath('C:/Users/rajav/AppData/Local/Temp/pytest-of-rajav/pytest-11/test_split_auditor_renders_gat0/data/synthetic/raw/deap')
+dataset_cfg = DatasetConfig(name='deap', version='v1', sample_rate_hz=8, expected_subjects=32, min_synthetic_subjects=2, max_synthet...etChannelSpec(raw_index=36, name='EDA', modality='eda'), DatasetChannelSpec(raw_index=38, name='PPG', modality='ppg')))
+num_subjects = 4, seed = 42
+
+    def generate_synthetic_deap_raw(
+        raw_dir: Path,
+        dataset_cfg: DatasetConfig,
+        *,
+        num_subjects: int,
+        seed: int = 42,
+    ) -> list[Path]:
+        """Write protocol=2 .dat pickles and shuffled participant_ratings.csv into raw_dir."""
+        if not (
+            dataset_cfg.min_synthetic_subjects <= num_subjects <= dataset_cfg.max_synthetic_subjects
+        ):
+            msg = (
+                f"num_subjects ({num_subjects}) outside "
+                f"[{dataset_cfg.min_synthetic_subjects}, {dataset_cfg.max_synthetic_subjects}]"
+            )
+            raise DataIngestionError(msg)
+    
+        raw_dir.mkdir(parents=True, exist_ok=True)
+        # Remove any stale subject .dat files from prior synthetic runs with more subjects.
+        for old_dat in raw_dir.glob("s*.dat"):
+            old_dat.unlink()
+    
+        rng = np.random.default_rng(seed)
+        n_trials = dataset_cfg.expected_trials_per_subject
+        n_samples = dataset_cfg.expected_samples_per_trial
+        sr = dataset_cfg.sample_rate_hz
+        t = np.arange(n_samples, dtype=np.float64) / float(sr)
+        baseline_end = dataset_cfg.baseline_sec * sr
+    
+        # Base stimulus valence/arousal profiles spanning all 4 quadrants + neutral band.
+        stim_base_v = np.linspace(2.0, 8.0, n_trials)
+        stim_base_a = np.tile(np.array([2.5, 7.5, 5.0, 3.5, 6.5]), n_trials // 5 + 1)[:n_trials]
+    
+        raw_channels = 40
+        created_dats: list[Path] = []
+        csv_rows: list[list[object]] = []
+    
+        for subj_num in range(1, num_subjects + 1):
+            subject_id = f"s{subj_num:02d}"
+            data = np.zeros((n_trials, raw_channels, n_samples), dtype=np.float64)
+            labels = np.zeros((n_trials, 4), dtype=np.float64)
+    
+            # Deterministic per-subject shuffled Experiment_id order to exercise DEC-11.
+            perm = rng.permutation(n_trials) + 1
+    
+            for trial_idx in range(n_trials):
+                exp_id = int(perm[trial_idx])
+                exp_idx = exp_id - 1
+                base_v = float(stim_base_v[exp_idx])
+                base_a = float(stim_base_a[exp_idx])
+                # Inject realistic inter-subject variance (including neutral band & discordance).
+                v = float(np.clip(base_v + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                a = float(np.clip(base_a + rng.normal(0.0, 1.4), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                d = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                liking = float(np.clip(5.0 + rng.normal(0.0, 1.8), dataset_cfg.sam_min, dataset_cfg.sam_max))
+                # Match real DEAP data_preprocessed_python: .dat arrays are indexed by
+                # Experiment_id - 1.
+                labels[exp_idx] = (v, a, d, liking)
+    
+                # 32-ch EEG: alpha (10 Hz) + beta (20 Hz) + noise in ~[-50, +50] uV.
+                alpha_amp = 10.0 if a < 5.0 else 5.0
+                beta_amp = 6.0 if a >= 5.0 else 3.0
+                phase_offsets = rng.uniform(0.0, 2.0 * np.pi, size=(32, 1))
+                eeg_alpha = alpha_amp * np.sin(2.0 * np.pi * 10.0 * t + phase_offsets)
+                eeg_beta = beta_amp * np.sin(2.0 * np.pi * 20.0 * t + phase_offsets * 0.5)
+                eeg_noise = rng.normal(0.0, 8.0, size=(32, n_samples))
+                eeg = eeg_alpha + eeg_beta + eeg_noise
+                eeg *= rng.uniform(0.85, 1.15, size=(32, 1))
+                subj_ch = (subj_num - 1) % 32
+                subj_sign = 1.0 if (subj_num - 1) % 2 == 0 else -1.0
+                valence_sign = 1.0 if v >= 5.0 else -1.0
+                eeg[subj_ch, :] *= 1.0 + 0.35 * subj_sign * valence_sign
+                eeg[:, :baseline_end] *= 0.7
+                data[exp_idx, :32, :] = eeg
+    
+                # Unused peripheral channels populated with low-amplitude noise.
+                data[exp_idx, 32:36, :] = rng.normal(0.0, 2.0, size=(4, n_samples))
+                data[exp_idx, 37, :] = rng.normal(0.0, 0.5, size=n_samples)
+                data[exp_idx, 39, :] = 36.5 + rng.normal(0.0, 0.05, size=n_samples)
+    
+                # EDA (GSR, channel 36): slow tonic drift + phasic SCR bumps in [1e4, 5e5] Ohm.
+                tonic = 1.2e5 + 1.5e4 * np.sin(2.0 * np.pi * 0.015 * t)
+                bump_center = 15.0 + float(rng.uniform(0.0, 30.0))
+                phasic = 2.0e4 * float(rng.uniform(0.8, 1.25)) * np.exp(-0.5 * ((t - bump_center) / 3.5) ** 2)
+                data[exp_idx, 36, :] = tonic + phasic + rng.normal(0.0, 500.0, size=n_samples)
+    
+                # PPG (BVP, channel 38): ~1.1 Hz (66 bpm) pulsatile waveform with dicrotic notch.
+                hr_hz = 1.05 + 0.08 * (a / 9.0)
+                ppg = (
+                    np.sin(2.0 * np.pi * hr_hz * t)
+                    + 0.35 * np.sin(4.0 * np.pi * hr_hz * t - 0.6)
+                    + rng.normal(0.0, 0.05, size=n_samples)
+                )
+                data[exp_idx, 38, :] = ppg
+    
+                csv_rows.append(
+                    [
+                        subj_num,
+                        trial_idx + 1,
+                        exp_id,
+                        f"{v:.6f}",
+                        f"{a:.6f}",
+                        f"{d:.6f}",
+                        f"{liking:.6f}",
+                    ]
+                )
+    
+            dat_path = raw_dir / f"{subject_id}.dat"
+            with dat_path.open("wb") as handle:
+>               pickle.dump({"data": data, "labels": labels}, handle, protocol=2)
+E               OSError: [Errno 28] No space left on device
+
+src\samav\data\adapters\deap_synthetic.py:122: OSError
+============================== warnings summary ===============================
+tests/test_mlflow_client.py::test_sqlite_mlflow_run_integration_and_readback
+  E:\dev\samav\.venv\Lib\site-packages\mlflow\store\tracking\sqlalchemy_store.py:357: SADeprecationWarning: The ``noload`` loader strategy is deprecated and will be removed in a future release.  This option produces incorrect results by returning ``None`` for related items. (deprecated since: 2.1)
+    sqlalchemy.orm.configure_mappers()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+=========================== short test summary info ===========================
+FAILED tests/test_classical_baselines.py::test_cli_baselines_run_verify_and_tamper_detection
+FAILED tests/test_classical_baselines.py::test_leakage_gate_blocks_tampered_split
+FAILED tests/test_classical_baselines.py::test_mlflow_parent_and_27_child_runs
+FAILED tests/test_classical_features.py::test_feature_cache_idempotency_and_invalidation
+FAILED tests/test_deap_canonical.py::test_synthetic_end_to_end_canonicalization_and_isolation
+FAILED tests/test_track_ab_audit.py::test_negative_tampering_oversize_and_symlink_guards
+FAILED tests/test_track_ab_audit.py::test_mlflow_logging_contract_with_mock_backend
+FAILED tests/test_ui_classical_baselines.py::test_ui_classical_baselines_renders_and_runs
+FAILED tests/test_ui_inspector.py::test_deap_inspector_renders_synthetic_dataset
+FAILED tests/test_ui_inspector.py::test_deap_inspector_uses_live_dvc_status_over_stale_audit_report
+FAILED tests/test_ui_leakage_audit.py::test_leakage_audit_page_renders_and_handles_button_and_scope_switch
+FAILED tests/test_ui_split_auditor.py::test_split_auditor_renders_gates_charts_and_resets_banner_on_scope_switch
+12 failed, 164 passed, 1 warning in 41.30s
+
+STATUS: EXIT 1 (48.2s)
