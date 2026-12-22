@@ -4,7 +4,7 @@ Audits automated test coverage for the feature, runs the project quality gate, a
 
 ## Inputs
 - `.specs/current-feature.md`
-- `.specs/features/design/[feature-name].md`
+- `.specs/features/TS/TS-[feature-name].md`
 - Existing tests and fixtures under `tests/`
 - `.sdlc/config.json` (`test_cmd` quality gate)
 

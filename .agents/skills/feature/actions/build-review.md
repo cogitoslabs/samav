@@ -4,12 +4,12 @@ Reviews all code and test changes for the feature and records structured feedbac
 
 ## Inputs
 - `.specs/current-feature.md`
-- `.specs/features/design/[feature-name].md`
+- `.specs/features/TS/TS-[feature-name].md`
 - `.specs/coding-standards.md`
 - Code, script, and test changes on the current feature branch (inspect via `git diff` against `main` and by reading modified/new files)
 
 ## Steps
-1. Read `.specs/current-feature.md`, `.specs/features/design/[feature-name].md`, and `.specs/coding-standards.md`.
+1. Read `.specs/current-feature.md`, `.specs/features/TS/TS-[feature-name].md`, and `.specs/coding-standards.md`.
 2. Inspect all code, script, config, and test changes made for this feature.
 3. Evaluate the implementation against:
    - **Goals, Scope & Branch Hygiene:** All goals/acceptance criteria met; no scope creep; no unrelated working-tree or commit changes bundled on the branch.

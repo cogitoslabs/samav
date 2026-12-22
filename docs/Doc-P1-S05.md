@@ -208,7 +208,7 @@ Verified against `git diff --name-only ca483ca..HEAD` (excluding `.sdlc/` govern
 - **Leakage Audit Package (`src/samav/audit/`):** `src/samav/audit/__init__.py`, `schemas.py`, `leaky_split.py`, `probe.py`, `pipeline.py`
 - **CLI & SAMAV Workbench UI:** `src/samav/cli/main.py`, `src/samav/ui/app.py`, `src/samav/ui/pages/03_leakage_audit.py`
 - **Tests (`tests/`):** `tests/test_boundaries.py`, `tests/test_repo_hygiene.py`, `tests/test_track_ab_audit.py`, `tests/test_ui_leakage_audit.py`
-- **Specs, Docs & Change Log:** `docs/Doc-P1-S05.md`, `.specs/current-feature.md`, `.specs/features/P1-S05.md`, `.specs/features/design/P1-S05.md`, `.guidelines/changes.md`
+- **Specs, Docs & Change Log:** `docs/Doc-P1-S05.md`, `.specs/current-feature.md`, `.specs/features/FS/FS-P1-S05.md`, `.specs/features/TS/TS-P1-S05.md`, `.guidelines/changes.md`
 
 ---
 

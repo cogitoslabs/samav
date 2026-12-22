@@ -4,7 +4,7 @@ Creates or updates clear, task-first, verified user documentation for the implem
 
 ## Inputs
 - `.specs/current-feature.md`
-- `.specs/features/design/[feature-name].md`
+- `.specs/features/TS/TS-[feature-name].md`
 - Implemented source code, configs, container/deploy files, tests, and scripts
 - `.sdlc/test_results/[feature-name].md` (link to it rather than copying raw test-run logs)
 

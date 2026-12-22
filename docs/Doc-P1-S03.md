@@ -236,7 +236,7 @@ Verified against `git diff --name-only` (excluding `.sdlc/` governance logs/stat
   - `src/samav/data/adapters/__init__.py`, `deap.py`, `deap_synthetic.py`
 - **CLI & UI:** `src/samav/cli/__init__.py`, `src/samav/cli/main.py`, `src/samav/ui/__init__.py`, `src/samav/ui/app.py`, `src/samav/ui/pages/01_deap_inspector.py`
 - **Tests (`tests/`):** `tests/test_boundaries.py`, `tests/test_config_schema.py`, `tests/test_deap_ingest.py`, `tests/test_deap_canonical.py`, `tests/test_cli_verify.py`, `tests/test_ui_inspector.py`, `tests/test_repo_hygiene.py`
-- **Specs, Docs & Change Log:** `docs/Doc-P1-S03.md` (created in this step), `.specs/current-feature.md`, `.specs/features/P1-S03.md`, `.specs/features/design/P1-S03.md`, `.guidelines/changes.md`
+- **Specs, Docs & Change Log:** `docs/Doc-P1-S03.md` (created in this step), `.specs/current-feature.md`, `.specs/features/FS/FS-P1-S03.md`, `.specs/features/TS/TS-P1-S03.md`, `.guidelines/changes.md`
 
 ---
 

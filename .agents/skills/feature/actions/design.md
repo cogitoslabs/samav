@@ -9,7 +9,7 @@ Creates or updates the detailed design specification for the current feature.
    - Architecture/boundary tests and strict lint/type-check configuration.
    - Pipeline/CI config so verification commands are copied verbatim.
    - Installed framework/library signatures for any non-trivial API or widget behavior.
-3. Write or update the detailed design specification in `.specs/features/design/[feature-name].md`:
+3. Write or update the detailed design specification in `.specs/features/TS/TS-[feature-name].md`:
    - **Verify External Contracts:** Confirm third-party APIs, file formats, headers, units, and library behavior against real samples (record provenance). Mark anything unverified as **“build-time spike required”** with an explicit degraded/fallback mode.
    - **Explicit Data Contracts:** Enumerate persisted/API/output schemas (exact keys, types, units, nullability, tie-breaking/ranking rules, and date/scope semantics). Re-validate inputs on public entry points and add contract/drift tests whenever one layer mirrors another’s constants or schemas.
    - **Simplicity & Reuse:** Keep abstractions minimal; reuse existing shared helpers and patterns; avoid speculative options or duplicated logic. Record intentional spec deviations, scope additions, and cross-story hand-offs in a Decision Table.

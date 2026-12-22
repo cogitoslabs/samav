@@ -206,7 +206,7 @@ Verified against `git diff --name-status main..HEAD` (excluding `.sdlc/` governa
 - **Source Package (`src/samav/`):** `src/samav/__init__.py`, `src/samav/py.typed`, `src/samav/errors.py`, `src/samav/smoke.py`, `src/samav/config/__init__.py`, `src/samav/config/schema.py`, `src/samav/config/loader.py`, `src/samav/utils/__init__.py`, `src/samav/utils/seed.py`, `src/samav/utils/provenance.py`
 - **CLI Scripts (`scripts/`):** `scripts/smoke_check.py`, `scripts/docker_verify.py`
 - **Tests & Fixtures (`tests/`):** `tests/test_boundaries.py`, `tests/test_config_schema.py`, `tests/test_seed.py`, `tests/test_smoke_check.py`, `tests/test_docker_verify.py`, `tests/test_repo_hygiene.py`, and `tests/fixtures/configs/` (`valid/` + 9 malformed config fixtures: `blank_description`, `bool_seed`, `extra_key`, `invalid_log_level`, `missing_key`, `negative_seed`, `oversized_seed`, `unresolved_missing`, `wrong_schema_version`)
-- **Specs, Documentation & Logs:** `docs/Doc-P1-S01.md` (created in this step), `.specs/current-feature.md`, `.specs/features/design/P1-S01.md`, `.specs/changes.md`, `.guidelines/changes.md`
+- **Specs, Documentation & Logs:** `docs/Doc-P1-S01.md` (created in this step), `.specs/current-feature.md`, `.specs/features/TS/TS-P1-S01.md`, `.specs/changes.md`, `.guidelines/changes.md`
 
 ---
 

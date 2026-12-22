@@ -1,6 +1,6 @@
 # Spec Review Action
 
-Critically reviews a feature specification for gaps, revises it to address them, and writes the updated spec to `.specs/features/specs/[feature-name].md`.
+Critically reviews a feature specification for gaps, revises it to address them, and writes the updated spec to `.specs/features/FS/FS-[feature-name].md`.
 
 ## Inputs
 - Raw/input feature spec: `.specs/features/backlog/[feature-name].md`
@@ -23,7 +23,7 @@ Critically reviews a feature specification for gaps, revises it to address them,
    - Incorporate clarifications, missing edge cases, contracts, constraints, and acceptance criteria directly into the spec structure.
    - **Contention & Ambiguity Escalation:** Do not guess or invent unconfirmed product decisions. For any contention or ambiguity, defer the decision to the human by recording the options/trade-offs in an explicit **Open Questions / Assumptions** section in the spec and marking its review log row as `decision deferred to human`. The pipeline **must stop for human review and approval** whenever any row is marked `decision deferred to human`.
    - Keep the original `.specs/features/backlog/[feature-name].md` unchanged.
-5. Save the revised spec to `.specs/features/specs/[feature-name].md` (create the directory if it does not exist).
+5. Save the revised spec to `.specs/features/FS/FS-[feature-name].md` (create the directory if it does not exist).
 6. Write the spec review log to `.sdlc/spec_review/[feature-name].md` (create the directory if it does not exist) as a Markdown table:
    ```markdown
    | comment # | description | severity | status |

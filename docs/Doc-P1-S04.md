@@ -223,7 +223,7 @@ Verified against `git diff --name-only a1f9bde..HEAD` (excluding `.sdlc/` govern
 - **Split Engine, Leakage Gate & Orchestrator (`src/samav/splits/`):** `src/samav/splits/__init__.py`, `schemas.py`, `generator.py`, `verifier.py`, `pipeline.py`
 - **CLI & SAMAV Workbench UI:** `src/samav/cli/main.py`, `src/samav/ui/app.py`, `src/samav/ui/pages/02_split_auditor.py`
 - **Tests (`tests/`):** `tests/test_boundaries.py`, `tests/test_config_schema.py`, `tests/test_leakage_gate.py`, `tests/test_repo_hygiene.py`, `tests/test_splits_generator.py`, `tests/test_ui_split_auditor.py`
-- **Specs, Docs & Change Log:** `docs/Doc-P1-S04.md`, `.specs/current-feature.md`, `.specs/features/P1-S04.md`, `.specs/features/design/P1-S04.md`, `.guidelines/changes.md`
+- **Specs, Docs & Change Log:** `docs/Doc-P1-S04.md`, `.specs/current-feature.md`, `.specs/features/FS/FS-P1-S04.md`, `.specs/features/TS/TS-P1-S04.md`, `.guidelines/changes.md`
 
 ---
 

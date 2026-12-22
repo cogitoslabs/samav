@@ -4,7 +4,7 @@ Implements the feature according to its design specification, or applies accepte
 
 ## Steps
 1. Resolve `[feature-name]` from the parsed argument; if omitted, derive it from `.specs/current-feature.md`.
-2. Read `.specs/current-feature.md`, `.specs/features/design/[feature-name].md`, and `.specs/coding-standards.md`.
+2. Read `.specs/current-feature.md`, `.specs/features/TS/TS-[feature-name].md`, and `.specs/coding-standards.md`.
 3. Update `.guidelines/changes.md` for `[feature-name]` with `Status` set to `Build in Progress` and today's date (`YYYY-MM-DD`).
 4. Ensure you are on the feature branch (create and checkout e.g. `feat/[feature-name]` if not already on it).
 5. List the implementation goals from the design spec and implement them incrementally:
