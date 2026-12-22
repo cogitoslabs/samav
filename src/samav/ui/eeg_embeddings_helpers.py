@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
-import pyarrow.parquet as pq
 from numpy.typing import NDArray
 from sklearn.decomposition import PCA
 
@@ -16,6 +15,7 @@ from samav.embeddings.base import (
     WINDOW_EMBEDDINGS_FILENAME,
     EmbeddingAuditReport,
 )
+from samav.embeddings.verifier import read_bounded_parquet
 
 REMOTE_BACKENDS: Final[frozenset[ComputeBackendName]] = frozenset({"colab", "aws_spot"})
 StatToken = tuple[str, bool, int | None, int | None]
@@ -160,12 +160,19 @@ def load_window_embeddings_with_manifest(
     embeddings_dir: Path,
     processed_dir: Path,
     embedding_dim: int,
+    max_parquet_bytes: int = 268_435_456,
+    max_manifest_bytes: int = 2_097_152,
 ) -> tuple[NDArray[np.float32], list[dict[str, Any]], NDArray[np.float64]]:
     """Load window embeddings aligned with manifest quadrant and compute per-dim std."""
-    win_tbl = pq.read_table(embeddings_dir / WINDOW_EMBEDDINGS_FILENAME)
-    man_tbl = pq.read_table(
+    win_tbl = read_bounded_parquet(
+        embeddings_dir / WINDOW_EMBEDDINGS_FILENAME,
+        max_bytes=max_parquet_bytes,
+        label="window_embeddings",
+    )
+    man_tbl = read_bounded_parquet(
         processed_dir / "manifest.parquet",
-        columns=["window_id", "quadrant"],
+        max_bytes=max_manifest_bytes,
+        label="manifest",
     )
     quad_by_wid = {
         int(wid): str(quad)

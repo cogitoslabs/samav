@@ -1,0 +1,51 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build-rework P1-S08"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I've completed the code, UI, CLI, AWS Spot, and unit-test rework edits for `B-2` through `B-10`. Formatting, `ruff check .`, and `mypy` (114 files) all passed; waiting for the targeted `pytest` run (`task-107`) to finish.
+Fixed the `embeddings_dir` subpath in `test_rework_provenance_staging_secrets_and_cli_guards` (isolated under `tmp_path / "prov_data"`), updated `.sdlc/build_review/P1-S08.md` (`B-1` rejected as environment-blocked pending live GPU/`dvc`/human sign-off; `B-2`–`B-10` accepted, all `action status` left `open`), and kicked off the full `ruff check .`, `mypy`, and `pytest` run (`task-116`). Waiting for completion.
+Full `pytest` is almost finished (~81%+), with 1 failure reported so far. Waiting for `task-116` to finish so I can inspect and fix the failure at the root cause.
+Moved the `passthrough_env_vars` check in [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py) above `self._resolve_infra()` so missing `HF_TOKEN` fails fast before invoking Terraform or archiving source code. `ruff check .` and `mypy` (114 files) passed; waiting for the full `pytest` suite (`task-126`) to finish.
+Completed `/feature build-rework P1-S08` against [P1-S08.md](file:///E:/dev/samav/.sdlc/build_review/P1-S08.md) (`action status` left `open` on all rows as required). [test_results/P1-S08.md](file:///E:/dev/samav/.sdlc/test_results/P1-S08.md) had `0 fail` rows.
+
+### Summary of Changes
+
+- **B-1 (`rejected`):** Deferred — this offline Windows environment lacks GPU/Colab/AWS Spot credentials (`torch`/`braindecode` absent) and the `dvc` binary (`--group mlops` absent), so Spike S-1, live DEAP extraction, and `dvc dag` require live GPU execution and human sign-off.
+- **B-2 (`accepted`):**
+  - Removed bare `except TypeError:` fallbacks in [eeg_luna.py](file:///E:/dev/samav/src/samav/embeddings/eeg_luna.py) and [eeg_reve.py](file:///E:/dev/samav/src/samav/embeddings/eeg_reve.py) so `channel_locations=pos_tensor` and `pos=pos_tensor` are bound explicitly.
+  - Updated `pool_encoder_output()` in [_adapter_utils.py](file:///E:/dev/samav/src/samav/embeddings/_adapter_utils.py) to prefer `("features", "hidden_state", "last_hidden_state", "embedding")`, require explicit `patch_axis_4d` (`1` for LUNA, `2` for REVE) for 4D masking, and fail loudly on out-of-bounds `valid_patches`.
+- **B-3 (`accepted`):**
+  - Moved `compute_encoder_config_hash()` into [base.py](file:///E:/dev/samav/src/samav/embeddings/base.py).
+  - Updated [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py) to pass `is_synthetic=is_synthetic` directly, compare all provenance fields (`dataset`, `modality`, `is_synthetic`, `encoder_name`, `repo_id`, `checkpoint_revision`, `positions_repo_id`, `positions_revision`, `embedding_dim`, `target_sample_rate_hz`, `pooling_mode`, `encoder_config_hash`), and verify per-row `(subject_id, trial_idx, window_idx)` metadata against `manifest.parquet`.
+- **B-4 (`accepted`):**
+  - Extracted `build_remote_eeg_job_spec()` into torch-free [job_spec.py](file:///E:/dev/samav/src/samav/embeddings/job_spec.py), failing fast locally when `synthetic=True` on `colab`/`aws_spot`, and passing `--reported-backend` / `--reported-profile` to the remote worker.
+  - Wired `reported_backend` / `reported_profile` through [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) and [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py) so `embedding_audit.json`, MLflow tags, and `run_bundle.json` record originating backend/profile provenance.
+- **B-5 (`accepted`):**
+  - Updated [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py) to emit `secrets:` (with `null` values) in rendered SkyPilot YAML, use `--secret` instead of `--env` on launch, and validate `spec.passthrough_env_vars` before calling `self._resolve_infra()` / Terraform or launching a Spot VM.
+- **B-6 (`accepted`):**
+  - Staged merged Parquet outputs to `.staging_*.parquet` in [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py), verified via `evaluate_eeg_embeddings()` overrides, and atomically replaced live files only after verification passes (cleaning up staging files in `finally`).
+  - Added symlink checks on `shards_dir` and `path.parent` plus `SAFE_IDENTIFIER_PATTERN` validation for `subject_id` in [_shards.py](file:///E:/dev/samav/src/samav/embeddings/_shards.py).
+  - Added null-count checks on embedding/manifest columns and safe `subject_id` validation in [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py) so corrupt Parquet returns `passed=False` instead of crashing.
+- **B-7 (`accepted`):**
+  - Updated [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py) to import `build_remote_eeg_job_spec` from `samav.embeddings.job_spec`, run `validate_hf_token_if_required(emb_cfg)` before remote submission, reset `embed_skip_cloud` on context change, skip PCA/diagnostics when `not verification.passed`, and catch `(OSError, ValueError, KeyError, SamavError, pa.ArrowException)`.
+  - Switched [eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py) to `read_bounded_parquet()`.
+- **B-8 (`accepted`):**
+  - Logged `emb_manifest_sha256` in `_emit_mlflow_tracking()` in [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py).
+  - Validated `--bundle-dvc-target` entries in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) to raise `EmbeddingError` (exit `1`) instead of `ValidationError`.
+- **B-9 (`accepted`):**
+  - Reused `validate_eeg_batch` / `segment_local_zscore` and removed stale comment & dead `_weights_loaded` in [eeg_mock.py](file:///E:/dev/samav/src/samav/embeddings/eeg_mock.py).
+  - Removed hardcoded config fallback literals (`or 32`, `or 64`, `or 4`, `or 8`, `or embedding_dim`) and mutable `_last_valid_patches` in [eeg_luna.py](file:///E:/dev/samav/src/samav/embeddings/eeg_luna.py) and [eeg_reve.py](file:///E:/dev/samav/src/samav/embeddings/eeg_reve.py), using `_DEFAULT_INIT_WINDOW_SEC = 30`.
+  - Hardened `_load_positions_json()` in [eeg_reve.py](file:///E:/dev/samav/src/samav/embeddings/eeg_reve.py) to reject empty dicts, non-string keys, wrong lengths, `bool`, non-numeric strings, and non-finite values.
+  - Replaced hardcoded `max_entries=8` with `EmbeddingsConfig.ui_cache_entries` and removed dead `embed_last_dry_run_backend` in [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py).
+- **B-10 (`accepted`):**
+  - Split shard checkpointing/merging into [_shards.py](file:///E:/dev/samav/src/samav/embeddings/_shards.py) with `meta.dataset` / `window_count` / `baseline_count` checks and single-pass table reuse.
+  - Updated local `--dry-run` in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) to exit `1` if `manifest.parquet` is missing or `embeddings_dir` is a symlink.
+  - Extended [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) (adding `_shards.py` and `job_spec.py` to torch-free checks) and added unit tests in [test_eeg_embeddings.py](file:///E:/dev/samav/tests/test_eeg_embeddings.py), [test_eeg_verifier.py](file:///E:/dev/samav/tests/test_eeg_verifier.py), and [test_ui_eeg_embeddings.py](file:///E:/dev/samav/tests/test_ui_eeg_embeddings.py).
+
+### Verification
+
+- `uv run ruff check .`: `All checks passed!` (exit `0`)
+- `uv run mypy`: `Success: no issues found in 114 source files` (exit `0`)
+- `uv run pytest`: `263 passed, 2 skipped, 1 warning in 391.70s (0:06:31)` (exit `0`) — the 2 skips are pre-existing Windows unprivileged symlink tests, and the 1 warning is the pre-existing SQLAlchemy deprecation warning inside `mlflow`.
+
+STATUS: EXIT 0 (1267.6s)

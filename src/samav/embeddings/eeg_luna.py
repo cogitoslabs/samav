@@ -20,6 +20,7 @@ from samav.embeddings.base import EncoderMetadata, build_encoder_metadata
 from samav.errors import EmbeddingError
 
 # Standard 10-20 3D head coordinates (meters, unit-sphere scaled) for DEAP's 32 EEG channels.
+_DEFAULT_INIT_WINDOW_SEC: Final[int] = 30
 _STANDARD_1020_COORDS_3D: Final[dict[str, tuple[float, float, float]]] = {
     "fp1": (-0.0294, 0.0839, -0.0069),
     "af3": (-0.0337, 0.0768, 0.0212),
@@ -87,7 +88,6 @@ class LunaEncoder:
         self._device: Any = None
         self._device_type: str = "cpu"
         self._amp_dtype: Any = None
-        self._last_valid_patches: int | None = None
 
     def metadata(self) -> EncoderMetadata:
         return self._meta
@@ -104,6 +104,18 @@ class LunaEncoder:
             msg = "LunaEncoder requires repo_id, checkpoint_filename, and checkpoint_revision"
             raise EmbeddingError(msg)
 
+        if (
+            self._cfg.expected_eeg_channels is None
+            or self._cfg.model_embed_dim is None
+            or self._cfg.model_num_queries is None
+            or self._cfg.model_depth is None
+        ):
+            msg = (
+                "LunaEncoder requires expected_eeg_channels, model_embed_dim, "
+                "model_num_queries, and model_depth"
+            )
+            raise EmbeddingError(msg)
+
         import torch
         from braindecode.models import LUNA
         from huggingface_hub import hf_hub_download
@@ -114,16 +126,15 @@ class LunaEncoder:
             revision=self._cfg.checkpoint_revision,
             token=hf_token,
         )
-        n_chans = self._cfg.expected_eeg_channels or 32
-        default_n_times = self._cfg.target_sample_rate_hz * 30
+        default_n_times = self._cfg.target_sample_rate_hz * _DEFAULT_INIT_WINDOW_SEC
         model = LUNA(
-            n_chans=n_chans,
+            n_chans=self._cfg.expected_eeg_channels,
             n_times=default_n_times,
             sfreq=self._cfg.target_sample_rate_hz,
             patch_size=self._cfg.patch_size,
-            embed_dim=self._cfg.model_embed_dim or 64,
-            num_queries=self._cfg.model_num_queries or 4,
-            depth=self._cfg.model_depth or 8,
+            embed_dim=self._cfg.model_embed_dim,
+            num_queries=self._cfg.model_num_queries,
+            depth=self._cfg.model_depth,
             n_outputs=self._cfg.embedding_dim,
         )
         load_safetensors_backbone(model, weights_path, encoder_name="luna")
@@ -153,8 +164,7 @@ class LunaEncoder:
         )
         if self._cfg.channel_norm == "zscore":
             arr = segment_local_zscore(arr, zscore_eps=self._cfg.zscore_eps)
-        padded, valid_patches = pad_to_patch_boundary(arr, patch_size=self._cfg.patch_size)
-        self._last_valid_patches = valid_patches
+        padded, _valid_patches = pad_to_patch_boundary(arr, patch_size=self._cfg.patch_size)
         return padded
 
     def encode_batch(
@@ -167,6 +177,10 @@ class LunaEncoder:
             raise EmbeddingError(msg)
         arr = validate_eeg_batch(preprocessed_batch, channel_names)
         positions = resolve_luna_channel_positions(channel_names)
+        n_samples = int(arr.shape[-1])
+        valid_patches = (
+            n_samples // self._cfg.patch_size if n_samples % self._cfg.patch_size == 0 else None
+        )
 
         import torch
 
@@ -184,18 +198,16 @@ class LunaEncoder:
                 enabled=(self._device_type == "cuda"),
             ),
         ):
-            try:
-                output = self._model(
-                    x_tensor,
-                    channel_locations=pos_tensor,
-                    return_features=True,
-                )
-            except TypeError:
-                output = self._model(x_tensor, return_features=True)
+            output = self._model(
+                x_tensor,
+                channel_locations=pos_tensor,
+                return_features=True,
+            )
 
         return pool_encoder_output(
             output,
-            valid_patches=self._last_valid_patches,
+            valid_patches=valid_patches,
             expected_dim=self._cfg.embedding_dim,
             encoder_name="luna",
+            patch_axis_4d=1,
         )

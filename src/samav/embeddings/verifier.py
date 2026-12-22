@@ -1,6 +1,7 @@
 """Read-only 5-gate integrity, provenance, key-alignment, and anti-collapse EEG verifier."""
 
 import hashlib
+import re
 from pathlib import Path
 from typing import Final
 
@@ -12,7 +13,12 @@ from pydantic import ValidationError
 
 from samav.compute.base import HardwareTelemetry
 from samav.compute.runtime import read_bounded_json, utc_now_iso
-from samav.config.schema import ComputeBackendName, DatasetConfig, EmbeddingsConfig
+from samav.config.schema import (
+    SAFE_IDENTIFIER_PATTERN,
+    ComputeBackendName,
+    DatasetConfig,
+    EmbeddingsConfig,
+)
 from samav.data.verifier import check_dvc_status
 from samav.embeddings.base import (
     BASELINE_EMBEDDINGS_FILENAME,
@@ -22,11 +28,13 @@ from samav.embeddings.base import (
     EmbeddingAuditReport,
     EmbeddingVerificationResult,
     SubjectNormSummary,
+    compute_encoder_config_hash,
 )
 from samav.errors import ComputeError, EmbeddingError
 
 _STREAM_CHUNK_BYTES: Final[int] = 1024 * 1024
 _EPS: Final[float] = 1e-12
+_SAFE_SUBJECT_RE: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 
 
 def compute_file_sha256(path: Path) -> str:
@@ -140,6 +148,9 @@ def validate_embedding_table_schema(
             errors.append(
                 f"{kind} column {field.name!r} has type {actual_field.type}, expected {field.type}"
             )
+        col_nulls = int(table.column(field.name).null_count)
+        if col_nulls > 0:
+            errors.append(f"{kind} column {field.name!r} contains {col_nulls} null value(s)")
     return errors
 
 
@@ -208,7 +219,7 @@ def _compute_subject_summaries(
     base_matrix: NDArray[np.float32],
     *,
     subject_collapse_std_eps: float,
-) -> tuple[tuple[SubjectNormSummary, ...], tuple[str, ...], float, float]:
+) -> tuple[tuple[SubjectNormSummary, ...], tuple[str, ...], float, float, list[str]]:
     """Compute per-subject norm/collapse stats and P1-S10 baseline-window diagnostics."""
     win_idx_by_subj: dict[str, list[int]] = {}
     for idx, sid in enumerate(win_subjects):
@@ -222,8 +233,12 @@ def _compute_subject_summaries(
     collapsed: list[str] = []
     cosines: list[float] = []
     ratios: list[float] = []
+    invalid_sids: list[str] = []
 
     for sid in all_subjects:
+        if not _SAFE_SUBJECT_RE.fullmatch(sid):
+            invalid_sids.append(sid)
+            continue
         w_idxs = win_idx_by_subj.get(sid, [])
         b_idxs = base_idx_by_subj.get(sid, [])
         w_mat = (
@@ -281,7 +296,7 @@ def _compute_subject_summaries(
 
     cos_mean = float(np.mean(cosines)) if cosines else 0.0
     ratio_mean = float(np.mean(ratios)) if ratios else 0.0
-    return tuple(summaries), tuple(collapsed), cos_mean, ratio_mean
+    return tuple(summaries), tuple(collapsed), cos_mean, ratio_mean, invalid_sids
 
 
 def load_manifest_keys(
@@ -306,6 +321,12 @@ def load_manifest_keys(
     if missing:
         msg = f"manifest.parquet missing required columns: {missing}"
         raise EmbeddingError(msg)
+
+    for col_name in sorted(required):
+        null_count = int(table.column(col_name).null_count)
+        if null_count > 0:
+            msg = f"manifest.parquet column {col_name!r} contains {null_count} null value(s)"
+            raise EmbeddingError(msg)
 
     raw_wids = [int(v) for v in table.column("window_id").to_pylist()]
     if len(set(raw_wids)) != len(raw_wids):
@@ -341,15 +362,27 @@ def evaluate_eeg_embeddings(
     dvc_status: DvcStatus,
     mlflow_run_id: str | None = None,
     initial_warnings: tuple[str, ...] = (),
+    window_path_override: Path | None = None,
+    baseline_path_override: Path | None = None,
 ) -> EmbeddingAuditReport:
     """Evaluate all 5 FR-3 integrity gates on merged Parquet files and build audit report."""
     errors: list[str] = []
     warnings: list[str] = list(initial_warnings)
 
-    _manifest_tbl, exp_wids, exp_base_keys, manifest_sha, window_ids_sha = load_manifest_keys(
+    manifest_tbl, exp_wids, exp_base_keys, manifest_sha, window_ids_sha = load_manifest_keys(
         manifest_path,
         max_manifest_bytes=embeddings_cfg.max_manifest_bytes,
     )
+    exp_meta_by_wid: dict[int, tuple[str, int, int]] = {
+        int(wid): (str(sid), int(t_idx), int(w_idx))
+        for wid, sid, t_idx, w_idx in zip(
+            manifest_tbl.column("window_id").to_pylist(),
+            manifest_tbl.column("subject_id").to_pylist(),
+            manifest_tbl.column("trial_idx").to_pylist(),
+            manifest_tbl.column("window_idx").to_pylist(),
+            strict=True,
+        )
+    }
     exp_subjects_list = sorted({sid for sid, _t in exp_base_keys})
     expected_windows_per_trial = (
         (dataset_cfg.trial_sec - dataset_cfg.window_sec) // dataset_cfg.step_sec
@@ -370,8 +403,16 @@ def evaluate_eeg_embeddings(
             f"Window count ({len(exp_wids)}) exceeds max_windows ({embeddings_cfg.max_windows})"
         )
 
-    win_path = embeddings_dir / WINDOW_EMBEDDINGS_FILENAME
-    base_path = embeddings_dir / BASELINE_EMBEDDINGS_FILENAME
+    win_path = (
+        window_path_override
+        if window_path_override is not None
+        else embeddings_dir / WINDOW_EMBEDDINGS_FILENAME
+    )
+    base_path = (
+        baseline_path_override
+        if baseline_path_override is not None
+        else embeddings_dir / BASELINE_EMBEDDINGS_FILENAME
+    )
     win_tbl = read_bounded_parquet(
         win_path,
         max_bytes=embeddings_cfg.max_parquet_bytes,
@@ -406,6 +447,8 @@ def evaluate_eeg_embeddings(
     if not schema_errs:
         actual_wids = [int(v) for v in win_tbl.column("window_id").to_pylist()]
         win_subjects = [str(v) for v in win_tbl.column("subject_id").to_pylist()]
+        win_trials = [int(v) for v in win_tbl.column("trial_idx").to_pylist()]
+        win_widxs = [int(v) for v in win_tbl.column("window_idx").to_pylist()]
         base_subjects = [str(v) for v in base_tbl.column("subject_id").to_pylist()]
         base_trials = [int(v) for v in base_tbl.column("trial_idx").to_pylist()]
         actual_base_keys = list(zip(base_subjects, base_trials, strict=True))
@@ -423,6 +466,18 @@ def evaluate_eeg_embeddings(
                 )
             else:
                 errors.append("window_embeddings.parquet is not sorted ascending by window_id")
+        else:
+            row_meta_mismatches = 0
+            for wid, sid, t_idx, w_idx in zip(
+                actual_wids, win_subjects, win_trials, win_widxs, strict=True
+            ):
+                if exp_meta_by_wid.get(wid) != (sid, t_idx, w_idx):
+                    row_meta_mismatches += 1
+            if row_meta_mismatches > 0:
+                errors.append(
+                    f"window_embeddings row metadata mismatch vs manifest for "
+                    f"{row_meta_mismatches} row(s) on (subject_id, trial_idx, window_idx)"
+                )
 
         if len(set(actual_base_keys)) != len(actual_base_keys):
             errors.append(
@@ -475,13 +530,15 @@ def evaluate_eeg_embeddings(
         errors.extend(w_errs)
         errors.extend(b_errs)
 
-        summaries, collapsed, cos_mean, ratio_mean = _compute_subject_summaries(
+        summaries, collapsed, cos_mean, ratio_mean, invalid_sids = _compute_subject_summaries(
             win_subjects,
             win_mat,
             base_subjects,
             base_mat,
             subject_collapse_std_eps=embeddings_cfg.subject_collapse_std_eps,
         )
+        if invalid_sids:
+            errors.append(f"Invalid subject_id value(s) in embeddings: {invalid_sids[:8]}")
         if collapsed:
             errors.append(f"Collapsed constant-vector subject(s) detected: {list(collapsed)}")
     else:
@@ -598,21 +655,31 @@ def verify_eeg_embeddings(
             errors=(f"Failed to read {EMBEDDING_AUDIT_FILENAME}: {exc}",),
         )
 
-    if persisted.dataset != dataset_cfg.name:
-        errors.append(
-            f"Audit dataset mismatch: persisted={persisted.dataset!r}, "
-            f"expected={dataset_cfg.name!r}"
-        )
-    if persisted.encoder_name != embeddings_cfg.encoder_name:
-        errors.append(
-            f"Audit encoder_name mismatch: persisted={persisted.encoder_name!r}, "
-            f"expected={embeddings_cfg.encoder_name!r}"
-        )
-    if persisted.embedding_dim != embeddings_cfg.embedding_dim:
-        errors.append(
-            f"Audit embedding_dim mismatch: persisted={persisted.embedding_dim}, "
-            f"expected={embeddings_cfg.embedding_dim}"
-        )
+    expected_encoder_hash = compute_encoder_config_hash(embeddings_cfg)
+    provenance_checks = (
+        ("dataset", persisted.dataset, dataset_cfg.name),
+        ("modality", persisted.modality, embeddings_cfg.modality),
+        ("is_synthetic", persisted.is_synthetic, is_synthetic),
+        ("encoder_name", persisted.encoder_name, embeddings_cfg.encoder_name),
+        ("repo_id", persisted.repo_id, embeddings_cfg.repo_id),
+        ("checkpoint_revision", persisted.checkpoint_revision, embeddings_cfg.checkpoint_revision),
+        ("positions_repo_id", persisted.positions_repo_id, embeddings_cfg.positions_repo_id),
+        ("positions_revision", persisted.positions_revision, embeddings_cfg.positions_revision),
+        ("embedding_dim", persisted.embedding_dim, embeddings_cfg.embedding_dim),
+        (
+            "target_sample_rate_hz",
+            persisted.target_sample_rate_hz,
+            embeddings_cfg.target_sample_rate_hz,
+        ),
+        ("pooling_mode", persisted.pooling_mode, embeddings_cfg.pooling_mode),
+        ("encoder_config_hash", persisted.encoder_config_hash, expected_encoder_hash),
+    )
+    for field_name, persisted_val, expected_val in provenance_checks:
+        if persisted_val != expected_val:
+            errors.append(
+                f"Audit {field_name} mismatch: persisted={persisted_val!r}, "
+                f"expected={expected_val!r}"
+            )
 
     dvc_status: DvcStatus = "skipped"
     if not skip_dvc and not is_synthetic:
@@ -629,7 +696,7 @@ def verify_eeg_embeddings(
             manifest_path=manifest_path,
             dataset_cfg=dataset_cfg,
             embeddings_cfg=embeddings_cfg,
-            is_synthetic=is_synthetic or (persisted.is_synthetic and not strict_full),
+            is_synthetic=is_synthetic,
             strict_full=strict_full,
             backend=persisted.backend,
             hardware_telemetry=persisted.hardware_telemetry,
@@ -643,7 +710,7 @@ def verify_eeg_embeddings(
             mlflow_run_id=persisted.mlflow_run_id,
             initial_warnings=tuple(warnings),
         )
-    except EmbeddingError as exc:
+    except (EmbeddingError, TypeError, ValueError) as exc:
         errors.append(str(exc))
         return EmbeddingVerificationResult(
             passed=False,

@@ -161,3 +161,10 @@ def test_ui_page6_empty_extract_and_context_switch(
     assert not at.error
     dry_chk = next(c for c in at.checkbox if c.key == "embed_dry_run")
     assert dry_chk.value is True
+
+    # Switch Mode from Synthetic to Real -> embed_skip_cloud resets to False.
+    mode_radio = next(r for r in at.radio if r.key == "embed_mode")
+    mode_radio.set_value("Real").run()
+    assert not at.exception
+    skip_chk = next(c for c in at.checkbox if c.key == "embed_skip_cloud")
+    assert skip_chk.value is False

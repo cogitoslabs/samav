@@ -344,6 +344,8 @@ def render_skypilot_job_yaml(
         "setup": setup_cmd,
         "run": "\n".join(run_lines),
     }
+    if spec.passthrough_env_vars:
+        task_doc["secrets"] = dict.fromkeys(spec.passthrough_env_vars)
 
     sky_cfg_yaml = yaml.safe_dump(sky_config, sort_keys=False)
     task_yaml = yaml.safe_dump(task_doc, sort_keys=False)
@@ -698,6 +700,18 @@ class AwsSpotBackend:
             msg = "AWS Spot guardrails failed: require use_spot=True, down=True, 0 < cap <= 2.0"
             raise ComputeError(msg)
 
+        # Validate secret passthrough env vars exist locally before infra calls or launching a VM.
+        if not dry_run:
+            missing_env_vars = [
+                var for var in spec.passthrough_env_vars if not os.environ.get(var, "").strip()
+            ]
+            if missing_env_vars:
+                msg = (
+                    "Missing required passthrough environment variable(s) for AWS Spot launch: "
+                    f"{', '.join(missing_env_vars)}"
+                )
+                raise ComputeError(msg)
+
         infra = self._resolve_infra(
             env=spec.env,
             override_region=spec.aws_region or self._region,
@@ -834,8 +848,8 @@ class AwsSpotBackend:
                     f"{task_yaml}"
                 )
 
-                env_flags: tuple[str, ...] = tuple(
-                    tok for var in spec.passthrough_env_vars for tok in ("--env", var)
+                secret_flags: tuple[str, ...] = tuple(
+                    tok for var in spec.passthrough_env_vars for tok in ("--secret", var)
                 )
                 launch_name = f"samav-{spec.job_name[:20]}-{uuid.uuid4().hex[:6]}"
                 if profile.skypilot_mode == "managed_job":
@@ -846,7 +860,7 @@ class AwsSpotBackend:
                         str(sky_cfg_path),
                         "-n",
                         launch_name,
-                        *env_flags,
+                        *secret_flags,
                         "-y",
                         str(task_yaml_path),
                     )
@@ -857,7 +871,7 @@ class AwsSpotBackend:
                         str(sky_cfg_path),
                         "-c",
                         launch_name,
-                        *env_flags,
+                        *secret_flags,
                         "-y",
                         *(("--retry-until-up",) if profile.spot_retry_until_up else ()),
                         "--idle-minutes-to-autostop",

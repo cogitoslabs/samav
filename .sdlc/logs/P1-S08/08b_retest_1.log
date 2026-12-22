@@ -1,0 +1,19 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature retest P1-S08"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the P1-S08 quality gate (`ruff check .`, `mypy`, and `pytest`). `ruff check .` passed and `mypy` passed (`114 source files`); waiting for `uv run pytest` to finish before updating [P1-S08.md](file:///E:/dev/samav/.sdlc/test_results/P1-S08.md).
+Retest for **P1-S08** (`08b_retest`) completed with the configured quality gate from [config.json](file:///E:/dev/samav/.sdlc/config.json):
+
+- `uv run ruff check .` — **pass** (`All checks passed!`)
+- `uv run mypy` — **pass** (`Success: no issues found in 114 source files`, including new `_shards.py` and `job_spec.py`)
+- `uv run pytest` — **pass** (`263 passed, 2 skipped, 1 warning in 392.09s`, up from `260 passed` prior to rework)
+  - Skips: unprivileged Windows symlink tests (`test_verifier_rejects_symlinked_parquet`, T-18, and `tests/test_track_ab_audit.py`), both executing on Linux CI.
+  - Warning: pre-existing SQLAlchemy `SADeprecationWarning` inside `mlflow` during `tests/test_mlflow_client.py`.
+
+Updated [P1-S08.md](file:///E:/dev/samav/.sdlc/test_results/P1-S08.md) (summary counts, affected rows `T-2`, `T-4`, `T-6`, `T-9`, `T-13`, `T-16`, `T-20`, `T-21`, and rework history note).
+
+- **Table Totals:** `22 pass`, `0 fail`
+- **Remaining Failing Rows:** None
+
+STATUS: EXIT 0 (448.0s)

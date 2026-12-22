@@ -5,9 +5,9 @@ from typing import Any, Final, Literal
 
 import numpy as np
 import plotly.graph_objects as go
+import pyarrow as pa
 import streamlit as st
 
-from samav.cli.embed import build_remote_eeg_job_spec
 from samav.compute.router import get_compute_backend
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import (
@@ -17,6 +17,7 @@ from samav.config.schema import (
     EncoderName,
     SamavConfig,
 )
+from samav.embeddings._adapter_utils import validate_hf_token_if_required
 from samav.embeddings.base import EmbeddingVerificationResult
 from samav.embeddings.eeg_pipeline import (
     EegEmbeddingRequest,
@@ -24,6 +25,7 @@ from samav.embeddings.eeg_pipeline import (
     resolve_processed_dir,
     run_eeg_embedding_pipeline,
 )
+from samav.embeddings.job_spec import build_remote_eeg_job_spec
 from samav.embeddings.verifier import verify_eeg_embeddings
 from samav.errors import SamavError
 from samav.ui.eeg_embeddings_helpers import (
@@ -67,7 +69,15 @@ def _load_runtime_config(
     return cfg, cfg.dataset, cfg.embeddings
 
 
-@st.cache_data(max_entries=8, ttl=60, show_spinner=False)
+def _resolve_ui_cache_entries() -> int:
+    try:
+        _, _, emb_cfg = _load_runtime_config(_DATASET_OPTIONS[0], _ENCODER_OPTIONS[0])
+    except SamavError:
+        return 8
+    return emb_cfg.ui_cache_entries
+
+
+@st.cache_data(max_entries=_resolve_ui_cache_entries(), ttl=60, show_spinner=False)
 def _cached_verify(
     _cfg: SamavConfig,
     embeddings_dir_str: str,
@@ -89,12 +99,14 @@ def _cached_verify(
     )
 
 
-@st.cache_data(max_entries=8, ttl=60, show_spinner=False)
+@st.cache_data(max_entries=_resolve_ui_cache_entries(), ttl=60, show_spinner=False)
 def _cached_pca_bundle(
     embeddings_dir_str: str,
     processed_dir_str: str,
     embedding_dim: int,
     seed: int,
+    max_parquet_bytes: int,
+    max_manifest_bytes: int,
     tokens: tuple[StatToken, ...],
 ) -> tuple[list[dict[str, Any]], tuple[float, float], list[float]]:
     del tokens
@@ -102,6 +114,8 @@ def _cached_pca_bundle(
         embeddings_dir=Path(embeddings_dir_str),
         processed_dir=Path(processed_dir_str),
         embedding_dim=embedding_dim,
+        max_parquet_bytes=max_parquet_bytes,
+        max_manifest_bytes=max_manifest_bytes,
     )
     coords, ratios = compute_pca_2d(matrix, seed=seed)
     norms = np.linalg.norm(matrix.astype(np.float64, copy=False), axis=1)
@@ -124,7 +138,6 @@ def _init_session_state() -> None:
         ("embed_last_error", None),
         ("embed_last_banner", None),
         ("embed_last_dry_run_spec", None),
-        ("embed_last_dry_run_backend", None),
     ):
         if key not in st.session_state:
             st.session_state[key] = default
@@ -224,8 +237,8 @@ def main() -> None:
             st.session_state["embed_last_error"] = None
             st.session_state["embed_last_banner"] = None
             st.session_state["embed_last_dry_run_spec"] = None
-            st.session_state["embed_last_dry_run_backend"] = backend
             st.session_state["embed_dry_run"] = default_dry_run_for_backend(backend)
+            st.session_state["embed_skip_cloud"] = synthetic
 
         dry_run = st.checkbox(
             "Dry-run (render spec / check inputs)",
@@ -267,6 +280,7 @@ def main() -> None:
         st.session_state["embed_last_dry_run_spec"] = None
         try:
             if backend in {"colab", "aws_spot"}:
+                validate_hf_token_if_required(emb_cfg)
                 spec = build_remote_eeg_job_spec(
                     cfg=cfg,
                     dataset_cfg=dataset_cfg,
@@ -400,15 +414,21 @@ def main() -> None:
     for warn in verification.warnings:
         st.warning(warn)
 
+    if not verification.passed:
+        st.warning("Embedding diagnostics and 2D PCA charts are skipped until verification passes.")
+        return
+
     try:
         pca_rows, ratios, dim_stds = _cached_pca_bundle(
             str(embeddings_dir),
             str(processed_dir),
             report.embedding_dim,
             cfg.seed,
+            emb_cfg.max_parquet_bytes,
+            emb_cfg.max_manifest_bytes,
             tokens,
         )
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, KeyError, SamavError, pa.ArrowException) as exc:
         st.warning(f"Could not render embedding diagnostics/PCA charts: {exc}")
         return
 

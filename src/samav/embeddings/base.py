@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import TYPE_CHECKING, Final, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -187,6 +189,30 @@ class EmbeddingVerificationResult(BaseModel):
     audit_report: EmbeddingAuditReport | None = None
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
+
+
+def compute_encoder_config_hash(cfg: EmbeddingsConfig) -> str:
+    """Compute deterministic SHA-256 over all encoder/preprocessing-affecting fields."""
+    payload = {
+        "modality": cfg.modality,
+        "encoder_name": cfg.encoder_name,
+        "repo_id": cfg.repo_id,
+        "checkpoint_revision": cfg.checkpoint_revision,
+        "checkpoint_filename": cfg.checkpoint_filename,
+        "positions_repo_id": cfg.positions_repo_id,
+        "positions_revision": cfg.positions_revision,
+        "embedding_dim": cfg.embedding_dim,
+        "target_sample_rate_hz": cfg.target_sample_rate_hz,
+        "patch_size": cfg.patch_size,
+        "model_embed_dim": cfg.model_embed_dim,
+        "model_num_queries": cfg.model_num_queries,
+        "model_depth": cfg.model_depth,
+        "pooling_mode": cfg.pooling_mode,
+        "channel_norm": cfg.channel_norm,
+        "zscore_eps": cfg.zscore_eps,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
 
 
 def build_encoder_metadata(cfg: EmbeddingsConfig) -> EncoderMetadata:

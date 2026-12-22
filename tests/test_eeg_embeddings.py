@@ -16,13 +16,13 @@ from numpy.typing import NDArray
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from samav.cli.embed import build_remote_eeg_job_spec
 from samav.cli.main import app
 from samav.compute.base import RunBundle
 from samav.compute.router import get_compute_backend
 from samav.compute.sync import read_dvc_declared_outputs
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import EmbeddingsConfig
+from samav.embeddings._shards import shard_paths
 from samav.embeddings.base import (
     BASELINE_EMBEDDINGS_FILENAME,
     EMBED_LOCK_FILENAME,
@@ -39,6 +39,7 @@ from samav.embeddings.eeg_pipeline import (
     resolve_processed_dir,
     run_eeg_embedding_pipeline,
 )
+from samav.embeddings.job_spec import build_remote_eeg_job_spec
 from samav.errors import EmbeddingError
 from samav.tracking.mlflow_client import MAX_RUN_PARAMS, _flatten_mapping
 
@@ -984,3 +985,378 @@ def test_local_mlflow_tracking_and_input_guardrails(
                 repo_root=REPO_ROOT,
             )
         )
+
+
+class _FakeTensor:
+    """Minimal torch-free tensor shim for testing pool_encoder_output() offline."""
+
+    def __init__(self, array: NDArray[np.float32]) -> None:
+        self._arr = np.asarray(array, dtype=np.float32)
+
+    @property
+    def ndim(self) -> int:
+        return self._arr.ndim
+
+    @property
+    def shape(self) -> tuple[int, ...]:
+        return tuple(int(d) for d in self._arr.shape)
+
+    def float(self) -> "_FakeTensor":
+        return self
+
+    def mean(self, dim: int | tuple[int, ...]) -> "_FakeTensor":
+        return _FakeTensor(np.mean(self._arr, axis=dim))
+
+    def detach(self) -> "_FakeTensor":
+        return self
+
+    def cpu(self) -> "_FakeTensor":
+        return self
+
+    def numpy(self) -> NDArray[np.float32]:
+        return self._arr
+
+    def __getitem__(self, item: Any) -> "_FakeTensor":
+        return _FakeTensor(self._arr[item])
+
+
+def test_pool_encoder_output_safetensors_hf_token_and_positions_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify patch-axis masking, dict key preference, safetensors check, HF_TOKEN, and coords."""
+    import sys
+    import types
+
+    from samav.embeddings._adapter_utils import (
+        load_safetensors_backbone,
+        pool_encoder_output,
+        validate_hf_token_if_required,
+    )
+    from samav.embeddings.eeg_reve import _load_positions_json
+
+    # Dict prefers "features" over pre-pooled "embedding" so valid_patches masking runs.
+    feat_3d = np.zeros((2, 4, 3), dtype=np.float32)
+    feat_3d[:, :2, :] = 2.0
+    feat_3d[:, 2:, :] = 100.0
+    pooled_dict = pool_encoder_output(
+        {
+            "embedding": _FakeTensor(np.full((2, 3), 99.0, dtype=np.float32)),
+            "features": _FakeTensor(feat_3d),
+        },
+        valid_patches=2,
+        expected_dim=3,
+        encoder_name="luna",
+    )
+    assert np.allclose(pooled_dict, 2.0)
+
+    # 4D explicit patch_axis_4d=1 (LUNA: B, P, Q, D) vs patch_axis_4d=2 (REVE: B, C, P, D).
+    luna_4d = np.zeros((1, 4, 2, 3), dtype=np.float32)
+    luna_4d[:, :2, :, :] = 5.0
+    luna_4d[:, 2:, :, :] = 50.0
+    assert np.allclose(
+        pool_encoder_output(
+            _FakeTensor(luna_4d),
+            valid_patches=2,
+            expected_dim=3,
+            encoder_name="luna",
+            patch_axis_4d=1,
+        ),
+        5.0,
+    )
+    reve_4d = np.zeros((1, 2, 4, 3), dtype=np.float32)
+    reve_4d[:, :, :2, :] = 7.0
+    reve_4d[:, :, 2:, :] = 70.0
+    assert np.allclose(
+        pool_encoder_output(
+            _FakeTensor(reve_4d),
+            valid_patches=2,
+            expected_dim=3,
+            encoder_name="reve",
+            patch_axis_4d=2,
+        ),
+        7.0,
+    )
+
+    with pytest.raises(EmbeddingError, match="patch_axis_4d unspecified"):
+        pool_encoder_output(
+            _FakeTensor(luna_4d),
+            valid_patches=2,
+            expected_dim=3,
+            encoder_name="luna",
+        )
+    with pytest.raises(EmbeddingError, match="out of bounds"):
+        pool_encoder_output(
+            _FakeTensor(feat_3d),
+            valid_patches=9,
+            expected_dim=3,
+            encoder_name="luna",
+        )
+    with pytest.raises(EmbeddingError, match="embedding dim"):
+        pool_encoder_output(_FakeTensor(feat_3d), valid_patches=2, expected_dim=9, encoder_name="x")
+    bad_nan = feat_3d.copy()
+    bad_nan[0, 0, 0] = np.nan
+    with pytest.raises(EmbeddingError, match="non-finite"):
+        pool_encoder_output(_FakeTensor(bad_nan), valid_patches=2, expected_dim=3, encoder_name="x")
+
+    # load_safetensors_backbone allows head prefixes and rejects backbone mismatches.
+    fake_st = types.ModuleType("safetensors")
+    fake_st_torch = types.SimpleNamespace(
+        load_file=lambda path, device="cpu": {"backbone.w": 1},
+    )
+    monkeypatch.setitem(sys.modules, "safetensors", fake_st)
+    monkeypatch.setitem(sys.modules, "safetensors.torch", fake_st_torch)
+
+    class _FakeModel:
+        def __init__(self, missing: list[str], unexpected: list[str]) -> None:
+            self._res = types.SimpleNamespace(missing_keys=missing, unexpected_keys=unexpected)
+
+        def load_state_dict(self, sd: Any, strict: bool = False) -> Any:
+            del sd, strict
+            return self._res
+
+    load_safetensors_backbone(
+        _FakeModel(["head.weight"], ["classifier.bias"]),
+        "dummy.safetensors",
+        encoder_name="luna",
+    )
+    with pytest.raises(EmbeddingError, match="backbone mismatch"):
+        load_safetensors_backbone(
+            _FakeModel(["encoder.layer0.weight"], []),
+            "dummy.safetensors",
+            encoder_name="luna",
+        )
+
+    # validate_hf_token_if_required checks missing / blank / present / optional.
+    cfg_req = _load_cfg(
+        tmp_path,
+        encoder="reve",
+        extra_overrides=("embeddings.requires_hf_token=true",),
+    ).embeddings
+    assert cfg_req is not None
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    with pytest.raises(EmbeddingError, match="HF_TOKEN"):
+        validate_hf_token_if_required(cfg_req)
+    monkeypatch.setenv("HF_TOKEN", "   ")
+    with pytest.raises(EmbeddingError, match="HF_TOKEN"):
+        validate_hf_token_if_required(cfg_req)
+    monkeypatch.setenv("HF_TOKEN", "hf_ok_token")
+    assert validate_hf_token_if_required(cfg_req) == "hf_ok_token"
+
+    cfg_opt = _load_cfg(tmp_path, encoder="mock").embeddings
+    assert cfg_opt is not None
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    assert validate_hf_token_if_required(cfg_opt) is None
+
+    # _load_positions_json rejects bool, NaN/Inf, string, wrong length, and empty dict.
+    for label, payload in (
+        ("empty", {}),
+        ("bool", {"Fp1": [True, 0.0, 0.0]}),
+        ("string", {"Fp1": ["0.1", 0.0, 0.0]}),
+        ("len", {"Fp1": [0.1, 0.2]}),
+    ):
+        p = tmp_path / f"pos_{label}.json"
+        p.write_text(json.dumps(payload), encoding="utf-8")
+        with pytest.raises(EmbeddingError, match=r"positions\.json"):
+            _load_positions_json(str(p))
+    p_nan = tmp_path / "pos_nan.json"
+    p_nan.write_text('{"Fp1": [NaN, 0.0, 0.0]}', encoding="utf-8")
+    with pytest.raises(EmbeddingError, match="non-finite"):
+        _load_positions_json(str(p_nan))
+
+
+def test_rework_provenance_staging_secrets_and_cli_guards(
+    synthetic_deap_processed_env: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify remote provenance, staging overwrite protection, --secret, and CLI guards."""
+    cfg_luna = _load_cfg(
+        tmp_path,
+        encoder="luna",
+        extra_overrides=("compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache",),
+    )
+    assert cfg_luna.dataset is not None and cfg_luna.embeddings is not None
+
+    # Remote synthetic fails fast locally without provisioning a GPU VM.
+    with pytest.raises(EmbeddingError, match="Synthetic EEG embedding extraction"):
+        build_remote_eeg_job_spec(
+            cfg=cfg_luna,
+            dataset_cfg=cfg_luna.dataset,
+            emb_cfg=cfg_luna.embeddings,
+            backend="colab",
+            synthetic=True,
+            force=False,
+            skip_cloud=True,
+            skip_dvc=True,
+        )
+
+    # Remote command propagates originating backend/profile provenance.
+    spec_spot = build_remote_eeg_job_spec(
+        cfg=cfg_luna,
+        dataset_cfg=cfg_luna.dataset,
+        emb_cfg=cfg_luna.embeddings,
+        backend="aws_spot",
+        synthetic=False,
+        force=False,
+        skip_cloud=False,
+        skip_dvc=False,
+    )
+    assert "--reported-backend aws_spot" in spec_spot.command
+    assert f"--reported-profile {spec_spot.profile.profile_name}" in spec_spot.command
+
+    # Pipeline stamps reported_backend/reported_profile and logs emb_manifest_sha256 to MLflow.
+    local_data_dir = tmp_path / "prov_data"
+    shutil.copytree(
+        synthetic_deap_processed_env / "synthetic" / "processed" / "deap",
+        local_data_dir / "synthetic" / "processed" / "deap",
+    )
+    cfg_mock = _load_cfg(local_data_dir, encoder="mock")
+    emb_dir = local_data_dir / "synthetic" / "embeddings" / "deap" / "eeg" / "mock"
+    stub = _StubTrackingBackend()
+    report = run_eeg_embedding_pipeline(
+        EegEmbeddingRequest(
+            config=cfg_mock,
+            synthetic=True,
+            skip_cloud=False,
+            skip_dvc=True,
+            backend="local",
+            reported_backend="aws_spot",
+            reported_profile="aws_spot_l4",
+            data_dir=local_data_dir,
+            embeddings_dir=emb_dir,
+            repo_root=REPO_ROOT,
+            emit_run_bundle=True,
+        ),
+        tracking_backend=stub,
+    )
+    assert report.backend == "aws_spot"
+    assert stub.tags["backend"] == "aws_spot"
+    assert stub.params["emb_manifest_sha256"] == report.manifest_sha256
+    bundle_files = list((local_data_dir / "compute" / "runs").rglob("run_bundle.json"))
+    assert bundle_files
+    bundle = RunBundle.model_validate_json(bundle_files[-1].read_text(encoding="utf-8"))
+    assert bundle.backend == "aws_spot"
+    assert bundle.profile_name == "aws_spot_l4"
+
+    # Staging overwrite protection: failed verification does not clobber existing live cache.
+    orig_win_bytes = (emb_dir / WINDOW_EMBEDDINGS_FILENAME).read_bytes()
+    orig_base_bytes = (emb_dir / BASELINE_EMBEDDINGS_FILENAME).read_bytes()
+
+    class _CollapsedMockEncoder(MockEEGEncoder):
+        def encode_batch(
+            self,
+            preprocessed_batch: NDArray[np.float32],
+            channel_names: tuple[str, ...],
+        ) -> NDArray[np.float32]:
+            del channel_names
+            return np.zeros((preprocessed_batch.shape[0], self._cfg.embedding_dim), np.float32)
+
+    assert cfg_mock.embeddings is not None
+    with pytest.raises(EmbeddingError, match="verification failed"):
+        run_eeg_embedding_pipeline(
+            EegEmbeddingRequest(
+                config=cfg_mock,
+                synthetic=True,
+                force=True,
+                skip_cloud=True,
+                skip_dvc=True,
+                data_dir=local_data_dir,
+                embeddings_dir=emb_dir,
+                repo_root=REPO_ROOT,
+            ),
+            encoder=_CollapsedMockEncoder(cfg_mock.embeddings),
+        )
+    assert (emb_dir / WINDOW_EMBEDDINGS_FILENAME).read_bytes() == orig_win_bytes
+    assert (emb_dir / BASELINE_EMBEDDINGS_FILENAME).read_bytes() == orig_base_bytes
+
+    # Unsafe subject_id rejected in shard_paths().
+    with pytest.raises(EmbeddingError, match="Invalid subject_id"):
+        shard_paths(tmp_path, "../evil")
+
+    # Invalid --bundle-dvc-target fails cleanly with exit code 1.
+    bad_dvc = _RUNNER.invoke(
+        app,
+        [
+            "embed",
+            "eeg",
+            "deap",
+            "--encoder",
+            "mock",
+            "--synthetic",
+            "--backend",
+            "local",
+            "--skip-cloud",
+            "--skip-dvc",
+            "--data-dir",
+            str(synthetic_deap_processed_env),
+            "--bundle-dvc-target",
+            "../escape",
+        ],
+    )
+    assert bad_dvc.exit_code == 1
+    assert "Invalid --bundle-dvc-target" in bad_dvc.output
+
+    # Local --dry-run fails with exit code 1 when manifest.parquet is missing.
+    missing_proc = tmp_path / "no_manifest_here"
+    res_miss_dry = _RUNNER.invoke(
+        app,
+        [
+            "embed",
+            "eeg",
+            "deap",
+            "--encoder",
+            "mock",
+            "--synthetic",
+            "--backend",
+            "local",
+            "--dry-run",
+            "--data-dir",
+            str(synthetic_deap_processed_env),
+            "--processed-dir",
+            str(missing_proc),
+        ],
+    )
+    assert res_miss_dry.exit_code == 1
+    assert "manifest.parquet not found" in res_miss_dry.output
+
+    # AwsSpotBackend renders secrets: block and fails fast if passthrough env var is missing.
+    cfg_gated = _load_cfg(
+        tmp_path,
+        encoder="reve",
+        extra_overrides=("embeddings.requires_hf_token=true",),
+    )
+    assert cfg_gated.dataset is not None and cfg_gated.embeddings is not None
+    spec_gated = build_remote_eeg_job_spec(
+        cfg=cfg_gated,
+        dataset_cfg=cfg_gated.dataset,
+        emb_cfg=cfg_gated.embeddings,
+        backend="aws_spot",
+        synthetic=False,
+        force=False,
+        skip_cloud=False,
+        skip_dvc=False,
+    )
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    spot_backend = get_compute_backend(
+        cfg_gated,
+        profile=spec_gated.profile,
+        repo_root=REPO_ROOT,
+        data_dir=tmp_path,
+    )
+    dry_res = spot_backend.submit(spec_gated, dry_run=True)
+    from samav.errors import ComputeError
+
+    assert "secrets:" in dry_res.rendered_spec
+    assert "HF_TOKEN: null" in dry_res.rendered_spec
+    with pytest.raises(ComputeError, match="HF_TOKEN"):
+        spot_backend.submit(spec_gated, dry_run=False)
+
+    # compute_encoder_config_hash is deterministic and sensitive to field edits.
+    h1 = compute_encoder_config_hash(cfg_mock.embeddings)
+    h2 = compute_encoder_config_hash(cfg_mock.embeddings)
+    h3 = compute_encoder_config_hash(
+        cfg_mock.embeddings.model_copy(update={"channel_norm": "none"})
+    )
+    assert h1 == h2
+    assert h1 != h3

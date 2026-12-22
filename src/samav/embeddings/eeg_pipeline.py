@@ -1,7 +1,5 @@
 """Subject-idempotent EEG embedding extraction pipeline with dual shards and RunBundle."""
 
-import hashlib
-import json
 import logging
 import os
 import time
@@ -11,20 +9,18 @@ from typing import Any, Final
 
 import numpy as np
 import pyarrow as pa
-import pyarrow.compute as pc
-import pyarrow.parquet as pq
 from numpy.typing import NDArray
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from samav.compute.base import RunBundle
 from samav.compute.runtime import (
     atomic_write_json,
     probe_hardware_telemetry,
-    read_bounded_json,
     utc_now_iso,
 )
 from samav.compute.sync import write_run_bundle
 from samav.config.schema import (
+    SAFE_IDENTIFIER_PATTERN,
     ComputeBackendName,
     DatasetConfig,
     EmbeddingsConfig,
@@ -32,6 +28,12 @@ from samav.config.schema import (
     StrictPath,
 )
 from samav.data.verifier import check_dvc_status
+from samav.embeddings._shards import (
+    atomic_write_parquet,
+    load_valid_subject_shards,
+    merge_subject_tables,
+    shard_paths,
+)
 from samav.embeddings.base import (
     BASELINE_EMBEDDINGS_FILENAME,
     EMBED_LOCK_FILENAME,
@@ -44,15 +46,14 @@ from samav.embeddings.base import (
     ShardCheckpointMeta,
     create_eeg_encoder,
 )
+from samav.embeddings.base import compute_encoder_config_hash as compute_encoder_config_hash
 from samav.embeddings.verifier import (
     build_baseline_arrow_schema,
     build_window_arrow_schema,
     evaluate_eeg_embeddings,
     load_manifest_keys,
-    read_bounded_parquet,
-    validate_embedding_table_schema,
 )
-from samav.errors import ComputeError, EmbeddingError, SamavError
+from samav.errors import EmbeddingError, SamavError
 from samav.tracking.mlflow_client import TrackedRunRequest, TrackingBackend, mlflow_run
 from samav.utils.locking import pipeline_lock
 from samav.utils.provenance import get_git_sha, hash_config, is_git_dirty
@@ -74,36 +75,14 @@ class EegEmbeddingRequest(BaseModel):
     skip_dvc: bool = False
     strict_full: bool = False
     backend: ComputeBackendName = "local"
+    reported_backend: ComputeBackendName | None = None
+    reported_profile: str | None = Field(default=None, pattern=SAFE_IDENTIFIER_PATTERN)
     data_dir: StrictPath | None = None
     processed_dir: StrictPath | None = None
     embeddings_dir: StrictPath | None = None
     repo_root: StrictPath | None = None
     emit_run_bundle: bool = False
     bundle_dvc_targets: tuple[str, ...] = ()
-
-
-def compute_encoder_config_hash(cfg: EmbeddingsConfig) -> str:
-    """Compute deterministic SHA-256 over all encoder/preprocessing-affecting fields."""
-    payload = {
-        "modality": cfg.modality,
-        "encoder_name": cfg.encoder_name,
-        "repo_id": cfg.repo_id,
-        "checkpoint_revision": cfg.checkpoint_revision,
-        "checkpoint_filename": cfg.checkpoint_filename,
-        "positions_repo_id": cfg.positions_repo_id,
-        "positions_revision": cfg.positions_revision,
-        "embedding_dim": cfg.embedding_dim,
-        "target_sample_rate_hz": cfg.target_sample_rate_hz,
-        "patch_size": cfg.patch_size,
-        "model_embed_dim": cfg.model_embed_dim,
-        "model_num_queries": cfg.model_num_queries,
-        "model_depth": cfg.model_depth,
-        "pooling_mode": cfg.pooling_mode,
-        "channel_norm": cfg.channel_norm,
-        "zscore_eps": cfg.zscore_eps,
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def resolve_processed_dir(
@@ -155,101 +134,6 @@ def resolve_embeddings_dir(
         / embeddings_cfg.modality
         / embeddings_cfg.encoder_name
     ).resolve()
-
-
-def _atomic_write_parquet(table: pa.Table, path: Path) -> None:
-    if path.is_symlink():
-        msg = f"Refusing to overwrite symlink Parquet path: {path}"
-        raise EmbeddingError(msg)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f"{path.name}.tmp")
-    try:
-        pq.write_table(table, tmp_path, compression="zstd")
-        os.replace(tmp_path, path)
-    except (OSError, pa.ArrowException) as exc:
-        tmp_path.unlink(missing_ok=True)
-        msg = f"Failed to atomically write Parquet file {path}: {exc}"
-        raise EmbeddingError(msg) from exc
-
-
-def _shard_paths(shards_dir: Path, subject_id: str) -> tuple[Path, Path, Path]:
-    return (
-        shards_dir / f"{subject_id}_windows.parquet",
-        shards_dir / f"{subject_id}_baselines.parquet",
-        shards_dir / f"{subject_id}.meta.json",
-    )
-
-
-def _is_valid_subject_shard(
-    *,
-    shards_dir: Path,
-    subject_id: str,
-    embeddings_cfg: EmbeddingsConfig,
-    encoder_config_hash: str,
-    manifest_sha256: str,
-    expected_wids: list[int],
-    expected_base_keys: list[tuple[str, int]],
-) -> bool:
-    """Return True iff dual shards + meta match hash, schema, dtypes, and exact key sets."""
-    win_shard, base_shard, meta_path = _shard_paths(shards_dir, subject_id)
-    if not (win_shard.is_file() and base_shard.is_file() and meta_path.is_file()):
-        return False
-    if win_shard.is_symlink() or base_shard.is_symlink() or meta_path.is_symlink():
-        return False
-    try:
-        meta = read_bounded_json(
-            meta_path,
-            ShardCheckpointMeta,
-            max_bytes=embeddings_cfg.max_audit_json_bytes,
-        )
-        if (
-            meta.subject_id != subject_id
-            or meta.encoder_name != embeddings_cfg.encoder_name
-            or meta.encoder_config_hash != encoder_config_hash
-            or meta.manifest_sha256 != manifest_sha256
-            or meta.embedding_dim != embeddings_cfg.embedding_dim
-        ):
-            return False
-
-        win_tbl = read_bounded_parquet(
-            win_shard,
-            max_bytes=embeddings_cfg.max_parquet_bytes,
-            label=f"window shard {subject_id}",
-        )
-        base_tbl = read_bounded_parquet(
-            base_shard,
-            max_bytes=embeddings_cfg.max_parquet_bytes,
-            label=f"baseline shard {subject_id}",
-        )
-        if validate_embedding_table_schema(
-            win_tbl,
-            kind="window",
-            embedding_dim=embeddings_cfg.embedding_dim,
-        ):
-            return False
-        if validate_embedding_table_schema(
-            base_tbl,
-            kind="baseline",
-            embedding_dim=embeddings_cfg.embedding_dim,
-        ):
-            return False
-
-        actual_wids = [int(v) for v in win_tbl.column("window_id").to_pylist()]
-        if len(set(actual_wids)) != len(actual_wids) or sorted(actual_wids) != expected_wids:
-            return False
-
-        b_sids = [str(v) for v in base_tbl.column("subject_id").to_pylist()]
-        b_trials = [int(v) for v in base_tbl.column("trial_idx").to_pylist()]
-        actual_bkeys = list(zip(b_sids, b_trials, strict=True))
-        if (
-            len(set(actual_bkeys)) != len(actual_bkeys)
-            or sorted(actual_bkeys) != expected_base_keys
-        ):
-            return False
-    except (ComputeError, EmbeddingError, OSError, ValueError) as exc:
-        logger.warning("Recomputing invalid shard for %s: %s", subject_id, exc)
-        return False
-    return True
 
 
 def _load_subject_eeg_npz(
@@ -392,7 +276,7 @@ def _extract_subject_shards(
     encoder: EEGEncoder,
     encoder_config_hash: str,
     manifest_sha256: str,
-) -> None:
+) -> tuple[pa.Table, pa.Table]:
     rel_paths = {str(r["signal_path"]) for r in subj_rows}
     if len(rel_paths) != 1:
         msg = f"Expected single signal_path for subject {subject_id}, got {sorted(rel_paths)}"
@@ -472,9 +356,9 @@ def _extract_subject_shards(
     win_table = _build_window_table(ordered_rows, win_emb, embeddings_cfg.embedding_dim)
     base_table = _build_baseline_table(base_keys, base_emb, embeddings_cfg.embedding_dim)
 
-    win_shard, base_shard, meta_path = _shard_paths(shards_dir, subject_id)
-    _atomic_write_parquet(win_table, win_shard)
-    _atomic_write_parquet(base_table, base_shard)
+    win_shard, base_shard, meta_path = shard_paths(shards_dir, subject_id)
+    atomic_write_parquet(win_table, win_shard)
+    atomic_write_parquet(base_table, base_shard)
     meta = ShardCheckpointMeta(
         dataset=dataset_cfg.name,
         subject_id=subject_id,
@@ -487,48 +371,7 @@ def _extract_subject_shards(
         generated_at_utc=utc_now_iso(),
     )
     atomic_write_json(meta_path, meta)
-
-
-def _merge_subject_shards(
-    *,
-    shards_dir: Path,
-    subject_ids: list[str],
-    embeddings_dir: Path,
-    embeddings_cfg: EmbeddingsConfig,
-) -> None:
-    win_tables: list[pa.Table] = []
-    base_tables: list[pa.Table] = []
-    for sid in subject_ids:
-        win_shard, base_shard, _meta = _shard_paths(shards_dir, sid)
-        win_tables.append(
-            read_bounded_parquet(
-                win_shard,
-                max_bytes=embeddings_cfg.max_parquet_bytes,
-                label=f"window shard {sid}",
-            )
-        )
-        base_tables.append(
-            read_bounded_parquet(
-                base_shard,
-                max_bytes=embeddings_cfg.max_parquet_bytes,
-                label=f"baseline shard {sid}",
-            )
-        )
-
-    merged_win = pa.concat_tables(win_tables)
-    win_order = pc.sort_indices(merged_win, sort_keys=[("window_id", "ascending")])
-    sorted_win = merged_win.take(win_order)
-    sorted_win = sorted_win.cast(build_window_arrow_schema(embeddings_cfg.embedding_dim))
-    _atomic_write_parquet(sorted_win, embeddings_dir / WINDOW_EMBEDDINGS_FILENAME)
-
-    merged_base = pa.concat_tables(base_tables)
-    base_order = pc.sort_indices(
-        merged_base,
-        sort_keys=[("subject_id", "ascending"), ("trial_idx", "ascending")],
-    )
-    sorted_base = merged_base.take(base_order)
-    sorted_base = sorted_base.cast(build_baseline_arrow_schema(embeddings_cfg.embedding_dim))
-    _atomic_write_parquet(sorted_base, embeddings_dir / BASELINE_EMBEDDINGS_FILENAME)
+    return win_table, base_table
 
 
 def _emit_mlflow_tracking(
@@ -566,6 +409,7 @@ def _emit_mlflow_tracking(
             ),
             backend=tracking_backend,
         ) as handle:
+            handle.log_param("emb_manifest_sha256", report.manifest_sha256)
             handle.log_metrics(
                 {
                     "actual_windows": float(report.actual_windows),
@@ -606,12 +450,13 @@ def _emit_run_bundle_file(
     if not bundle_id:
         bundle_id = f"embed-eeg-{report.encoder_name}-{uuid.uuid4().hex[:8]}"
 
+    effective_profile = request.reported_profile or compute_cfg.profile_name
     rel_audit = audit_path.resolve().relative_to(data_dir.resolve()).as_posix()
     bundle = RunBundle(
         bundle_id=bundle_id,
         job_name=f"embed-eeg-{report.dataset}-{report.encoder_name}",
         backend=report.backend,
-        profile_name=compute_cfg.profile_name,
+        profile_name=effective_profile,
         created_at_utc=utc_now_iso(),
         git_sha=report.git_sha,
         git_dirty=is_git_dirty(repo_root),
@@ -657,7 +502,7 @@ def run_eeg_embedding_pipeline(
     encoder: EEGEncoder | None = None,
     tracking_backend: TrackingBackend | None = None,
 ) -> EmbeddingAuditReport:
-    """Extract, checkpoint per subject, merge, verify, and track frozen EEG embeddings."""
+    """Extract, checkpoint per subject, stage-verify, merge, and track frozen EEG embeddings."""
     cfg = request.config
     if cfg.dataset is None:
         msg = "SamavConfig.dataset is required for EEG embedding extraction"
@@ -668,6 +513,7 @@ def run_eeg_embedding_pipeline(
 
     dataset_cfg = cfg.dataset
     emb_cfg = cfg.embeddings
+    effective_backend = request.reported_backend or request.backend
     data_dir = (request.data_dir if request.data_dir is not None else cfg.paths.data_dir).resolve()
     repo_root = (
         request.repo_root if request.repo_root is not None else cfg.paths.root_dir
@@ -718,28 +564,38 @@ def run_eeg_embedding_pipeline(
             raise EmbeddingError(msg)
 
         shards_dir = embeddings_dir / SHARDS_DIRNAME
+        if shards_dir.is_symlink():
+            msg = f"Refusing symlink shards directory: {shards_dir}"
+            raise EmbeddingError(msg)
         shards_dir.mkdir(parents=True, exist_ok=True)
         active_encoder: EEGEncoder | None = encoder
         weights_loaded = False
         computed_subjects = 0
         skipped_subjects = 0
+        win_tables: list[pa.Table] = []
+        base_tables: list[pa.Table] = []
 
         for sid in subject_ids:
             subj_rows = rows_by_subject[sid]
             subj_wids = sorted(int(r["window_id"]) for r in subj_rows)
             subj_bkeys = sorted({(sid, int(r["trial_idx"])) for r in subj_rows})
 
-            if not request.force and _is_valid_subject_shard(
-                shards_dir=shards_dir,
-                subject_id=sid,
-                embeddings_cfg=emb_cfg,
-                encoder_config_hash=encoder_config_hash,
-                manifest_sha256=manifest_sha,
-                expected_wids=subj_wids,
-                expected_base_keys=subj_bkeys,
-            ):
-                skipped_subjects += 1
-                continue
+            if not request.force:
+                cached = load_valid_subject_shards(
+                    shards_dir=shards_dir,
+                    dataset_cfg=dataset_cfg,
+                    subject_id=sid,
+                    embeddings_cfg=emb_cfg,
+                    encoder_config_hash=encoder_config_hash,
+                    manifest_sha256=manifest_sha,
+                    expected_wids=subj_wids,
+                    expected_base_keys=subj_bkeys,
+                )
+                if cached is not None:
+                    win_tables.append(cached[0])
+                    base_tables.append(cached[1])
+                    skipped_subjects += 1
+                    continue
 
             if active_encoder is None:
                 active_encoder = create_eeg_encoder(emb_cfg)
@@ -747,7 +603,7 @@ def run_eeg_embedding_pipeline(
                 active_encoder.load_weights()
                 weights_loaded = True
 
-            _extract_subject_shards(
+            win_tbl, base_tbl = _extract_subject_shards(
                 subject_id=sid,
                 subj_rows=subj_rows,
                 processed_dir=processed_dir,
@@ -758,50 +614,69 @@ def run_eeg_embedding_pipeline(
                 encoder_config_hash=encoder_config_hash,
                 manifest_sha256=manifest_sha,
             )
+            win_tables.append(win_tbl)
+            base_tables.append(base_tbl)
             computed_subjects += 1
 
-        _merge_subject_shards(
-            shards_dir=shards_dir,
-            subject_ids=subject_ids,
-            embeddings_dir=embeddings_dir,
-            embeddings_cfg=emb_cfg,
-        )
-        elapsed_sec = max(time.perf_counter() - start_time, 1e-6)
-        telemetry = probe_hardware_telemetry()
-
-        dvc_status: DvcStatus = "skipped"
-        if not request.skip_dvc and not request.synthetic:
-            dvc_status, dvc_warn = check_dvc_status(
-                embeddings_dir,
-                timeout_seconds=emb_cfg.dvc_status_timeout_seconds,
-            )
-            if dvc_warn:
-                lock_warnings.append(dvc_warn)
-
-        report = evaluate_eeg_embeddings(
-            embeddings_dir=embeddings_dir,
-            manifest_path=manifest_path,
-            dataset_cfg=dataset_cfg,
-            embeddings_cfg=emb_cfg,
-            is_synthetic=request.synthetic,
-            strict_full=request.strict_full,
-            backend=request.backend,
-            hardware_telemetry=telemetry,
-            git_sha=git_sha,
-            config_hash=config_hash,
-            encoder_config_hash=encoder_config_hash,
-            computed_subjects=computed_subjects,
-            skipped_subjects=skipped_subjects,
-            elapsed_sec=elapsed_sec,
-            dvc_status=dvc_status,
-            initial_warnings=tuple(lock_warnings),
-        )
+        staged_win = embeddings_dir / f".staging_{WINDOW_EMBEDDINGS_FILENAME}"
+        staged_base = embeddings_dir / f".staging_{BASELINE_EMBEDDINGS_FILENAME}"
+        live_win = embeddings_dir / WINDOW_EMBEDDINGS_FILENAME
+        live_base = embeddings_dir / BASELINE_EMBEDDINGS_FILENAME
         audit_path = embeddings_dir / EMBEDDING_AUDIT_FILENAME
-        atomic_write_json(audit_path, report)
+        try:
+            merge_subject_tables(
+                win_tables=win_tables,
+                base_tables=base_tables,
+                win_output_path=staged_win,
+                base_output_path=staged_base,
+                embedding_dim=emb_cfg.embedding_dim,
+            )
+            elapsed_sec = max(time.perf_counter() - start_time, 1e-6)
+            telemetry = probe_hardware_telemetry()
 
-        if not report.passed:
-            msg = f"EEG embedding verification failed: {'; '.join(report.errors)}"
-            raise EmbeddingError(msg)
+            dvc_status: DvcStatus = "skipped"
+            if not request.skip_dvc and not request.synthetic:
+                dvc_status, dvc_warn = check_dvc_status(
+                    embeddings_dir,
+                    timeout_seconds=emb_cfg.dvc_status_timeout_seconds,
+                )
+                if dvc_warn:
+                    lock_warnings.append(dvc_warn)
+
+            report = evaluate_eeg_embeddings(
+                embeddings_dir=embeddings_dir,
+                manifest_path=manifest_path,
+                dataset_cfg=dataset_cfg,
+                embeddings_cfg=emb_cfg,
+                is_synthetic=request.synthetic,
+                strict_full=request.strict_full,
+                backend=effective_backend,
+                hardware_telemetry=telemetry,
+                git_sha=git_sha,
+                config_hash=config_hash,
+                encoder_config_hash=encoder_config_hash,
+                computed_subjects=computed_subjects,
+                skipped_subjects=skipped_subjects,
+                elapsed_sec=elapsed_sec,
+                dvc_status=dvc_status,
+                initial_warnings=tuple(lock_warnings),
+                window_path_override=staged_win,
+                baseline_path_override=staged_base,
+            )
+
+            if not report.passed:
+                msg = f"EEG embedding verification failed: {'; '.join(report.errors)}"
+                raise EmbeddingError(msg)
+
+            if live_win.is_symlink() or live_base.is_symlink():
+                msg = f"Refusing to overwrite symlink embedding cache under {embeddings_dir}"
+                raise EmbeddingError(msg)
+            os.replace(staged_win, live_win)
+            os.replace(staged_base, live_base)
+            atomic_write_json(audit_path, report)
+        finally:
+            staged_win.unlink(missing_ok=True)
+            staged_base.unlink(missing_ok=True)
 
         if not request.skip_cloud:
             run_id = _emit_mlflow_tracking(

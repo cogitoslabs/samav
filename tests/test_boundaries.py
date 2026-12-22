@@ -459,6 +459,8 @@ def test_layer_dag_isolation_ast() -> None:
     for torch_free_emb in (
         src_root / "embeddings" / "__init__.py",
         src_root / "embeddings" / "base.py",
+        src_root / "embeddings" / "_shards.py",
+        src_root / "embeddings" / "job_spec.py",
         src_root / "embeddings" / "eeg_mock.py",
         src_root / "embeddings" / "eeg_pipeline.py",
         src_root / "embeddings" / "verifier.py",
@@ -647,7 +649,8 @@ def test_runtime_import_isolation_subprocesses() -> None:
             sys.executable,
             "-c",
             (
-                "import sys, samav.embeddings.base, samav.embeddings.eeg_mock, "
+                "import sys, samav.embeddings.base, samav.embeddings._shards, "
+                "samav.embeddings.job_spec, samav.embeddings.eeg_mock, "
                 "samav.embeddings.eeg_pipeline, samav.embeddings.verifier; "
                 "assert 'torch' not in sys.modules; "
                 "assert 'braindecode' not in sys.modules; "

@@ -9,8 +9,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from samav.compute.base import ComputeJobSpec, ComputeSubmitResult
-from samav.compute.router import get_compute_backend, resolve_compute_profile
+from samav.compute.base import ComputeSubmitResult
+from samav.compute.router import get_compute_backend
 from samav.config.loader import (
     ConfigLoadRequest,
     load_config,
@@ -24,12 +24,10 @@ from samav.config.schema import (
     EmbeddingsConfig,
     EncoderName,
     SamavConfig,
+    _validate_safe_rel_posix_path,
 )
 from samav.embeddings._adapter_utils import validate_hf_token_if_required
 from samav.embeddings.base import (
-    BASELINE_EMBEDDINGS_FILENAME,
-    EMBEDDING_AUDIT_FILENAME,
-    WINDOW_EMBEDDINGS_FILENAME,
     EmbeddingAuditReport,
     EmbeddingVerificationResult,
 )
@@ -38,6 +36,9 @@ from samav.embeddings.eeg_pipeline import (
     resolve_embeddings_dir,
     resolve_processed_dir,
     run_eeg_embedding_pipeline,
+)
+from samav.embeddings.job_spec import (
+    build_remote_eeg_job_spec as build_remote_eeg_job_spec,
 )
 from samav.embeddings.verifier import verify_eeg_embeddings
 from samav.errors import EmbeddingError, SamavError
@@ -48,7 +49,6 @@ embed_app = typer.Typer(
 )
 _console = Console()
 _SAFE_ID_RE: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
-_DVC_REGISTERED_ENCODERS: Final[frozenset[str]] = frozenset({"luna", "reve"})
 
 
 def _resolve_repo_root() -> Path:
@@ -150,81 +150,21 @@ def _render_submit_table(result: ComputeSubmitResult) -> None:
         _console.print(f"[yellow]WARN:[/yellow] {warn}")
 
 
-def build_remote_eeg_job_spec(
-    *,
-    cfg: SamavConfig,
-    dataset_cfg: DatasetConfig,
-    emb_cfg: EmbeddingsConfig,
-    backend: ComputeBackendName,
-    synthetic: bool,
-    force: bool,
-    skip_cloud: bool,
-    skip_dvc: bool,
-) -> ComputeJobSpec:
-    """Build a bounded, shard-free ComputeJobSpec for Colab Pro or AWS Spot execution."""
-    if emb_cfg.requires_hf_token and backend == "colab":
-        msg = (
-            f"Encoder {emb_cfg.encoder_name!r} has requires_hf_token=True, which is not yet "
-            "supported via remote env passthrough on Colab Pro. Use --backend aws_spot "
-            "(passes --env HF_TOKEN in-memory) or --backend local."
-        )
-        raise EmbeddingError(msg)
-
-    profile = resolve_compute_profile(cfg, backend=backend)
-    if backend == "colab" and not synthetic:
-        if profile.gdrive_cache_dir is None:
-            msg = (
-                "Colab non-synthetic EEG extraction requires compute.gdrive_cache_dir "
-                "(e.g. -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache)"
-            )
+def _validate_bundle_dvc_targets(raw_targets: list[str] | None) -> tuple[str, ...]:
+    if not raw_targets:
+        return ()
+    validated: list[str] = []
+    for raw in raw_targets:
+        try:
+            clean = _validate_safe_rel_posix_path(raw, field_name="bundle_dvc_target")
+        except ValueError as exc:
+            msg = f"Invalid --bundle-dvc-target: {exc}"
+            raise EmbeddingError(msg) from exc
+        if clean.startswith("-"):
+            msg = f"Invalid --bundle-dvc-target entry starting with '-': {raw!r}"
             raise EmbeddingError(msg)
-        profile = profile.model_copy(update={"mount_gdrive_ro": True})
-
-    base_subdir = emb_cfg.synthetic_embeddings_subdir if synthetic else emb_cfg.embeddings_subdir
-    rel_root = f"{base_subdir}/{dataset_cfg.name}/{emb_cfg.modality}/{emb_cfg.encoder_name}"
-    # Strictly exclude intermediate shards/ from remote download tarballs.
-    output_rel_paths = (
-        f"{rel_root}/{WINDOW_EMBEDDINGS_FILENAME}",
-        f"{rel_root}/{BASELINE_EMBEDDINGS_FILENAME}",
-        f"{rel_root}/{EMBEDDING_AUDIT_FILENAME}",
-    )
-
-    dvc_targets: tuple[str, ...] = ()
-    if not synthetic and not skip_dvc and emb_cfg.encoder_name in _DVC_REGISTERED_ENCODERS:
-        dvc_targets = (f"data/embeddings/{dataset_cfg.name}/eeg/{emb_cfg.encoder_name}",)
-
-    dvc_pull_targets: tuple[str, ...] = ()
-    if backend == "aws_spot" and not synthetic:
-        dvc_pull_targets = (f"data/processed/{dataset_cfg.name}",)
-
-    cmd_parts = [
-        "uv run --frozen --extra gpu samav embed eeg",
-        dataset_cfg.name,
-        "--encoder",
-        emb_cfg.encoder_name,
-        "--backend local --skip-cloud --skip-dvc --emit-bundle",
-    ]
-    if dvc_targets:
-        cmd_parts.extend(["--bundle-dvc-target", dvc_targets[0]])
-    if synthetic:
-        cmd_parts.append("--synthetic")
-    if force:
-        cmd_parts.append("--force")
-
-    passthrough_env: tuple[str, ...] = ("HF_TOKEN",) if emb_cfg.requires_hf_token else ()
-    env_name = cfg.tracking.env if cfg.tracking is not None else "dev"
-    return ComputeJobSpec(
-        job_name=f"embed-eeg-{dataset_cfg.name}-{emb_cfg.encoder_name}",
-        command=" ".join(cmd_parts),
-        profile=profile,
-        env=env_name,
-        output_rel_paths=output_rel_paths,
-        dvc_targets=dvc_targets,
-        dvc_pull_targets=dvc_pull_targets,
-        passthrough_env_vars=passthrough_env,
-        skip_cloud=skip_cloud,
-        skip_dvc=skip_dvc,
-    )
+        validated.append(clean)
+    return tuple(validated)
 
 
 @embed_app.command("eeg")
@@ -269,6 +209,20 @@ def embed_eeg_cmd(
     bundle_dvc_target: Annotated[
         list[str] | None,
         typer.Option("--bundle-dvc-target", help="DVC target to record inside emitted RunBundle."),
+    ] = None,
+    reported_backend: Annotated[
+        ComputeBackendName | None,
+        typer.Option(
+            "--reported-backend",
+            help="Originating backend name recorded in audit/RunBundle provenance.",
+        ),
+    ] = None,
+    reported_profile: Annotated[
+        str | None,
+        typer.Option(
+            "--reported-profile",
+            help="Originating compute profile recorded in RunBundle provenance.",
+        ),
     ] = None,
     data_dir: Annotated[
         Path | None,
@@ -325,6 +279,11 @@ def embed_eeg_cmd(
             _render_submit_table(result)
             raise typer.Exit(code=result.exit_code)
 
+        if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
+            msg = f"Invalid --reported-profile value {reported_profile!r}"
+            raise EmbeddingError(msg)
+        validated_dvc_targets = _validate_bundle_dvc_targets(bundle_dvc_target)
+
         if dry_run:
             eff_proc = resolve_processed_dir(
                 data_dir=eff_data_dir,
@@ -339,6 +298,8 @@ def embed_eeg_cmd(
                 synthetic=synthetic,
                 override_dir=embeddings_dir,
             )
+            manifest_exists = (eff_proc / "manifest.parquet").is_file()
+            is_symlink_out = eff_out.is_symlink()
             table = Table(title="EEG Embedding Dry-Run Plan (local)")
             table.add_column("Field", style="cyan")
             table.add_column("Value")
@@ -351,10 +312,16 @@ def embed_eeg_cmd(
                 "Dim / Target SR", f"D={emb_cfg.embedding_dim} @ {emb_cfg.target_sample_rate_hz} Hz"
             )
             table.add_row("Processed Dir", str(eff_proc))
-            table.add_row("Manifest Exists", str((eff_proc / "manifest.parquet").is_file()))
+            table.add_row("Manifest Exists", str(manifest_exists))
             table.add_row("Output Dir", str(eff_out))
             table.add_row("Synthetic / Force", f"{synthetic} / {force}")
             _console.print(table)
+            if is_symlink_out:
+                msg = f"Refusing symlink embeddings directory: {eff_out}"
+                raise EmbeddingError(msg)
+            if not manifest_exists:
+                msg = f"Canonical manifest.parquet not found: {eff_proc / 'manifest.parquet'}"
+                raise EmbeddingError(msg)
             raise typer.Exit(code=0)
 
         report = run_eeg_embedding_pipeline(
@@ -366,12 +333,14 @@ def embed_eeg_cmd(
                 skip_dvc=skip_dvc,
                 strict_full=strict_full,
                 backend="local",
+                reported_backend=reported_backend,
+                reported_profile=reported_profile,
                 data_dir=eff_data_dir,
                 processed_dir=processed_dir,
                 embeddings_dir=embeddings_dir,
                 repo_root=repo_root,
                 emit_run_bundle=emit_bundle,
-                bundle_dvc_targets=tuple(bundle_dvc_target or ()),
+                bundle_dvc_targets=validated_dvc_targets,
             )
         )
         _render_audit_table(

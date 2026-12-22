@@ -520,3 +520,86 @@ def test_verifier_catches_unsorted_keys_baseline_extras_window_hash_drift_and_st
     )
     assert not res_blow.passed
     assert any("baseline median_dim_std" in e for e in res_blow.errors)
+
+
+def test_verifier_catches_synthetic_mode_provenance_row_meta_and_nulls(
+    valid_mock_cache: tuple[Path, Path, Any],
+    tmp_path: Path,
+) -> None:
+    """Verify real-vs-synthetic check, provenance drift, row metadata mismatch, and null safety."""
+    src, proc_dir, cfg = valid_mock_cache
+
+    # 1. Real mode (is_synthetic=False, strict_full=False) must reject a synthetic cache.
+    res_mode = verify_eeg_embeddings(
+        embeddings_dir=src,
+        processed_dir=proc_dir,
+        dataset_cfg=cfg.dataset,
+        embeddings_cfg=cfg.embeddings,
+        is_synthetic=False,
+        strict_full=False,
+        skip_dvc=True,
+    )
+    assert not res_mode.passed
+    assert any("Audit is_synthetic mismatch" in e for e in res_mode.errors)
+
+    # 2. Provenance field drift (target_sample_rate_hz / encoder_config_hash) must fail.
+    d_prov = _clone_cache(src, tmp_path / "prov_drift")
+    audit_path = d_prov / EMBEDDING_AUDIT_FILENAME
+    doc = json.loads(audit_path.read_text(encoding="utf-8"))
+    doc["target_sample_rate_hz"] = 999
+    doc["encoder_config_hash"] = "a" * 64
+    audit_path.write_text(json.dumps(doc), encoding="utf-8")
+    res_prov = verify_eeg_embeddings(
+        embeddings_dir=d_prov,
+        processed_dir=proc_dir,
+        dataset_cfg=cfg.dataset,
+        embeddings_cfg=cfg.embeddings,
+        is_synthetic=True,
+        skip_dvc=True,
+    )
+    assert not res_prov.passed
+    assert any("Audit target_sample_rate_hz mismatch" in e for e in res_prov.errors)
+    assert any("Audit encoder_config_hash mismatch" in e for e in res_prov.errors)
+
+    # 3. Row metadata mismatch (altered trial_idx for valid window_id) must fail.
+    d_meta = _clone_cache(src, tmp_path / "meta_mismatch")
+    w_tbl = pq.read_table(d_meta / WINDOW_EMBEDDINGS_FILENAME)
+    trials = w_tbl.column("trial_idx").to_pylist()
+    trials[0] = int(trials[0]) + 1
+    pq.write_table(
+        _replace_col_values(w_tbl, "trial_idx", trials, pa.int64()),
+        d_meta / WINDOW_EMBEDDINGS_FILENAME,
+    )
+    res_meta = verify_eeg_embeddings(
+        embeddings_dir=d_meta,
+        processed_dir=proc_dir,
+        dataset_cfg=cfg.dataset,
+        embeddings_cfg=cfg.embeddings,
+        is_synthetic=True,
+        skip_dvc=True,
+    )
+    assert not res_meta.passed
+    assert any("row metadata mismatch" in e for e in res_meta.errors)
+
+    # 4. Null values in window_id must return passed=False cleanly (no unhandled TypeError).
+    d_null = _clone_cache(src, tmp_path / "null_wid")
+    w_tbl = pq.read_table(d_null / WINDOW_EMBEDDINGS_FILENAME)
+    wids = w_tbl.column("window_id").to_pylist()
+    wids[0] = None
+    wid_idx = w_tbl.schema.get_field_index("window_id")
+    w_null = w_tbl.set_column(
+        wid_idx,
+        pa.field("window_id", pa.int64(), nullable=True),
+        pa.array(wids, type=pa.int64()),
+    )
+    pq.write_table(w_null, d_null / WINDOW_EMBEDDINGS_FILENAME)
+    res_null = verify_eeg_embeddings(
+        embeddings_dir=d_null,
+        processed_dir=proc_dir,
+        dataset_cfg=cfg.dataset,
+        embeddings_cfg=cfg.embeddings,
+        is_synthetic=True,
+        skip_dvc=True,
+    )
+    assert not res_null.passed
+    assert any("null value" in e for e in res_null.errors)

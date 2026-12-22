@@ -1,8 +1,9 @@
 """Frozen REVE EEG foundation encoder adapter (lazy torch/braindecode/safetensors)."""
 
 import json
+import math
 from pathlib import Path
-from typing import Any
+from typing import Any, Final
 
 import numpy as np
 from numpy.typing import NDArray
@@ -20,6 +21,8 @@ from samav.embeddings._adapter_utils import (
 )
 from samav.embeddings.base import EncoderMetadata, build_encoder_metadata
 from samav.errors import EmbeddingError
+
+_DEFAULT_INIT_WINDOW_SEC: Final[int] = 30
 
 
 def _lookup_reve_positions(
@@ -47,13 +50,34 @@ def _load_positions_json(positions_path: str) -> dict[str, tuple[float, float, f
     except (OSError, json.JSONDecodeError) as exc:
         msg = f"Failed to read REVE positions.json from {positions_path}: {exc}"
         raise EmbeddingError(msg) from exc
-    if not isinstance(raw, dict):
-        msg = "REVE positions.json must contain a JSON object mapping channel names to [x, y, z]"
+    if not isinstance(raw, dict) or not raw:
+        msg = (
+            "REVE positions.json must contain a non-empty JSON object mapping "
+            "channel names to [x, y, z]"
+        )
         raise EmbeddingError(msg)
     parsed: dict[str, tuple[float, float, float]] = {}
     for key, val in raw.items():
-        if isinstance(key, str) and isinstance(val, (list, tuple)) and len(val) == 3:
-            parsed[key.strip().lower()] = (float(val[0]), float(val[1]), float(val[2]))
+        if not isinstance(key, str) or not key.strip():
+            msg = f"REVE positions.json contains invalid channel key: {key!r}"
+            raise EmbeddingError(msg)
+        if not isinstance(val, (list, tuple)) or len(val) != 3:
+            msg = f"REVE positions.json entry for {key!r} must be a 3-element coordinate list"
+            raise EmbeddingError(msg)
+        coords: list[float] = []
+        for item in val:
+            if isinstance(item, bool) or not isinstance(item, (int, float)):
+                msg = (
+                    f"REVE positions.json entry for {key!r} must contain numeric "
+                    f"coordinates (not bool/string): {val!r}"
+                )
+                raise EmbeddingError(msg)
+            fval = float(item)
+            if not math.isfinite(fval):
+                msg = f"REVE positions.json entry for {key!r} contains non-finite value: {val!r}"
+                raise EmbeddingError(msg)
+            coords.append(fval)
+        parsed[key.strip().lower()] = (coords[0], coords[1], coords[2])
     return parsed
 
 
@@ -71,7 +95,6 @@ class ReveEncoder:
         self._device: Any = None
         self._device_type: str = "cpu"
         self._amp_dtype: Any = None
-        self._last_valid_patches: int | None = None
 
     def metadata(self) -> EncoderMetadata:
         return self._meta
@@ -93,6 +116,10 @@ class ReveEncoder:
             )
             raise EmbeddingError(msg)
 
+        if self._cfg.expected_eeg_channels is None or self._cfg.model_embed_dim is None:
+            msg = "ReveEncoder requires expected_eeg_channels and model_embed_dim"
+            raise EmbeddingError(msg)
+
         import torch
         from braindecode.models import REVE
         from huggingface_hub import hf_hub_download
@@ -111,13 +138,12 @@ class ReveEncoder:
         )
         self._positions_map = _load_positions_json(positions_path)
 
-        n_chans = self._cfg.expected_eeg_channels or 32
-        default_n_times = self._cfg.target_sample_rate_hz * 30
+        default_n_times = self._cfg.target_sample_rate_hz * _DEFAULT_INIT_WINDOW_SEC
         model = REVE(
-            n_chans=n_chans,
+            n_chans=self._cfg.expected_eeg_channels,
             n_times=default_n_times,
             sfreq=self._cfg.target_sample_rate_hz,
-            embed_dim=self._cfg.model_embed_dim or self._cfg.embedding_dim,
+            embed_dim=self._cfg.model_embed_dim,
             n_outputs=self._cfg.embedding_dim,
         )
         load_safetensors_backbone(model, weights_path, encoder_name="reve")
@@ -147,8 +173,7 @@ class ReveEncoder:
         )
         if self._cfg.channel_norm == "zscore":
             arr = segment_local_zscore(arr, zscore_eps=self._cfg.zscore_eps)
-        padded, valid_patches = pad_to_patch_boundary(arr, patch_size=self._cfg.patch_size)
-        self._last_valid_patches = valid_patches
+        padded, _valid_patches = pad_to_patch_boundary(arr, patch_size=self._cfg.patch_size)
         return padded
 
     def encode_batch(
@@ -161,6 +186,10 @@ class ReveEncoder:
             raise EmbeddingError(msg)
         arr = validate_eeg_batch(preprocessed_batch, channel_names)
         pos_arr = _lookup_reve_positions(self._positions_map, channel_names)
+        n_samples = int(arr.shape[-1])
+        valid_patches = (
+            n_samples // self._cfg.patch_size if n_samples % self._cfg.patch_size == 0 else None
+        )
 
         import torch
 
@@ -177,18 +206,16 @@ class ReveEncoder:
                 enabled=(self._device_type == "cuda"),
             ),
         ):
-            try:
-                output = self._model(
-                    x_tensor,
-                    pos=pos_tensor,
-                    return_features=True,
-                )
-            except TypeError:
-                output = self._model(x_tensor, return_features=True)
+            output = self._model(
+                x_tensor,
+                pos=pos_tensor,
+                return_features=True,
+            )
 
         return pool_encoder_output(
             output,
-            valid_patches=self._last_valid_patches,
+            valid_patches=valid_patches,
             expected_dim=self._cfg.embedding_dim,
             encoder_name="reve",
+            patch_axis_4d=2,
         )

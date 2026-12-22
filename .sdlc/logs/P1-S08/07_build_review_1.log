@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-review P1-S08"
+
+--- OUTPUT ---
+Build review completed for **P1-S08** (`feat/P1-S08` vs. `main`).
+
+Recorded 10 findings (**3 `high`**, **4 `med`**, **3 `low`**) in [P1-S08.md](file:///E:/dev/samav/.sdlc/build_review/P1-S08.md) using the `.sdlc/config.json` review schema (`B-1`–`B-10`, all `open`/`open`):
+
+- **High (`B-1`–`B-3`):**
+  - `B-1`: Live GPU smoke gate (Spike S-1) and DoD #2 Colab extraction remain unexecuted/unrecorded in [TS-P1-S08.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S08.md); `dvc dag` / `dvc stage list` were not run locally (missing `dvc` in `.venv`).
+  - `B-2`: Silent `except TypeError:` drops electrode positions in [eeg_luna.py](file:///E:/dev/samav/src/samav/embeddings/eeg_luna.py#L193) and [eeg_reve.py](file:///E:/dev/samav/src/samav/embeddings/eeg_reve.py#L186); `pool_encoder_output()` in [_adapter_utils.py](file:///E:/dev/samav/src/samav/embeddings/_adapter_utils.py#L164-L185) prefers `"embedding"` over `"features"`, bypassing `valid_patches` masking on Braindecode dicts, and guesses 4D axis layout.
+  - `B-3`: `verify_eeg_embeddings()` in [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py#L601-L632) silently treats synthetic caches as synthetic when `is_synthetic=False`, omits provenance-field/`encoder_config_hash` checks, and never verifies `(subject_id, trial_idx, window_idx)` row alignment against `manifest.parquet`.
+- **Med (`B-4`–`B-7`):** Remote jobs stamp `backend="local"` / default `profile_name` and remote `--synthetic` lacks input staging ([embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L205)); `AwsSpotBackend` uses `--env` instead of `--secret` without pre-flight var validation ([aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L837-L838)); merge overwrites live Parquet before verification, missing `shards_dir` symlink & `subject_id` checks, and unhandled Parquet null/invalid-key errors ([eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py#L688-L800), [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py#L113-L412)); Page 6 stale `embed_skip_cloud`, unbounded `pq.read_table()` / uncaught `ArrowException`/`KeyError`, missing `HF_TOKEN` pre-flight, and UI-to-CLI coupling ([06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py#L10-L404), [eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py#L165-L166)).
+- **Low (`B-8`–`B-10`):** Missing `emb_manifest_sha256` param in local MLflow tracking and unwrapped `ValidationError` for invalid `--bundle-dvc-target`; duplicated helpers/stale comment/dead state in [eeg_mock.py](file:///E:/dev/samav/src/samav/embeddings/eeg_mock.py), hardcoded adapter fallbacks, mutable `_last_valid_patches`, unguarded `positions.json` float parsing, unused `ui_cache_entries`; redundant shard reads on resume, missing `meta` dataset/count checks, and unit test gaps for adapter helpers.
+
+**Final Verdict:** `Needs changes`
+
+STATUS: EXIT 0 (229.4s)

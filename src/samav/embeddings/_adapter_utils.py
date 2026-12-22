@@ -2,7 +2,7 @@
 
 import math
 import os
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 import numpy as np
 from numpy.typing import NDArray
@@ -157,11 +157,16 @@ def pool_encoder_output(
     valid_patches: int | None,
     expected_dim: int,
     encoder_name: str,
+    patch_axis_4d: Literal[1, 2] | None = None,
 ) -> NDArray[np.float32]:
-    """Extract and mean-pool model features into contiguous finite float32 (B, D)."""
+    """Extract and mean-pool model features into contiguous finite float32 (B, D).
+
+    For Braindecode dicts, patch-level keys ("features", "hidden_state", "last_hidden_state")
+    are preferred over pre-pooled "embedding" so valid_patches masking is never bypassed.
+    """
     tensor = raw_output
     if isinstance(raw_output, dict):
-        for key in ("embedding", "features", "hidden_state", "last_hidden_state"):
+        for key in ("features", "hidden_state", "last_hidden_state", "embedding"):
             if key in raw_output:
                 tensor = raw_output[key]
                 break
@@ -176,13 +181,34 @@ def pool_encoder_output(
 
     pooled = tensor.float()
     if pooled.ndim == 4:
-        # (B, C, P, D) or (B, P, Q, D)
-        if valid_patches is not None and pooled.shape[2] >= valid_patches:
-            pooled = pooled[:, :, :valid_patches, :]
+        if valid_patches is not None:
+            if patch_axis_4d is None:
+                msg = (
+                    f"{encoder_name} returned 4D features {tuple(pooled.shape)} with "
+                    "valid_patches set but patch_axis_4d unspecified"
+                )
+                raise EmbeddingError(msg)
+            axis_len = int(pooled.shape[patch_axis_4d])
+            if valid_patches <= 0 or valid_patches > axis_len:
+                msg = (
+                    f"{encoder_name} valid_patches ({valid_patches}) out of bounds for "
+                    f"4D axis {patch_axis_4d} (size={axis_len})"
+                )
+                raise EmbeddingError(msg)
+            if patch_axis_4d == 1:
+                pooled = pooled[:, :valid_patches, :, :]
+            else:
+                pooled = pooled[:, :, :valid_patches, :]
         pooled = pooled.mean(dim=(1, 2))
     elif pooled.ndim == 3:
-        # (B, P, D)
-        if valid_patches is not None and pooled.shape[1] >= valid_patches:
+        if valid_patches is not None:
+            axis_len = int(pooled.shape[1])
+            if valid_patches <= 0 or valid_patches > axis_len:
+                msg = (
+                    f"{encoder_name} valid_patches ({valid_patches}) out of bounds for "
+                    f"3D axis 1 (size={axis_len})"
+                )
+                raise EmbeddingError(msg)
             pooled = pooled[:, :valid_patches, :]
         pooled = pooled.mean(dim=1)
     elif pooled.ndim != 2:
