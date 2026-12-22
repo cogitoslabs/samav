@@ -1,0 +1,19 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S08"
+
+--- OUTPUT ---
+Applied all 7 doc-review comments (`DOC-1`–`DOC-7`) to [Doc-P1-S08.md](file:///E:/dev/samav/docs/Doc-P1-S08.md) and marked every row `accepted` (leaving `action status` as `open`) in [P1-S08.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S08.md).
+
+### Summary of Changes
+
+- **DOC-1 (section ordering & glossary):** Added a plain-language overview and **Plain-Language Glossary** before the comparison tables; moved **Parameters That Cannot Be Set Automatically (Configure First)** to open the new **How to Use** section; promoted **Limitations & Known Issues** to a standalone final section.
+- **DOC-2 (`uv sync` exact sync):** Replaced sequential `uv sync --frozen` calls with combined `uv sync --frozen --group ui --group mlops` (and `--extra gpu --group mlops` / `--extra gpu --group ui --group mlops`) and labeled single-group commands as mutually exclusive unless `--inexact` is passed.
+- **DOC-3 (environment variables table):** Corrected scopes for `SAMAV_SKIP_CLOUD` (`resolve_skip_cloud()` + `mlflow_run()`, truthy `1`/`true`/`yes`), `SAMAV_COLAB_CACHE_RO` (read-only `0o444`/`0o555` copy capped at `4 GiB` in `/tmp/samav_cache_ro`), and `SAMAV_BUNDLE_ID` (set by `AwsSpotBackend` in `task.yaml`, auto-generated on Colab). Added `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_ENV`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_ROOT_DIR`/`SAMAV_DATA_DIR`, and `SAMAV_GIT_SHA`.
+- **DOC-4 (remote prerequisites):** Documented the MLflow tunnel prerequisite vs. `--skip-cloud` (`.env` not auto-loaded), AWS Spot `-o compute.skypilot_mode=ephemeral_cluster` vs. `managed_job` (`skypilot-v1` / `spot_worker_passrole_policy_arn`), and Colab's interactive terminal requirement for `mount_gdrive_ro=true` Drive OAuth. Added Colab OAuth2, AWS CLI/SSO, `SAMAV_MLFLOW_TRACKING_URI`, and `skypilot-v1` policy to the Configure First table.
+- **DOC-5 (cross-platform `--dry-run` & `HF_TOKEN`):** Separated AWS Spot `--dry-run` (runs offline on native Windows PowerShell without `sky`/Terraform) from WSL2/POSIX live runs, and noted that `validate_hf_token_if_required()` runs in `src/samav/cli/embed.py` even during `--dry-run`.
+- **DOC-6 (accuracy & completeness):** Added `data/compute/` downloads and MLflow `params`/`tags`/`resolved_config.yaml` (`config` artifact path); expanded Gate 2 checks (all provenance fields, zero nulls, row-level `(subject_id, trial_idx, window_idx)` match); corrected `StatToken` to `(label, is_symlink, mtime_ns, size)` across 4 files; added `--reported-backend`, `--reported-profile`, and standalone `--skip-dvc` to CLI-Only Capabilities; added the `[gpu]`-installed Page 6 message in Troubleshooting; expanded **Changed Files & Test Evidence** to include `pyproject.toml`, `tests/conftest.py`, configs, and `uv.lock`; corrected **Spike S-1** (`hf_hub_download` + constructor + `load_safetensors_backbone()`, `channel_locations=`/`pos=`, `ALLOWED_HEAD_PREFIXES`) and explicitly called out pending live full-DEAP DoD #2 / open `B-1`.
+- **DOC-7 (`dvc repro` + `[gpu]`):** Clarified that `dvc.yaml` stages omit `--extra gpu` and recommended `uv sync --frozen --extra gpu --group mlops` before running `dvc repro embed_eeg_luna` / `embed_eeg_reve`.
+
+### Note
+- No code files were modified; `scripts/` helpers were not needed since no dynamic manual-lookup gap was flagged.
+
+STATUS: EXIT 0 (148.5s)
