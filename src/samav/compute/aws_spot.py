@@ -883,7 +883,38 @@ class AwsSpotBackend:
                     f"SkyPilot launch failed (exit {exit_code}): {launch_detail[-600:]}"
                 )
 
-            active, probe_errors = self._probe_status()
+            include_managed_jobs = profile.skypilot_mode == "managed_job"
+            active, probe_errors = self._probe_status(
+                include_managed_jobs=include_managed_jobs
+            )
+            if (
+                not include_managed_jobs
+                and profile.auto_stop_on_exit
+                and launch_name
+                and not probe_errors
+                and any(
+                    launch_name in r.name or launch_name in r.runtime_id for r in active
+                )
+            ):
+                try:
+                    down_proc = self._run_sky(
+                        ("down", "-y", launch_name),
+                        env=sky_env,
+                        timeout=profile.teardown_timeout_seconds,
+                    )
+                    if down_proc.returncode != 0:
+                        detail = (
+                            down_proc.stderr
+                            or down_proc.stdout
+                            or f"exit {down_proc.returncode}"
+                        ).strip()
+                        warnings.append(f"sky down -y {launch_name} failed: {detail[:240]}")
+                except ComputeError as exc:
+                    warnings.append(
+                        f"Failed to tear down ephemeral cluster {launch_name}: {exc}"
+                    )
+                active, probe_errors = self._probe_status(include_managed_jobs=False)
+
             if probe_errors:
                 observed_stopped = False
                 warnings.extend(f"Could not verify worker teardown: {err}" for err in probe_errors)
@@ -965,13 +996,18 @@ class AwsSpotBackend:
                 warnings=tuple(warnings),
             )
 
-    def _probe_status(self) -> tuple[tuple[RuntimeJobRecord, ...], list[str]]:
+    def _probe_status(
+        self,
+        *,
+        include_managed_jobs: bool = True,
+    ) -> tuple[tuple[RuntimeJobRecord, ...], list[str]]:
         records: list[RuntimeJobRecord] = []
         errors: list[str] = []
-        for sub_args, source in (
-            (("jobs", "queue"), "managed_job"),
-            (("status",), "cluster"),
-        ):
+        probes: list[tuple[tuple[str, ...], str]] = []
+        if include_managed_jobs:
+            probes.append((("jobs", "queue"), "managed_job"))
+        probes.append((("status",), "cluster"))
+        for sub_args, source in probes:
             try:
                 proc = self._run_sky(
                     sub_args,

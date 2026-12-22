@@ -916,6 +916,8 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
             assert "--down" in captured[0][0]
             assert "--idle-minutes-to-autostop" in captured[0][0]
             assert "--retry-until-up" not in captured[0][0]
+            assert ("sky", "down", "-y", active_name[0]) in [c[0] for c in captured]
+            assert not any(c[0][:3] == ("sky", "jobs", "queue") for c in captured)
             assert res.auto_stopped is False
             assert rep.auto_teardown_verified is False
             assert rep.status == "fail"
@@ -1065,6 +1067,126 @@ def test_aws_spot_status_error_and_terminal_job_filtering(
     )
     assert term_rep.auto_teardown_verified is True
     assert term_rep.status == "pass"
+
+
+def test_aws_spot_ephemeral_cluster_tears_down_and_skips_jobs_queue(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Ephemeral clusters run `sky down -y`, skip `sky jobs queue`, and verify teardown."""
+    cfg = _load_profile("spot_gpu")
+    assert cfg.compute is not None
+    prof = cfg.compute.model_copy(update={"skypilot_mode": "ephemeral_cluster"})
+    fake_repo = tmp_path / "fake_repo_eph"
+    (fake_repo / "infra" / "envs" / "dev").mkdir(parents=True)
+    (fake_repo / "pyproject.toml").write_text("[project]\nname='x'\n", encoding="utf-8")
+    monkeypatch.setattr(
+        "samav.compute.aws_spot.read_terraform_outputs",
+        lambda *_args, **_kwargs: {
+            "aws_region": "us-east-1",
+            "mlops_bucket_name": "samav-mlops-dev",
+            "kms_key_arn": (
+                "arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000"
+            ),
+            "spot_worker_role_name": "samav-dev-spot-worker",
+        },
+    )
+
+    class _FakePricingOk:
+        def get_latest_spot_prices(
+            self, region: str, instance_types: tuple[str, ...]
+        ) -> tuple[SpotPriceQuote, ...]:
+            del region, instance_types
+            return (
+                SpotPriceQuote(
+                    instance_type="g4dn.xlarge",
+                    availability_zone="us-east-1f",
+                    spot_price_usd_per_hour=0.28,
+                    timestamp_iso="2026-12-22T00:00:00+00:00",
+                ),
+            )
+
+        def get_spot_placement_scores(
+            self, regions: tuple[str, ...], instance_types: tuple[str, ...]
+        ) -> tuple[SpotPlacementScore, ...]:
+            del instance_types
+            return tuple(SpotPlacementScore(region=r, score=5) for r in regions)
+
+        def verify_spot_iam_readiness(
+            self,
+            region: str,
+            role_name: str,
+            *,
+            check_controller_role: bool = False,
+            controller_role_name: str = "skypilot-v1",
+        ) -> SpotIamCheckResult:
+            del region, check_controller_role, controller_role_name
+            return SpotIamCheckResult(
+                role_name=role_name,
+                instance_profile_exists=True,
+                pass_role_allowed=True,
+                controller_pass_role_allowed=True,
+                detail="ok",
+            )
+
+    class _FakeStorage:
+        def head_object_sha256(self, bucket: str, key: str, *, region: str | None = None) -> None:
+            del bucket, key, region
+
+        def upload_object_kms(self, request: Any) -> Any:
+            raise AssertionError(request)
+
+        def download_object(self, request: Any) -> Path:
+            _make_fake_smoke_tar(request.dest_path, bundle_id="smoke-spot-eph", backend="aws_spot")
+            return Path(request.dest_path)
+
+    calls: list[tuple[str, ...]] = []
+    cluster_up = False
+    cluster_name = ""
+
+    def _eph_runner(
+        argv: tuple[str, ...], *, env: dict[str, str], timeout: int
+    ) -> subprocess.CompletedProcess[str]:
+        nonlocal cluster_up, cluster_name
+        del env, timeout
+        calls.append(argv)
+        if argv[1:3] == ("jobs", "queue"):
+            return subprocess.CompletedProcess(
+                list(argv), 1, "", "ClusterNotUpError: No in-progress managed jobs."
+            )
+        if argv[1] == "launch":
+            cluster_name = argv[argv.index("-c") + 1]
+            cluster_up = True
+            return subprocess.CompletedProcess(list(argv), 0, "", "")
+        if argv[1] == "down" and argv[2] == "-y" and argv[3] == cluster_name:
+            cluster_up = False
+            return subprocess.CompletedProcess(list(argv), 0, "", "")
+        if argv[1] == "status":
+            stdout = f"{cluster_name} 1m ago UP\n" if cluster_up else "NAME LAUNCHED STATUS\n"
+            return subprocess.CompletedProcess(list(argv), 0, stdout, "")
+        return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+    res = AwsSpotBackend(
+        config=cfg,
+        profile=prof,
+        repo_root=fake_repo,
+        data_dir=tmp_path / "data_eph",
+        runner=_eph_runner,
+        pricing_port=_FakePricingOk(),
+        storage_port=_FakeStorage(),
+    ).submit(
+        ComputeJobSpec(job_name="eph-smoke", command="echo ok", profile=prof, skip_cloud=True),
+        dry_run=False,
+    )
+
+    assert ("sky", "down", "-y", cluster_name) in calls
+    assert not any(c[:3] == ("sky", "jobs", "queue") for c in calls)
+    assert res.auto_stopped is True
+    assert res.exit_code == 0
+    assert res.smoke_report_path is not None
+    rep = GpuSmokeReport.model_validate_json(res.smoke_report_path.read_text(encoding="utf-8"))
+    assert rep.auto_teardown_verified is True
+    assert rep.status == "pass"
 
 
 def test_aws_spot_pricing_uses_lookback_and_latest_per_az(monkeypatch: pytest.MonkeyPatch) -> None:
