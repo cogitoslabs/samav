@@ -25,6 +25,7 @@ from samav.cloud.ports import (
     S3ObjectDownloadRequest,
     S3ObjectUploadRequest,
     SpotIamCheckResult,
+    SpotPlacementScore,
     SpotPriceQuote,
     SsmCommandRequest,
     SsmCommandResult,
@@ -479,6 +480,44 @@ class AwsSpotPricingAdapter:
                 best_by_type[quote.instance_type] = quote
 
         return tuple(best_by_type[t] for t in sorted(best_by_type))
+
+    def get_spot_placement_scores(
+        self,
+        regions: tuple[str, ...],
+        instance_types: tuple[str, ...],
+    ) -> tuple[SpotPlacementScore, ...]:
+        """Return the highest EC2 Spot placement score per requested region."""
+        if not regions or not instance_types:
+            return ()
+        query_region = regions[0]
+        try:
+            resp = self._ec2(query_region).get_spot_placement_scores(
+                InstanceTypes=list(instance_types),
+                TargetCapacity=1,
+                RegionNames=list(regions),
+                SingleAvailabilityZone=True,
+            )
+        except (ClientError, BotoCoreError) as exc:
+            msg = f"Failed to query Spot placement scores for {regions}: {exc}"
+            raise CloudInfraError(msg) from exc
+
+        best_by_region: dict[str, SpotPlacementScore] = {}
+        for item in resp.get("SpotPlacementScores", []):
+            reg = item.get("Region")
+            raw_score = item.get("Score")
+            az_id = item.get("AvailabilityZoneId")
+            if not (isinstance(reg, str) and isinstance(raw_score, int) and 1 <= raw_score <= 10):
+                continue
+            cand = SpotPlacementScore(
+                region=reg,
+                availability_zone_id=az_id if isinstance(az_id, str) else None,
+                score=raw_score,
+            )
+            existing = best_by_region.get(reg)
+            if existing is None or cand.score > existing.score:
+                best_by_region[reg] = cand
+
+        return tuple(best_by_region[r] for r in regions if r in best_by_region)
 
     def verify_spot_iam_readiness(
         self,

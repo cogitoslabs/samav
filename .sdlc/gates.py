@@ -99,6 +99,18 @@ def _eval_review_gate(
     return True, f"0 {label} review items >= {min_severity} (checked {len(rows)} row(s))"
 
 
+def _eval_spec_deferred_gate(path: Path) -> tuple[bool, str]:
+    if not path.exists():
+        return False, f"Spec review log missing: {path}"
+    tables = parse_markdown_tables(path.read_text(encoding="utf-8"))
+    rows = [r for tbl in tables for r in tbl if _find_col(r, "status")]
+    deferred = [r for r in rows if "defer" in _find_col(r, "status").lower()]
+    if deferred:
+        ids = ", ".join(_find_col(r, "comment") or "?" for r in deferred[:5])
+        return False, f"{len(deferred)} decision(s) deferred to human ({ids})"
+    return True, f"0 decisions deferred to human (checked {len(rows)} row(s))"
+
+
 def _eval_tests_gate(path: Path, cmd_rc: int) -> tuple[bool, str]:
     if cmd_rc != 0:
         return False, f"Command exited with code {cmd_rc}"
@@ -126,6 +138,8 @@ def evaluate_gate(
         return _eval_review_gate(
             gtype, resolved_file, str(gate.get("min_severity", "low")), gate.get("prefix")
         )
+    if gtype == "spec_deferred":
+        return _eval_spec_deferred_gate(resolved_file)
     if gtype == "tests_pass":
         return _eval_tests_gate(resolved_file, cmd_rc)
     raise ValueError(f"Unknown gate type: '{gtype}'")

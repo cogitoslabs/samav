@@ -9,6 +9,7 @@ max_runtime_minutes: 360
 cloud: aws
 skypilot_mode: managed_job
 aws_region: us-east-1
+fallback_regions: [ap-south-1, us-east-1, eu-west-1]
 use_spot: true
 any_of:
   - { instance_type: g6e.xlarge, accelerators: "L40S:1", use_spot: true }

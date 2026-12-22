@@ -21,7 +21,16 @@ Critically reviews a feature specification for gaps, revises it to address them,
    - **Testability:** Missing offline verification criteria or deterministic fixture expectations.
 4. Revise the spec to close all identified gaps while preserving its original intent and scope:
    - Incorporate clarifications, missing edge cases, contracts, constraints, and acceptance criteria directly into the spec structure.
-   - Do not invent unconfirmed product decisions—record genuine ambiguities in an explicit **Open Questions / Assumptions** section.
+   - **Contention & Ambiguity Escalation:** Do not guess or invent unconfirmed product decisions. For any contention or ambiguity, defer the decision to the human by recording the options/trade-offs in an explicit **Open Questions / Assumptions** section in the spec and marking its review log row as `decision deferred to human`. The pipeline **must stop for human review and approval** whenever any row is marked `decision deferred to human`.
    - Keep the original `.specs/features/backlog/[feature-name].md` unchanged.
 5. Save the revised spec to `.specs/features/specs/[feature-name].md` (create the directory if it does not exist).
-6. Summarize the gaps found, revisions applied, and any remaining open questions/assumptions.
+6. Write the spec review log to `.sdlc/spec_review/[feature-name].md` (create the directory if it does not exist) as a Markdown table:
+   ```markdown
+   | comment # | description | severity | status |
+   ```
+   - Number comments `SPEC-1`, `SPEC-2`, ... (if the file already exists for an additional review pass, preserve existing rows and continue numbering).
+   - `severity`: `high`, `med`, or `low`.
+   - `status`: `spec revised` or `decision deferred to human`.
+   - Include a **Final Verdict**: `Ready to proceed` (no `decision deferred to human` rows) or `Paused — human review and approval required`.
+   - Also record a brief note reminding reviewers that any contention or ambiguity is deferred to a human and stops the pipeline until approved.
+7. Summarize the gaps found, revisions applied, and any items marked `decision deferred to human` requiring human approval.

@@ -167,6 +167,16 @@ class SpotPriceQuote(BaseModel):
     timestamp_iso: str
 
 
+class SpotPlacementScore(BaseModel):
+    """Predicted EC2 Spot placement score (1-10) for a region / AZ."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    region: str
+    availability_zone_id: str | None = None
+    score: int = Field(ge=1, le=10)
+
+
 class SpotIamCheckResult(BaseModel):
     """Pre-flight IAM readiness check result for AWS Spot worker provisioning."""
 
@@ -181,13 +191,19 @@ class SpotIamCheckResult(BaseModel):
 
 
 class SpotPricingPort(Protocol):
-    """Vendor-agnostic boundary for EC2 Spot pricing and IAM PassRole readiness."""
+    """Vendor-agnostic boundary for EC2 Spot pricing, placement scores, and IAM readiness."""
 
     def get_latest_spot_prices(
         self,
         region: str,
         instance_types: tuple[str, ...],
     ) -> tuple[SpotPriceQuote, ...]: ...
+
+    def get_spot_placement_scores(
+        self,
+        regions: tuple[str, ...],
+        instance_types: tuple[str, ...],
+    ) -> tuple[SpotPlacementScore, ...]: ...
 
     def verify_spot_iam_readiness(
         self,

@@ -77,6 +77,19 @@ def _default_spot_pricing_port() -> SpotPricingPort:
 
 
 _MAX_STREAM_TAIL_CHARS: Final[int] = 8192
+_CAPACITY_ERROR_MARKERS: Final[tuple[str, ...]] = (
+    "insufficientinstancecapacity",
+    "resourcesunavailableerror",
+    "no spot capacity available",
+    "failed to acquire resources",
+    "failed to provision all possible launchable resources",
+)
+
+
+def _is_capacity_failure(output_text: str) -> bool:
+    """Return True if SkyPilot launch output indicates transient Spot capacity exhaustion."""
+    lower = output_text.lower()
+    return any(marker in lower for marker in _CAPACITY_ERROR_MARKERS)
 
 
 def _default_sky_runner(
@@ -178,8 +191,10 @@ def render_skypilot_job_yaml(
     aws_region: str,
     git_sha: str,
     bundle_id: str,
+    storage_region: str | None = None,
 ) -> tuple[str, str]:
     """Render (sky_config_yaml, task_yaml) with zero workdir/secret mounts."""
+    effective_storage_region = storage_region or aws_region
     profile = spec.profile
     argv = tokenize_safe_job_command(
         spec.command,
@@ -253,7 +268,7 @@ def render_skypilot_job_yaml(
         "adapter = AwsObjectStorageAdapter()\n"
         f"bucket = {mlops_bucket_name!r}\n"
         f"kms = {kms_key_arn!r}\n"
-        f"region = {aws_region!r}\n"
+        f"region = {effective_storage_region!r}\n"
         f"prefix = 'compute-runs/{bundle_id}'\n"
         f"max_b = {profile.max_bundle_bytes}\n"
         "adapter.upload_object_kms(S3ObjectUploadRequest("
@@ -281,7 +296,7 @@ def render_skypilot_job_yaml(
         *git_sha_export,
         f"export SAMAV_MLOPS_BUCKET={shlex.quote(mlops_bucket_name)}",
         f"export SAMAV_KMS_KEY_ARN={shlex.quote(kms_key_arn)}",
-        f"export SAMAV_AWS_REGION={shlex.quote(aws_region)}",
+        f"export SAMAV_AWS_REGION={shlex.quote(effective_storage_region)}",
         "cd /tmp/samav_work",
         f"mkdir -p {shlex.quote(f'data/{profile.compute_subdir}')}",
         "JOB_RC=0",
@@ -346,6 +361,7 @@ class AwsSpotBackend:
         repo_root: Path,
         data_dir: Path | None = None,
         env: str = "dev",
+        region: str | None = None,
         runner: ProcessRunner | None = None,
         storage_port: ObjectStoragePort | None = None,
         pricing_port: SpotPricingPort | None = None,
@@ -355,6 +371,7 @@ class AwsSpotBackend:
         self._repo_root = repo_root.resolve()
         self._data_dir = (data_dir if data_dir is not None else config.paths.data_dir).resolve()
         self._env = env
+        self._region = region
         self._runner = runner
         self._storage_port = storage_port
         self._pricing_port = pricing_port
@@ -386,16 +403,16 @@ class AwsSpotBackend:
             msg = f"Terraform environment directory not found for env={env!r}: {stack_dir}"
             raise ComputeError(msg)
 
-        resolved_region = (
-            override_region or tf_outputs.get("aws_region") or self._profile.aws_region
-        )
-        if resolved_region is None:
+        storage_region = tf_outputs.get("aws_region") or self._profile.aws_region
+        if storage_region is None:
             msg = "AWS region could not be resolved from --region, Terraform, or ComputeConfig"
             raise ComputeError(msg)
+        resolved_region = override_region or storage_region
 
         if dry_run:
             return {
                 "aws_region": resolved_region,
+                "storage_region": storage_region,
                 "mlops_bucket_name": tf_outputs.get("mlops_bucket_name", _DRY_RUN_BUCKET),
                 "kms_key_arn": tf_outputs.get("kms_key_arn", _DRY_RUN_KMS_ARN),
                 "spot_worker_role_name": tf_outputs.get(
@@ -428,6 +445,7 @@ class AwsSpotBackend:
             raise ComputeError(msg)
         return {
             "aws_region": resolved_region,
+            "storage_region": storage_region,
             "mlops_bucket_name": bucket_name,
             "kms_key_arn": kms_key_arn,
             "spot_worker_role_name": role_name,
@@ -436,6 +454,89 @@ class AwsSpotBackend:
                 "",
             ),
         }
+
+    def _candidate_regions(
+        self,
+        *,
+        override_region: str | None,
+        storage_region: str,
+        profile: ComputeConfig,
+    ) -> tuple[str, ...]:
+        """Return ordered candidate compute regions (explicit override pins a single region)."""
+        if override_region is not None:
+            return (override_region,)
+        if profile.fallback_regions:
+            deduped: list[str] = []
+            for reg in profile.fallback_regions:
+                if reg not in deduped:
+                    deduped.append(reg)
+            return tuple(deduped)
+        return (storage_region,)
+
+    def _rank_compute_regions(
+        self,
+        *,
+        pricing: SpotPricingPort,
+        candidate_regions: tuple[str, ...],
+        instance_types: tuple[str, ...],
+        max_hourly_cost_usd: float,
+    ) -> tuple[
+        tuple[str, ...],
+        dict[str, dict[str, float]],
+        dict[str, int],
+        list[str],
+        float | None,
+    ]:
+        """Filter by Spot price cap, then rank by highest placement score (ties keep order)."""
+        prices_by_region: dict[str, dict[str, float]] = {}
+        eligible: list[str] = []
+        warnings: list[str] = []
+        lowest_rejected: float | None = None
+
+        for reg in candidate_regions:
+            try:
+                quotes = pricing.get_latest_spot_prices(reg, instance_types)
+            except CloudInfraError as exc:
+                warnings.append(f"Spot price lookup failed in {reg}: {exc}")
+                continue
+            price_map = {q.instance_type: q.spot_price_usd_per_hour for q in quotes}
+            prices_by_region[reg] = price_map
+            if price_map:
+                lowest = min(price_map.values())
+                if lowest > max_hourly_cost_usd:
+                    if lowest_rejected is None or lowest < lowest_rejected:
+                        lowest_rejected = lowest
+                    continue
+            eligible.append(reg)
+
+        scores_by_region: dict[str, int] = {}
+        if len(eligible) > 1:
+            try:
+                scores = pricing.get_spot_placement_scores(tuple(eligible), instance_types)
+                for entry in scores:
+                    prev = scores_by_region.get(entry.region)
+                    if prev is None or entry.score > prev:
+                        scores_by_region[entry.region] = entry.score
+            except CloudInfraError as exc:
+                warnings.append(f"Spot placement score probe failed: {exc}")
+        elif len(eligible) == 1:
+            try:
+                scores = pricing.get_spot_placement_scores(tuple(eligible), instance_types)
+                for entry in scores:
+                    prev = scores_by_region.get(entry.region)
+                    if prev is None or entry.score > prev:
+                        scores_by_region[entry.region] = entry.score
+            except CloudInfraError:
+                pass
+
+        order_idx = {reg: idx for idx, reg in enumerate(candidate_regions)}
+        ranked = tuple(
+            sorted(
+                eligible,
+                key=lambda reg: (-scores_by_region.get(reg, 0), order_idx[reg]),
+            )
+        )
+        return ranked, prices_by_region, scores_by_region, warnings, lowest_rejected
 
     def _run_sky(
         self,
@@ -496,7 +597,7 @@ class AwsSpotBackend:
             )
 
         try:
-            infra = self._resolve_infra(env=self._env, override_region=None, dry_run=False)
+            infra = self._resolve_infra(env=self._env, override_region=self._region, dry_run=False)
         except (CloudInfraError, ConfigValidationError, ComputeError) as exc:
             return BackendCheckReport(
                 backend="aws_spot",
@@ -519,9 +620,15 @@ class AwsSpotBackend:
                 remediation=f"Run: uv run samav control-plane apply --env {self._env}",
             )
 
+        storage_region = infra["storage_region"]
+        candidate_regions = self._candidate_regions(
+            override_region=self._region,
+            storage_region=storage_region,
+            profile=self._profile,
+        )
         pricing = self._pricing()
         iam_check = pricing.verify_spot_iam_readiness(
-            infra["aws_region"],
+            storage_region,
             role_name,
             check_controller_role=self._profile.skypilot_mode == "managed_job",
         )
@@ -536,18 +643,31 @@ class AwsSpotBackend:
             )
 
         instance_types = tuple(item.instance_type for item in self._profile.any_of)
-        spot_prices: dict[str, float] = {}
-        try:
-            quotes = pricing.get_latest_spot_prices(infra["aws_region"], instance_types)
-            spot_prices = {q.instance_type: q.spot_price_usd_per_hour for q in quotes}
-        except CloudInfraError as exc:
-            warnings.append(f"Spot price lookup failed: {exc}")
-
-        if spot_prices and min(spot_prices.values()) > self._profile.max_hourly_cost_usd:
-            warnings.append(
-                f"Lowest Spot price (${min(spot_prices.values()):.3f}/hr) exceeds cap "
-                f"(${self._profile.max_hourly_cost_usd:.2f}/hr)"
+        ranked, prices_by_region, scores_by_region, probe_warnings, lowest_rejected = (
+            self._rank_compute_regions(
+                pricing=pricing,
+                candidate_regions=candidate_regions,
+                instance_types=instance_types,
+                max_hourly_cost_usd=self._profile.max_hourly_cost_usd,
             )
+        )
+        warnings.extend(probe_warnings)
+        spot_prices: dict[str, float] = {}
+        detail = iam_check.detail
+        if ranked:
+            chosen = ranked[0]
+            spot_prices = prices_by_region.get(chosen, {})
+            if len(candidate_regions) > 1 or self._region is not None:
+                score_note = ", ".join(f"{r}(score={scores_by_region.get(r, '?')})" for r in ranked)
+                detail = f"{iam_check.detail} | Regions: {score_note}"
+        else:
+            if candidate_regions:
+                spot_prices = prices_by_region.get(candidate_regions[0], {})
+            if lowest_rejected is not None:
+                warnings.append(
+                    f"Lowest Spot price (${lowest_rejected:.3f}/hr) exceeds cap "
+                    f"(${self._profile.max_hourly_cost_usd:.2f}/hr)"
+                )
 
         status: str = "ok" if iam_ready and not warnings else "warn"
         if not iam_check.instance_profile_exists:
@@ -563,7 +683,7 @@ class AwsSpotBackend:
             hourly_cost_cap_usd=self._profile.max_hourly_cost_usd,
             spot_prices_usd=spot_prices,
             iam_ready=iam_ready,
-            detail=iam_check.detail,
+            detail=detail,
             remediation=remediation if not cli_ok else None,
             warnings=tuple(warnings),
         )
@@ -580,10 +700,16 @@ class AwsSpotBackend:
 
         infra = self._resolve_infra(
             env=spec.env,
-            override_region=spec.aws_region,
+            override_region=spec.aws_region or self._region,
             dry_run=dry_run,
         )
         role_name = infra["spot_worker_role_name"]
+        storage_region = infra["storage_region"]
+        candidate_regions = self._candidate_regions(
+            override_region=spec.aws_region or self._region,
+            storage_region=storage_region,
+            profile=profile,
+        )
         bundle_id = f"{spec.job_name}-{uuid.uuid4().hex[:8]}"
         git_sha = get_git_sha(self._repo_root)
 
@@ -596,13 +722,15 @@ class AwsSpotBackend:
                 archive_path,
                 max_bytes=profile.max_bundle_bytes,
             )
+            dry_run_compute_region = candidate_regions[0]
             sky_cfg_yaml, task_yaml = render_skypilot_job_yaml(
                 spec,
                 archive_local_path=archive_path,
                 spot_worker_role_name=role_name,
                 mlops_bucket_name=infra["mlops_bucket_name"],
                 kms_key_arn=infra["kms_key_arn"],
-                aws_region=infra["aws_region"],
+                aws_region=dry_run_compute_region,
+                storage_region=storage_region,
                 git_sha=git_sha,
                 bundle_id=bundle_id,
             )
@@ -624,10 +752,10 @@ class AwsSpotBackend:
                     auto_stopped=True,
                 )
 
-            # Live pre-flight IAM & Spot cost cap checks.
+            # Live pre-flight IAM & multi-region Spot placement/price checks.
             pricing = self._pricing()
             iam_check = pricing.verify_spot_iam_readiness(
-                infra["aws_region"],
+                storage_region,
                 role_name,
                 check_controller_role=profile.skypilot_mode == "managed_job",
             )
@@ -642,65 +770,118 @@ class AwsSpotBackend:
                 raise ComputeError(msg)
 
             instance_types = tuple(item.instance_type for item in profile.any_of)
-            quotes = pricing.get_latest_spot_prices(infra["aws_region"], instance_types)
-            if quotes:
-                lowest = min(q.spot_price_usd_per_hour for q in quotes)
-                if lowest > profile.max_hourly_cost_usd:
+            ranked_regions, _prices, scores_by_region, probe_warnings, lowest_rejected = (
+                self._rank_compute_regions(
+                    pricing=pricing,
+                    candidate_regions=candidate_regions,
+                    instance_types=instance_types,
+                    max_hourly_cost_usd=profile.max_hourly_cost_usd,
+                )
+            )
+            if not ranked_regions:
+                if lowest_rejected is not None:
                     msg = (
-                        f"Spot price (${lowest:.3f}/hr) exceeds max_hourly_cost_usd "
+                        f"Spot price (${lowest_rejected:.3f}/hr) exceeds max_hourly_cost_usd "
                         f"(${profile.max_hourly_cost_usd:.2f}/hr)"
                     )
                     raise ComputeError(msg)
+                ranked_regions = candidate_regions
 
             sky_cfg_path = tmp_dir / "sky_config.yaml"
             task_yaml_path = tmp_dir / "task.yaml"
             sky_cfg_path.write_text(sky_cfg_yaml, encoding="utf-8")
-            task_yaml_path.write_text(task_yaml, encoding="utf-8")
             # Pass --config instead of SKYPILOT_CONFIG so SkyPilot's auto-started API server
             # never inherits a temporary config path that is deleted when submit() exits.
             sky_env = dict(os.environ)
             sky_env.pop("SKYPILOT_CONFIG", None)
 
-            launch_name = f"samav-{spec.job_name[:20]}-{uuid.uuid4().hex[:6]}"
-            if profile.skypilot_mode == "managed_job":
-                launch_args: tuple[str, ...] = (
-                    "jobs",
-                    "launch",
-                    "--config",
-                    str(sky_cfg_path),
-                    "-n",
-                    launch_name,
-                    "-y",
-                    str(task_yaml_path),
+            exec_timeout = profile.max_runtime_minutes * 60 + profile.exec_grace_timeout_seconds
+            warnings: list[str] = list(probe_warnings)
+            exit_code = 1
+            launch_name = ""
+            launch_detail = ""
+            for attempt_idx, compute_region in enumerate(ranked_regions):
+                score_val = scores_by_region.get(compute_region)
+                score_suffix = f" (placement score={score_val})" if score_val is not None else ""
+                if len(ranked_regions) > 1:
+                    sys.stderr.write(
+                        f"Launching AWS Spot job in {compute_region}{score_suffix} "
+                        f"[{attempt_idx + 1}/{len(ranked_regions)}]...\n"
+                    )
+                    sys.stderr.flush()
+                sky_cfg_yaml, task_yaml = render_skypilot_job_yaml(
+                    spec,
+                    archive_local_path=archive_path,
+                    spot_worker_role_name=role_name,
+                    mlops_bucket_name=infra["mlops_bucket_name"],
+                    kms_key_arn=infra["kms_key_arn"],
+                    aws_region=compute_region,
+                    storage_region=storage_region,
+                    git_sha=git_sha,
+                    bundle_id=bundle_id,
                 )
-            else:
-                launch_args = (
-                    "launch",
-                    "--config",
-                    str(sky_cfg_path),
-                    "-c",
-                    launch_name,
-                    "-y",
-                    *(("--retry-until-up",) if profile.spot_retry_until_up else ()),
-                    "--idle-minutes-to-autostop",
-                    str(profile.autostop_idle_minutes),
-                    "--down",
-                    str(task_yaml_path),
+                task_yaml_path.write_text(task_yaml, encoding="utf-8")
+                rendered = (
+                    f"# --- SKYPILOT_CONFIG ({profile.skypilot_mode}) ---\n"
+                    f"{sky_cfg_yaml}\n"
+                    f"# --- TASK YAML ({profile.profile_name}) ---\n"
+                    f"{task_yaml}"
                 )
 
-            exec_timeout = profile.max_runtime_minutes * 60 + profile.exec_grace_timeout_seconds
-            launch_proc = self._run_sky(
-                launch_args,
-                env=sky_env,
-                timeout=exec_timeout,
-                stream_output=True,
-            )
-            exit_code = int(launch_proc.returncode)
-            warnings: list[str] = []
-            if exit_code != 0:
-                detail = (launch_proc.stderr or launch_proc.stdout or "").strip()
-                if detail:
-                    warnings.append(f"SkyPilot launch failed (exit {exit_code}): {detail[-600:]}")
+                launch_name = f"samav-{spec.job_name[:20]}-{uuid.uuid4().hex[:6]}"
+                if profile.skypilot_mode == "managed_job":
+                    launch_args: tuple[str, ...] = (
+                        "jobs",
+                        "launch",
+                        "--config",
+                        str(sky_cfg_path),
+                        "-n",
+                        launch_name,
+                        "-y",
+                        str(task_yaml_path),
+                    )
+                else:
+                    launch_args = (
+                        "launch",
+                        "--config",
+                        str(sky_cfg_path),
+                        "-c",
+                        launch_name,
+                        "-y",
+                        *(("--retry-until-up",) if profile.spot_retry_until_up else ()),
+                        "--idle-minutes-to-autostop",
+                        str(profile.autostop_idle_minutes),
+                        "--down",
+                        str(task_yaml_path),
+                    )
+
+                launch_proc = self._run_sky(
+                    launch_args,
+                    env=sky_env,
+                    timeout=exec_timeout,
+                    stream_output=True,
+                )
+                exit_code = int(launch_proc.returncode)
+                launch_detail = (launch_proc.stderr or launch_proc.stdout or "").strip()
+                if exit_code == 0:
+                    break
+                can_retry = (
+                    profile.skypilot_mode == "ephemeral_cluster"
+                    and attempt_idx + 1 < len(ranked_regions)
+                    and _is_capacity_failure(launch_detail)
+                )
+                if can_retry:
+                    next_region = ranked_regions[attempt_idx + 1]
+                    warnings.append(
+                        f"Spot capacity unavailable in {compute_region}; retrying in {next_region}"
+                    )
+                    continue
+                break
+
+            if exit_code != 0 and launch_detail:
+                warnings.append(
+                    f"SkyPilot launch failed (exit {exit_code}): {launch_detail[-600:]}"
+                )
 
             active, probe_errors = self._probe_status()
             if probe_errors:
@@ -723,7 +904,7 @@ class AwsSpotBackend:
                         bucket=infra["mlops_bucket_name"],
                         key=f"compute-runs/{bundle_id}/out.tar.gz",
                         dest_path=local_out_tar,
-                        region=infra["aws_region"],
+                        region=storage_region,
                         max_bytes=profile.max_bundle_bytes,
                     )
                 )

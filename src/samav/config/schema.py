@@ -671,6 +671,10 @@ class ComputeConfig(BaseModel):
     cloud: Literal["local", "colab", "aws"]
     skypilot_mode: SkyPilotMode | None = None
     aws_region: str | None = None
+    fallback_regions: Annotated[
+        tuple[str, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ] = ()
     use_spot: bool = False
     any_of: Annotated[
         tuple[ComputeFallbackSpec, ...],
@@ -725,6 +729,10 @@ class ComputeConfig(BaseModel):
         if self.aws_region is not None and not _AWS_REGION_REGEX.fullmatch(self.aws_region):
             msg = f"Invalid aws_region {self.aws_region!r}: expected format like 'us-east-1'"
             raise ValueError(msg)
+        for reg in self.fallback_regions:
+            if not _AWS_REGION_REGEX.fullmatch(reg):
+                msg = f"Invalid fallback_regions entry {reg!r}: expected format like 'us-east-1'"
+                raise ValueError(msg)
 
         if self.gdrive_cache_dir is not None:
             raw_dir = self.gdrive_cache_dir
@@ -757,6 +765,9 @@ class ComputeConfig(BaseModel):
                 raise ValueError(msg)
             if self.aws_region is not None:
                 msg = "colab backend requires aws_region=None"
+                raise ValueError(msg)
+            if self.fallback_regions:
+                msg = "colab backend must have empty fallback_regions"
                 raise ValueError(msg)
             if self.max_runtime_minutes > 240:
                 msg = "colab backend requires max_runtime_minutes <= 240"

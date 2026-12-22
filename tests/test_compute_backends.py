@@ -12,7 +12,7 @@ import yaml
 from pydantic import ValidationError
 
 from samav.cloud.aws_adapter import AwsSpotPricingAdapter
-from samav.cloud.ports import SpotIamCheckResult, SpotPriceQuote
+from samav.cloud.ports import SpotIamCheckResult, SpotPlacementScore, SpotPriceQuote
 from samav.compute.aws_spot import AwsSpotBackend, parse_sky_records, render_skypilot_job_yaml
 from samav.compute.base import ComputeJobSpec, GpuSmokeReport, HardwareTelemetry, RunBundle
 from samav.compute.colab import (
@@ -86,7 +86,7 @@ def _make_fake_smoke_tar(tar_path: Path, *, bundle_id: str, backend: str = "cola
 
 def test_hydra_compute_profiles_and_mlflow_param_budget() -> None:
     """Validate colab_gpu, spot_gpu, heavy_gpu profiles and MAX_RUN_PARAMS headroom."""
-    assert len(ComputeConfig.model_fields) == 30
+    assert len(ComputeConfig.model_fields) == 31
 
     for name in ("colab_gpu", "spot_gpu", "heavy_gpu"):
         cfg = _load_profile(name)
@@ -506,6 +506,14 @@ def test_aws_spot_yaml_security_and_preflight_guards(
                 ),
             )
 
+        def get_spot_placement_scores(
+            self,
+            regions: tuple[str, ...],
+            instance_types: tuple[str, ...],
+        ) -> tuple[SpotPlacementScore, ...]:
+            del instance_types
+            return tuple(SpotPlacementScore(region=r, score=5) for r in regions)
+
         def verify_spot_iam_readiness(
             self,
             region: str,
@@ -796,6 +804,14 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
                 ),
             )
 
+        def get_spot_placement_scores(
+            self,
+            regions: tuple[str, ...],
+            instance_types: tuple[str, ...],
+        ) -> tuple[SpotPlacementScore, ...]:
+            del instance_types
+            return tuple(SpotPlacementScore(region=r, score=5) for r in regions)
+
         def verify_spot_iam_readiness(
             self,
             region: str,
@@ -949,6 +965,14 @@ def test_aws_spot_status_error_and_terminal_job_filtering(
                     timestamp_iso="2026-12-21T00:00:00+00:00",
                 ),
             )
+
+        def get_spot_placement_scores(
+            self,
+            regions: tuple[str, ...],
+            instance_types: tuple[str, ...],
+        ) -> tuple[SpotPlacementScore, ...]:
+            del instance_types
+            return tuple(SpotPlacementScore(region=r, score=5) for r in regions)
 
         def verify_spot_iam_readiness(
             self,
@@ -1196,3 +1220,212 @@ def test_router_resolves_profile_yaml_when_installed_non_editable(
     resolved = router_mod._resolve_profile_yaml_path("heavy_gpu")
     assert resolved == repo_root / "configs" / "compute" / "heavy_gpu.yaml"
     assert resolved.is_file()
+
+
+def test_aws_spot_region_probe_ranks_scores_splits_storage_and_retries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Rank regions by best placement score, keep S3 in TF region, and retry on capacity error."""
+    from samav.compute import aws_spot as spot_mod
+
+    cfg = _load_profile("spot_gpu")
+    assert cfg.compute is not None
+    assert cfg.compute.fallback_regions == ("ap-south-1", "us-east-1", "eu-west-1")
+    assert any(item.instance_type == "g4dn.xlarge" for item in cfg.compute.any_of)
+
+    fake_repo = tmp_path / "fake_repo"
+    (fake_repo / "infra" / "envs" / "dev").mkdir(parents=True)
+    (fake_repo / "pyproject.toml").write_text("[project]\nname='samav'\n", encoding="utf-8")
+    (fake_repo / "src" / "samav").mkdir(parents=True)
+    (fake_repo / "src" / "samav" / "__init__.py").write_text("", encoding="utf-8")
+
+    monkeypatch.setattr(
+        spot_mod,
+        "read_terraform_outputs",
+        lambda *_args, **_kwargs: {
+            "aws_region": "ap-south-1",
+            "mlops_bucket_name": "samav-mlops-dev-ap-south-1",
+            "kms_key_arn": "arn:aws:kms:ap-south-1:123456789012:key/demo",
+            "spot_worker_role_name": "samav-dev-spot-worker",
+        },
+    )
+
+    class _MultiRegionPricing:
+        def __init__(self, scores: dict[str, int], prices: dict[str, float]) -> None:
+            self._scores = scores
+            self._prices = prices
+            self.queried_score_regions: list[tuple[str, ...]] = []
+
+        def get_latest_spot_prices(
+            self, region: str, instance_types: tuple[str, ...]
+        ) -> tuple[SpotPriceQuote, ...]:
+            del instance_types
+            return (
+                SpotPriceQuote(
+                    instance_type="g4dn.xlarge",
+                    availability_zone=f"{region}a",
+                    spot_price_usd_per_hour=self._prices[region],
+                    timestamp_iso="2026-12-22T00:00:00+00:00",
+                ),
+            )
+
+        def get_spot_placement_scores(
+            self, regions: tuple[str, ...], instance_types: tuple[str, ...]
+        ) -> tuple[SpotPlacementScore, ...]:
+            del instance_types
+            self.queried_score_regions.append(regions)
+            return tuple(SpotPlacementScore(region=r, score=self._scores[r]) for r in regions)
+
+        def verify_spot_iam_readiness(
+            self,
+            region: str,
+            role_name: str,
+            *,
+            check_controller_role: bool = False,
+            controller_role_name: str = "skypilot-v1",
+        ) -> SpotIamCheckResult:
+            del region, check_controller_role, controller_role_name
+            return SpotIamCheckResult(
+                role_name=role_name,
+                instance_profile_exists=True,
+                pass_role_allowed=True,
+                run_instances_allowed=True,
+                controller_pass_role_allowed=True,
+                detail="ok",
+            )
+
+    class _RecordingStorage:
+        def __init__(self) -> None:
+            self.download_regions: list[str] = []
+
+        def head_object_sha256(self, *_args: Any, **_kwargs: Any) -> str | None:
+            return None
+
+        def upload_object_kms(self, _request: Any) -> str:
+            return "a" * 64
+
+        def download_object(self, request: Any) -> Path:
+            self.download_regions.append(request.region)
+            buf = io.BytesIO()
+            with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+                payload = b"ok\n"
+                info = tarfile.TarInfo(name="compute/bootstrap.log")
+                info.size = len(payload)
+                tf.addfile(info, io.BytesIO(payload))
+            request.dest_path.write_bytes(buf.getvalue())
+            return Path(request.dest_path)
+
+    # eu-west-1 has highest score (7), ap-south-1 priced out (0.90), us-east-1 eligible (3).
+    pricing = _MultiRegionPricing(
+        scores={"ap-south-1": 1, "us-east-1": 3, "eu-west-1": 7},
+        prices={"ap-south-1": 0.90, "us-east-1": 0.26, "eu-west-1": 0.35},
+    )
+    storage = _RecordingStorage()
+    launch_regions: list[str] = []
+
+    def _retry_runner(
+        argv: tuple[str, ...], *, env: dict[str, str], timeout: int
+    ) -> subprocess.CompletedProcess[str]:
+        del env, timeout
+        if argv[1] == "launch":
+            task_doc = yaml.safe_load(Path(argv[-1]).read_text(encoding="utf-8"))
+            launch_regions.append(task_doc["resources"]["region"])
+            assert "SAMAV_AWS_REGION=ap-south-1" in task_doc["run"]
+            upload_lines = [ln for ln in task_doc["run"].splitlines() if ln.startswith("region = ")]
+            assert len(upload_lines) == 1
+            assert "ap-south-1" in upload_lines[0]
+            assert "eu-west-1" not in upload_lines[0]
+            if len(launch_regions) == 1:
+                return subprocess.CompletedProcess(
+                    list(argv), 1, "", "InsufficientInstanceCapacity in eu-west-1"
+                )
+            return subprocess.CompletedProcess(list(argv), 0, "", "")
+        return subprocess.CompletedProcess(list(argv), 0, "", "")
+
+    prof = cfg.compute.model_copy(update={"skypilot_mode": "ephemeral_cluster"})
+    spec = ComputeJobSpec(
+        job_name="region-probe-test",
+        command="echo samav-ok",
+        profile=prof,
+        skip_cloud=True,
+    )
+    res = AwsSpotBackend(
+        config=cfg,
+        profile=prof,
+        repo_root=fake_repo,
+        data_dir=tmp_path / "data",
+        runner=_retry_runner,
+        pricing_port=pricing,
+        storage_port=storage,
+    ).submit(spec, dry_run=False)
+
+    assert res.exit_code == 0
+    assert pricing.queried_score_regions == [("us-east-1", "eu-west-1")]
+    assert launch_regions == ["eu-west-1", "us-east-1"]
+    assert storage.download_regions == ["ap-south-1"]
+    assert any("retrying in us-east-1" in w for w in res.warnings)
+
+    # Tie-break keeps configured order: ap-south-1 -> us-east-1 -> eu-west-1.
+    tied_pricing = _MultiRegionPricing(
+        scores={"ap-south-1": 5, "us-east-1": 5, "eu-west-1": 5},
+        prices={"ap-south-1": 0.35, "us-east-1": 0.26, "eu-west-1": 0.30},
+    )
+    ranked, *_rest = AwsSpotBackend(
+        config=cfg,
+        profile=prof,
+        repo_root=fake_repo,
+        pricing_port=tied_pricing,
+    )._rank_compute_regions(
+        pricing=tied_pricing,
+        candidate_regions=("ap-south-1", "us-east-1", "eu-west-1"),
+        instance_types=("g4dn.xlarge",),
+        max_hourly_cost_usd=0.60,
+    )
+    assert ranked == ("ap-south-1", "us-east-1", "eu-west-1")
+
+    # Explicit region pins a single region and skips probing the others.
+    pinned_pricing = _MultiRegionPricing(
+        scores={"ap-south-1": 1, "us-east-1": 3, "eu-west-1": 7},
+        prices={"ap-south-1": 0.35, "us-east-1": 0.26, "eu-west-1": 0.30},
+    )
+    pinned_check = AwsSpotBackend(
+        config=cfg,
+        profile=prof,
+        repo_root=fake_repo,
+        region="us-east-1",
+        runner=_retry_runner,
+        pricing_port=pinned_pricing,
+    ).check(dry_run=False)
+    assert "us-east-1(score=3)" in pinned_check.detail
+    assert pinned_pricing.queried_score_regions == [("us-east-1",)]
+
+
+def test_render_skypilot_job_yaml_separates_compute_and_storage_region(tmp_path: Path) -> None:
+    """Keep storage_region on S3 upload and SAMAV_AWS_REGION while compute uses aws_region."""
+    cfg = _load_profile("spot_gpu")
+    assert cfg.compute is not None
+    spec = ComputeJobSpec(
+        job_name="cross-region",
+        command="echo samav-ok",
+        profile=cfg.compute,
+        skip_cloud=True,
+    )
+    _sky_yaml, task_yaml = render_skypilot_job_yaml(
+        spec,
+        archive_local_path=tmp_path / "src.tar.gz",
+        spot_worker_role_name="samav-dev-spot-worker",
+        mlops_bucket_name="samav-mlops-dev-ap-south-1",
+        kms_key_arn="arn:aws:kms:ap-south-1:123456789012:key/demo",
+        aws_region="eu-west-1",
+        storage_region="ap-south-1",
+        git_sha="a" * 40,
+        bundle_id="cross-region-1234",
+    )
+    task_doc = yaml.safe_load(task_yaml)
+    assert task_doc["resources"]["region"] == "eu-west-1"
+    assert "SAMAV_AWS_REGION=ap-south-1" in task_doc["run"]
+    upload_lines = [ln for ln in task_doc["run"].splitlines() if ln.startswith("region = ")]
+    assert len(upload_lines) == 1
+    assert "ap-south-1" in upload_lines[0]
+    assert "eu-west-1" not in upload_lines[0]

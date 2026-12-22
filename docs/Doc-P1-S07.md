@@ -277,8 +277,8 @@ Run from **WSL2, Linux, or macOS**.
 
 | Flag | Purpose |
 | :--- | :--- |
-| `--profile heavy_gpu` / `--gpu L40S` | Select `g6e.xlarge` (`L40S`, `$1.50/hr` cap) instead of default `spot_gpu` (`L4`/`A10G`, `$0.60/hr` cap; `--gpu T4` inserts `g4dn.xlarge`) |
-| `--region <aws-region>` | Override AWS region (default: Terraform `aws_region` → profile `us-east-1`). **Caution:** one region is currently used for both SkyPilot compute and S3 SSE-KMS uploads — overriding away from the Terraform bucket region breaks uploads, and other regions may have `0` G/VT Spot quota (`L-3819A6DF`). |
+| `--profile heavy_gpu` / `--gpu L40S` | Select `g6e.xlarge` (`L40S`, `$1.50/hr` cap) instead of default `spot_gpu` (`L4`/`A10G`/`T4`, `$0.60/hr` cap) |
+| `--region <aws-region>` | Pin a single AWS compute region (skips automatic `fallback_regions` probing). S3 SSE-KMS uploads and downloads stay pinned to your Terraform `aws_region` (`ap-south-1`). |
 | `--output-path <rel-path>` | Repeatable; relative path under remote `data/` to include in `out.tar.gz` and download locally |
 | `--dvc-pull <target>` | Repeatable; DVC target pulled on the worker before running `--cmd` (`aws_spot` installs `--group mlops`) |
 | `--dvc-target <target>` | Repeatable; DVC target declared for local post-flight `dvc push` during `sync` |
@@ -393,10 +393,10 @@ uv run samav compute down --all
 | Profile | `backend` | `gpu_type` | `skypilot_mode` | `any_of` Instances | `max_hourly_cost_usd` | `max_runtime_minutes` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `colab_gpu.yaml` (default) | `colab` | `L4` | `null` | `[]` | `0.0` | `120` |
-| `spot_gpu.yaml` | `aws_spot` | `L4` | `managed_job` | `g6.xlarge` (`L4:1`), `g5.xlarge` (`A10G:1`) | `0.60` | `240` |
+| `spot_gpu.yaml` | `aws_spot` | `L4` | `managed_job` | `g6.xlarge` (`L4:1`), `g5.xlarge` (`A10G:1`), `g4dn.xlarge` (`T4:1`) | `0.60` | `240` |
 | `heavy_gpu.yaml` | `aws_spot` | `L40S` | `managed_job` | `g6e.xlarge` (`L40S:1`) | `1.50` | `360` |
 
-Passing `--gpu T4` on `aws_spot` inserts `g4dn.xlarge` (`T4:1`) ahead of the `spot_gpu` fallbacks.
+Both AWS Spot profiles probe `fallback_regions: [ap-south-1, us-east-1, eu-west-1]` automatically using EC2 Spot placement scores (picking the highest-scoring price-eligible region, breaking ties in that order). In `ephemeral_cluster` mode, `InsufficientInstanceCapacity` automatically retries the next ranked region. Pass `--region <aws-region>` on `check`, `smoke`, or `submit` to pin a single compute region; S3/KMS reads and writes always stay pinned to Terraform `aws_region`.
 
 Shared bounds: `auto_stop_on_exit: true`, `autostop_idle_minutes: 10`, `down: true`, `matmul_size: 4096`, `compute_subdir: compute`, `mlflow_experiment_name: samav-compute`, `max_bundle_bytes: 52428800`, `max_report_bytes: 1048576`, `max_tar_members: 2048`, `max_queued_bundles: 256`, `allowed_executables: [samav, uv, python, python3, echo]`, `provision_timeout_seconds: 300`, `teardown_timeout_seconds: 60`, `exec_grace_timeout_seconds: 120`.
 
@@ -436,5 +436,4 @@ All subcommands support `--format text|json`.
 - **Per-session Drive OAuth:** `google-colab-cli` requires interactive Google Drive consent per new VM, so `mount_gdrive_ro` defaults to `false`. Unattended datasets (`P1-S08+`) should use `colab upload` or presigned URLs.
 - **Colab Drive read-only semantics:** `/content/drive` mounts read-write via FUSE; immutability is enforced by convention plus `chmod 0o555/0o444` staging in `/tmp/samav_cache_ro` (up to `4 GiB`). As `uid=0`, `CAP_DAC_OVERRIDE` bypasses write-rejection probes, so the smoke check verifies zero write mode bits and emits a warning.
 - **No WSL2 fallback for `sky`:** `AwsSpotBackend` requires `sky` on `PATH` (WSL2, Linux, or macOS).
-- **Single-region coupling on `aws_spot`:** `AwsSpotBackend` currently uses one `aws_region` for both SkyPilot compute and S3 SSE-KMS uploads (so compute must run in the same region as your Terraform MLOps bucket/KMS key).
 - **Deferred scope:** Dataset caching (`P1-S08`), foundation model embeddings (`P1-S08`/`P1-S09`/`P1-S13`), multi-node training, scheduled orchestration, and applying `qa`/`prod` IAM stacks.

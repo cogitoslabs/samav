@@ -76,6 +76,7 @@ def resolve_compute_profile(
         data["cloud"] = "local"
         data["skypilot_mode"] = None
         data["aws_region"] = None
+        data["fallback_regions"] = ()
         data["use_spot"] = False
         data["any_of"] = ()
         data["mount_gdrive_ro"] = False
@@ -89,6 +90,7 @@ def resolve_compute_profile(
         data["cloud"] = "colab"
         data["skypilot_mode"] = None
         data["aws_region"] = None
+        data["fallback_regions"] = ()
         data["use_spot"] = False
         data["any_of"] = ()
         data["max_hourly_cost_usd"] = 0.0
@@ -129,6 +131,8 @@ def resolve_compute_profile(
                 msg = f"Target AWS Spot profile {target_profile_name!r} is missing aws_region"
                 raise ComputeError(msg)
             data["aws_region"] = spot_defaults.aws_region
+        if not data["fallback_regions"] and spot_defaults is not None:
+            data["fallback_regions"] = spot_defaults.fallback_regions
         if spot_defaults is not None and (
             float(data["max_hourly_cost_usd"]) <= 0.0
             or (chosen_gpu == "L40S" and base.profile_name != "heavy_gpu")
@@ -174,6 +178,7 @@ def get_compute_backend(
     repo_root: Path,
     data_dir: Path | None = None,
     env: str = "dev",
+    region: str | None = None,
     runner: ProcessRunner | None = None,
 ) -> ComputeBackend:
     """Instantiate the concrete ComputeBackend matching profile.backend."""
@@ -198,5 +203,6 @@ def get_compute_backend(
         repo_root=repo_root,
         data_dir=data_dir,
         env=env,
+        region=region,
         runner=runner,
     )

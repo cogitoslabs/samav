@@ -156,6 +156,10 @@ def compute_check_cmd(
         SamavEnv,
         typer.Option("--env", help="Target AWS environment for Spot IAM checks."),
     ] = "dev",
+    region: Annotated[
+        str | None,
+        typer.Option("--region", help="Pin a single AWS compute region (skips auto-probe)."),
+    ] = None,
     config_dir: Annotated[
         Path | None,
         typer.Option("--config-dir", help="Override Hydra configs directory."),
@@ -179,7 +183,13 @@ def compute_check_cmd(
         reports: list[BackendCheckReport] = []
         for target in targets:
             prof = resolve_compute_profile(cfg, backend=target)
-            runner_obj = get_compute_backend(cfg, profile=prof, repo_root=repo_root, env=env)
+            runner_obj = get_compute_backend(
+                cfg,
+                profile=prof,
+                repo_root=repo_root,
+                env=env,
+                region=region if target == "aws_spot" else None,
+            )
             reports.append(runner_obj.check(dry_run=dry_run))
         summary = ComputeCheckSummary(checked_at_utc=utc_now_iso(), backends=tuple(reports))
     except SamavError as exc:
@@ -229,6 +239,10 @@ def compute_smoke_cmd(
         SamavEnv,
         typer.Option("--env", help="Target AWS environment for aws_spot."),
     ] = "dev",
+    region: Annotated[
+        str | None,
+        typer.Option("--region", help="Pin a single AWS compute region (skips auto-probe)."),
+    ] = None,
     dry_run: Annotated[
         bool,
         typer.Option("--dry-run", help="Render execution spec without provisioning or writing."),
@@ -322,6 +336,7 @@ def compute_smoke_cmd(
                 command=smoke_cmd,
                 profile=resolved_profile,
                 env=env,
+                aws_region=region,
                 skip_cloud=effective_skip_cloud,
                 skip_dvc=skip_dvc,
             )
