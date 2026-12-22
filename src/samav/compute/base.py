@@ -28,6 +28,7 @@ MAX_BUNDLE_ARTIFACTS: Final[int] = 64
 MAX_BUNDLE_DVC_TARGETS: Final[int] = 16
 MAX_PARAM_VALUE_LENGTH: Final[int] = 500
 RESERVED_BUNDLE_TAG_KEYS: Final[frozenset[str]] = RESERVED_PROVENANCE_TAGS
+ALLOWED_PASSTHROUGH_ENV_VARS: Final[frozenset[str]] = frozenset({"HF_TOKEN"})
 _SAFE_ID_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 
 StorageSource = Literal["gdrive_ro", "s3_mlops", "local_data", "skipped"]
@@ -224,6 +225,7 @@ class ComputeJobSpec(BaseModel):
     output_rel_paths: tuple[str, ...] = Field(default=(), max_length=MAX_BUNDLE_ARTIFACTS)
     dvc_targets: tuple[str, ...] = Field(default=(), max_length=MAX_BUNDLE_DVC_TARGETS)
     dvc_pull_targets: tuple[str, ...] = Field(default=(), max_length=MAX_BUNDLE_DVC_TARGETS)
+    passthrough_env_vars: tuple[str, ...] = Field(default=(), max_length=8)
     skip_cloud: bool = False
     skip_dvc: bool = False
 
@@ -232,6 +234,18 @@ class ComputeJobSpec(BaseModel):
         _validate_rel_path_tuple(self.output_rel_paths, field_name="output_rel_paths")
         _validate_rel_path_tuple(self.dvc_targets, field_name="dvc_targets")
         _validate_rel_path_tuple(self.dvc_pull_targets, field_name="dvc_pull_targets")
+        seen_env: set[str] = set()
+        for env_name in self.passthrough_env_vars:
+            if env_name not in ALLOWED_PASSTHROUGH_ENV_VARS:
+                msg = (
+                    f"Disallowed passthrough_env_vars entry {env_name!r}; "
+                    f"allowlisted: {sorted(ALLOWED_PASSTHROUGH_ENV_VARS)}"
+                )
+                raise ValueError(msg)
+            if env_name in seen_env:
+                msg = f"Duplicate passthrough_env_vars entry: {env_name!r}"
+                raise ValueError(msg)
+            seen_env.add(env_name)
         return self
 
 

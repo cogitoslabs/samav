@@ -1,0 +1,36 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test-rework P1-S08"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I installed the locked `ui` and `biosignal` dependency groups (`uv sync --frozen --inexact --no-install-project --group ui --group biosignal`, avoiding `samav.exe` which is held by the running SDLC runner) and fixed a real `mypy` type error uncovered in [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py#L316-L335).
+
+`ruff format --check .`, `ruff check .`, and `mypy` all passed (`112 source files`, 0 errors). `uv run pytest` is now running in the background; I will report the full results once it finishes.
+Rework for **P1-S08** is complete and the full quality gate is green.
+
+### Fixes Made
+
+1. **T-4 & T-20 (missing `ui` / `biosignal` groups in `.venv`):**
+   - Installed the locked `ui` and `biosignal` dependency groups to match `.github/workflows/ci.yml`:
+     `uv sync --frozen --inexact --no-install-project --group ui --group biosignal`
+     (`--inexact --no-install-project` was used because `samav.exe` is held by the running `samav sdlc P1-S08` parent process.)
+   - This cleared the 11 `untyped-decorator` errors in `src/samav/ui/pages/01..06*.py` and enabled `test_ui_page6_empty_extract_and_context_switch` and all other `ui`/`biosignal` tests.
+
+2. **Real `mypy --strict` error exposed in [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py#L316-L335):**
+   - After `streamlit` was installed, `mypy` checked the body of `main()` and reported an `[assignment]` error at line 367 because `report` had been bound to `EmbeddingAuditReport` in the `if run_clicked:` branch and later reassigned `verification.audit_report` (`EmbeddingAuditReport | None`).
+   - Renamed the extraction return variable inside `if run_clicked:` from `report` to `extracted_report`.
+
+### Verification Results
+
+- `uv run ruff format --check .` -> **PASS** (`110 files already formatted`)
+- `uv run ruff check .` -> **PASS** (`All checks passed!`)
+- `uv run mypy` -> **PASS** (`Success: no issues found in 112 source files`)
+- `uv run pytest` -> **PASS** (`260 passed, 2 skipped, 1 warning in 408.65s (0:06:48)`)
+  - The 2 skips are the Windows unprivileged-symlink tests (`tests/test_eeg_verifier.py:387`, T-18, and `tests/test_track_ab_audit.py:349`); both execute on Linux CI (`ubuntu-latest`).
+  - The 1 warning is the pre-existing SQLAlchemy `SADeprecationWarning` inside `mlflow` during `tests/test_mlflow_client.py`.
+
+### Note
+
+- [P1-S08.md](file:///E:/dev/samav/.sdlc/test_results/P1-S08.md) was left untouched per the `test-rework` workflow so `test-rework-verify` can update the rows.
+- T-18 (`test_verifier_rejects_symlinked_parquet`) remains skipped on Windows due to host symlink privileges; it is not a code failure and runs in Linux CI.
+
+STATUS: EXIT 0 (535.2s)

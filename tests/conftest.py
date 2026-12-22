@@ -12,6 +12,23 @@ from samav.splits.pipeline import SplitsPipelineRequest, run_splits_pipeline
 
 
 @pytest.fixture(scope="session")
+def synthetic_deap_processed_env(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Create one 4-subject synthetic canonical DEAP dataset (biosignal/mne-free)."""
+    data_dir = tmp_path_factory.mktemp("deap_processed_env")
+    cfg = load_config(
+        ConfigLoadRequest(
+            config_dir=resolve_default_config_dir(),
+            overrides=(f"paths.data_dir={data_dir.as_posix()}",),
+        )
+    )
+    run_deap_pipeline(DeapPipelineRequest(config=cfg, synthetic=True, subjects=4, skip_cloud=True))
+    raw_dir = data_dir / "synthetic" / "raw"
+    if raw_dir.exists():
+        shutil.rmtree(raw_dir)
+    return data_dir
+
+
+@pytest.fixture(scope="session")
 def synthetic_deap_classical_env(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Create one 4-subject synthetic DEAP dataset + splits + cached features per session.
 

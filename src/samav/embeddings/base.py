@@ -1,0 +1,224 @@
+"""Torch-free EEGEncoder protocol, factory, and strict Pydantic v2 artifact schemas."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Final, Literal, Protocol
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from samav.config.schema import (
+    SAFE_IDENTIFIER_PATTERN,
+    ComputeBackendName,
+    EmbeddingsConfig,
+    EncoderName,
+    PoolingMode,
+    StrictPath,
+)
+from samav.errors import EmbeddingError
+
+if TYPE_CHECKING:
+    import numpy as np
+    from numpy.typing import NDArray
+
+    from samav.compute.base import HardwareTelemetry
+else:
+    from samav.compute.base import HardwareTelemetry
+
+DvcStatus = Literal["synced", "modified", "untracked", "unavailable", "skipped"]
+
+WINDOW_EMBEDDINGS_FILENAME: Final[str] = "window_embeddings.parquet"
+BASELINE_EMBEDDINGS_FILENAME: Final[str] = "baseline_embeddings.parquet"
+EMBEDDING_AUDIT_FILENAME: Final[str] = "embedding_audit.json"
+SHARDS_DIRNAME: Final[str] = "shards"
+EMBED_LOCK_FILENAME: Final[str] = ".embed.lock"
+SHA256_HEX_PATTERN: Final[str] = r"^[0-9a-f]{64}$"
+
+
+class EncoderMetadata(BaseModel):
+    """Immutable metadata describing a configured EEG foundation encoder."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    encoder_name: EncoderName
+    modality: Literal["eeg"] = "eeg"
+    repo_id: str | None = None
+    checkpoint_revision: str | None = None
+    positions_repo_id: str | None = None
+    positions_revision: str | None = None
+    embedding_dim: int = Field(ge=1)
+    target_sample_rate_hz: int = Field(ge=1)
+    patch_size: int = Field(ge=1)
+    pooling_mode: PoolingMode
+    channel_norm: Literal["zscore", "none"]
+
+
+class EEGEncoder(Protocol):
+    """Thin NumPy-boundary protocol implemented by LUNA, REVE, and Mock encoders."""
+
+    def metadata(self) -> EncoderMetadata: ...
+
+    def load_weights(self) -> None: ...
+
+    def preprocess(
+        self,
+        eeg_signals: NDArray[np.float32],
+        sample_rate_hz: int,
+        channel_names: tuple[str, ...],
+    ) -> NDArray[np.float32]: ...
+
+    def encode_batch(
+        self,
+        preprocessed_batch: NDArray[np.float32],
+        channel_names: tuple[str, ...],
+    ) -> NDArray[np.float32]: ...
+
+
+class ShardCheckpointMeta(BaseModel):
+    """Idempotency stamp stored alongside each subject's window and baseline shards."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    subject_id: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    encoder_name: EncoderName
+    encoder_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    embedding_dim: int = Field(ge=1)
+    window_count: int = Field(ge=1)
+    baseline_count: int = Field(ge=1)
+    generated_at_utc: str = Field(min_length=1, max_length=64)
+
+
+class SubjectNormSummary(BaseModel):
+    """Per-subject embedding norm, collapse, and baseline/window distribution diagnostics."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    subject_id: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    window_count: int = Field(ge=0)
+    baseline_count: int = Field(ge=0)
+    window_l2_norm_mean: float
+    window_l2_norm_std: float
+    baseline_l2_norm_mean: float
+    window_max_dim_std: float
+    baseline_max_dim_std: float
+    baseline_window_centroid_cosine: float
+    baseline_window_norm_ratio: float
+
+
+class EmbeddingAuditReport(BaseModel):
+    """Persisted provenance, integrity, anti-collapse, and telemetry report."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    modality: Literal["eeg"] = "eeg"
+    is_synthetic: bool
+    generated_at_utc: str = Field(min_length=1, max_length=64)
+    git_sha: str = Field(min_length=1, max_length=64)
+    config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    encoder_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    window_ids_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    encoder_name: EncoderName
+    repo_id: str | None = None
+    checkpoint_revision: str | None = None
+    positions_repo_id: str | None = None
+    positions_revision: str | None = None
+    embedding_dim: int = Field(ge=1)
+    target_sample_rate_hz: int = Field(ge=1)
+    pooling_mode: PoolingMode
+    expected_subjects: int = Field(ge=0)
+    actual_subjects: int = Field(ge=0)
+    expected_windows: int = Field(ge=0)
+    actual_windows: int = Field(ge=0)
+    expected_baselines: int = Field(ge=0)
+    actual_baselines: int = Field(ge=0)
+    window_nan_inf_count: int = Field(ge=0)
+    baseline_nan_inf_count: int = Field(ge=0)
+    window_median_dim_std: float = Field(ge=0.0)
+    baseline_median_dim_std: float = Field(ge=0.0)
+    min_median_dim_std: float = Field(gt=0.0)
+    constant_subject_count: int = Field(ge=0)
+    collapsed_subjects: tuple[str, ...] = ()
+    window_min_l2_norm: float = Field(ge=0.0)
+    window_l2_norm_mean: float = Field(ge=0.0)
+    window_l2_norm_std: float = Field(ge=0.0)
+    baseline_min_l2_norm: float = Field(ge=0.0)
+    baseline_l2_norm_mean: float = Field(ge=0.0)
+    baseline_l2_norm_std: float = Field(ge=0.0)
+    baseline_window_centroid_cosine_mean: float
+    baseline_window_norm_ratio_mean: float
+    subject_summaries: tuple[SubjectNormSummary, ...] = ()
+    backend: ComputeBackendName
+    hardware_telemetry: HardwareTelemetry
+    total_subjects: int = Field(ge=0)
+    computed_subjects: int = Field(ge=0)
+    skipped_subjects: int = Field(ge=0)
+    elapsed_sec: float = Field(gt=0.0)
+    windows_per_sec: float = Field(ge=0.0)
+    dvc_status: DvcStatus
+    mlflow_run_id: str | None = Field(default=None, max_length=128)
+    passed: bool
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_counts(self) -> EmbeddingAuditReport:
+        if self.computed_subjects + self.skipped_subjects != self.total_subjects:
+            msg = (
+                f"computed_subjects ({self.computed_subjects}) + "
+                f"skipped_subjects ({self.skipped_subjects}) must equal "
+                f"total_subjects ({self.total_subjects})"
+            )
+            raise ValueError(msg)
+        return self
+
+
+class EmbeddingVerificationResult(BaseModel):
+    """Read-only verification outcome returned by verify_eeg_embeddings()."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    passed: bool
+    embeddings_dir: StrictPath
+    audit_report: EmbeddingAuditReport | None = None
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+def build_encoder_metadata(cfg: EmbeddingsConfig) -> EncoderMetadata:
+    """Build immutable EncoderMetadata directly from EmbeddingsConfig."""
+    return EncoderMetadata(
+        encoder_name=cfg.encoder_name,
+        modality=cfg.modality,
+        repo_id=cfg.repo_id,
+        checkpoint_revision=cfg.checkpoint_revision,
+        positions_repo_id=cfg.positions_repo_id,
+        positions_revision=cfg.positions_revision,
+        embedding_dim=cfg.embedding_dim,
+        target_sample_rate_hz=cfg.target_sample_rate_hz,
+        patch_size=cfg.patch_size,
+        pooling_mode=cfg.pooling_mode,
+        channel_norm=cfg.channel_norm,
+    )
+
+
+def create_eeg_encoder(cfg: EmbeddingsConfig) -> EEGEncoder:
+    """Instantiate the configured EEG encoder, lazily importing GPU adapters only on demand."""
+    if cfg.encoder_name == "mock":
+        from samav.embeddings.eeg_mock import MockEEGEncoder
+
+        return MockEEGEncoder(cfg)
+    if cfg.encoder_name == "luna":
+        from samav.embeddings.eeg_luna import LunaEncoder
+
+        return LunaEncoder(cfg)
+    if cfg.encoder_name == "reve":
+        from samav.embeddings.eeg_reve import ReveEncoder
+
+        return ReveEncoder(cfg)
+    msg = f"Unsupported EEG encoder_name: {cfg.encoder_name!r}"
+    raise EmbeddingError(msg)

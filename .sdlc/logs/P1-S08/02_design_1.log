@@ -1,0 +1,19 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S08"
+
+--- OUTPUT ---
+Created the detailed technical design specification for **P1-S08 (Frozen EEG Foundation Embedding Caching)** in [TS-P1-S08.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S08.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L12) to `Design Completed` (`2026-12-22`).
+
+### Highlights & Verified Contracts
+- **Verified HuggingFace & PyPI Provenance (`2026-12-22`):**
+  - Pinned live 40-char commit SHAs: `PulpBio/LUNA` (`999c1af0fd6fbfb43ed47169c61fe9faa49cfe9f`, `LUNA_base.safetensors`), `brain-bzh/reve-base` (`33841986f6cc1438d9dcdbca5a2137d60f6007d9`), and `brain-bzh/reve-positions` (`befa5b57a455b77cf302daf610c2e9ed8140bace`).
+  - Broadened `[gpu]` upper bounds for `braindecode>=1.4.0,<3.0` (`2.1.0` on PyPI) and `huggingface-hub>=0.28,<3.0` (`2.8.0` on PyPI), and added `[[tool.mypy.overrides]]` entries so `mypy --strict` passes with zero `# type: ignore` comments.
+- **Live Repo Alignment:**
+  - Verified `SamavConfig` currently flattens to `146` params (`MAX_RUN_PARAMS = 256`), leaving ample headroom for `EmbeddingsConfig` and `RunBundle` summary params.
+  - Added modular [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) registration (matching `cli/compute.py`), `--emit-bundle` / `--bundle-dvc-target` for remote `RunBundle` replay without bundling `shards/`, and allowlisted `ComputeJobSpec.passthrough_env_vars` (`{"HF_TOKEN"}`) for secret-free AWS Spot forwarding.
+- **Build-Time Spikes Marked (with explicit fallbacks):**
+  1. `braindecode` 2.x `LUNA`/`REVE` `from_pretrained` / `return_features=True` dict keys and variable-length `3 s` baseline vs. `30 s` window patch padding on live GPU (fallback: direct `hf_hub_download` + `safetensors.torch.load_file` + explicit right-padding and valid-patch mean pooling).
+  2. Remote `HF_TOKEN` passthrough on Colab Pro if a gated checkpoint is ever configured (both `LUNA` and `reve-base` are currently un-gated; gated checkpoints fail fast on Colab and direct to `aws_spot`/`local`).
+
+**Next step:** Run `/feature design-review P1-S08` or proceed to `/feature build P1-S08`.
+
+STATUS: EXIT 0 (276.1s)

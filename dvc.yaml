@@ -32,3 +32,23 @@ stages:
       - data/splits/deap
     outs:
       - data/baselines/deap
+  embed_eeg_luna:
+    cmd: uv run samav embed eeg deap --encoder luna --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/embeddings/_eeg_base.yaml
+      - configs/embeddings/eeg_luna.yaml
+      - src/samav/embeddings
+      - data/processed/deap/manifest.parquet
+      - data/processed/deap/signals
+    outs:
+      - data/embeddings/deap/eeg/luna
+  embed_eeg_reve:
+    cmd: uv run samav embed eeg deap --encoder reve --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/embeddings/_eeg_base.yaml
+      - configs/embeddings/eeg_reve.yaml
+      - src/samav/embeddings
+      - data/processed/deap/manifest.parquet
+      - data/processed/deap/signals
+    outs:
+      - data/embeddings/deap/eeg/reve

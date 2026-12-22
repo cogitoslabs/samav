@@ -734,7 +734,13 @@ class AwsSpotBackend:
                 git_sha=git_sha,
                 bundle_id=bundle_id,
             )
+            env_comment = (
+                f"# passthrough_env_vars: {', '.join(spec.passthrough_env_vars)}\n"
+                if spec.passthrough_env_vars
+                else ""
+            )
             rendered = (
+                f"{env_comment}"
                 f"# --- SKYPILOT_CONFIG ({profile.skypilot_mode}) ---\n"
                 f"{sky_cfg_yaml}\n"
                 f"# --- TASK YAML ({profile.profile_name}) ---\n"
@@ -828,6 +834,9 @@ class AwsSpotBackend:
                     f"{task_yaml}"
                 )
 
+                env_flags: tuple[str, ...] = tuple(
+                    tok for var in spec.passthrough_env_vars for tok in ("--env", var)
+                )
                 launch_name = f"samav-{spec.job_name[:20]}-{uuid.uuid4().hex[:6]}"
                 if profile.skypilot_mode == "managed_job":
                     launch_args: tuple[str, ...] = (
@@ -837,6 +846,7 @@ class AwsSpotBackend:
                         str(sky_cfg_path),
                         "-n",
                         launch_name,
+                        *env_flags,
                         "-y",
                         str(task_yaml_path),
                     )
@@ -847,6 +857,7 @@ class AwsSpotBackend:
                         str(sky_cfg_path),
                         "-c",
                         launch_name,
+                        *env_flags,
                         "-y",
                         *(("--retry-until-up",) if profile.spot_retry_until_up else ()),
                         "--idle-minutes-to-autostop",

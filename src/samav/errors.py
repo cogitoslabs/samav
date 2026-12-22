@@ -55,3 +55,7 @@ class BaselineError(SamavError):
 
 class ComputeError(SamavError):
     """Raised when ephemeral GPU compute orchestration, validation, or sync fails."""
+
+
+class EmbeddingError(SamavError):
+    """Raised when EEG foundation embedding extraction, checkpointing, or verification fails."""

@@ -1,0 +1,18 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S08"
+
+--- OUTPUT ---
+**Design rework verify — P1-S08: Design verified — ready for build.**
+
+- **Counts:** 9 `closed`, 0 `open`. All items D-1 to D-9 were already `accepted` and `closed` in [P1-S08.md](file:///E:/dev/samav/.sdlc/design_review/P1-S08.md). I made no edits to the review file.
+- **Spot-check:** I grepped [TS-P1-S08.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S08.md) for the changes behind several of those items. I did not re-read the full spec or run any tests.
+  - **D-3:** `dvc.yaml` now has per-encoder stages.
+  - **D-4:** Decision D-8 records the z-scoring risk.
+  - **D-5:** Spike S-1 is a gated GPU smoke step.
+  - **D-6:** The shared `_eeg_base.yaml` and the `MAX_RUN_PARAMS` drift test are both in the spec.
+  - **D-7:** Per-subject baseline `max_dim_std` and `baseline_window_centroid_cosine` checks are in.
+  - **D-2:** The MLflow import is limited to the tracking adapter.
+- **Not confirmed:** I did not re-check the CI smoke flags for D-1, or the resume validation for D-8 and the UI bound for D-9.
+
+The next step is `/feature build P1-S08`.
+
+STATUS: EXIT 0 (30.7s)

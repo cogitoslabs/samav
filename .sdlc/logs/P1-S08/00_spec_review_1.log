@@ -1,0 +1,23 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S08"
+
+--- OUTPUT ---
+Completed the critical review of `P1-S08` against live repository contracts (`P1-S03` canonical `.npz`/`manifest.parquet`, `P1-S07` `ComputeBackend`/`RunBundle` limits, `pyproject.toml`, `dvc.yaml`, CI, and `test_boundaries.py`) and upstream `LUNA`/`REVE` foundation model specifications. Writing the revised specification to `FS-P1-S08.md` and the review log to `.sdlc/spec_review/P1-S08.md` next.
+Completed the specification review for **P1-S08** (*Frozen EEG Foundation Embedding Caching*):
+
+- **Original Backlog Spec (unchanged):** [P1-S08.md](file:///E:/dev/samav/.specs/features/backlog/P1-S08.md)
+- **Revised Functional Spec:** [FS-P1-S08.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S08.md)
+- **Spec Review Log:** [P1-S08.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S08.md)
+
+### Summary of Gaps Found & Revisions Applied (`SPEC-1` – `SPEC-8`)
+1. **Safe Foundation Model Loader & Gated `REVE` Auth (`SPEC-1`, `high`):** Declared `braindecode`, `huggingface-hub`, `safetensors`, and `scipy` in `[project.optional-dependencies].gpu` ([pyproject.toml](file:///E:/dev/samav/pyproject.toml)); specified `safetensors` weight loading via `braindecode.models.{LUNA,REVE}` with `trust_remote_code=True` and `weights_only=False` forbidden; added pre-flight `HF_TOKEN` verification and strict non-persistence rules for gated `REVE`.
+2. **Torch-Free Protocol Boundary for Lean CPU CI (`SPEC-2`, `high`):** Defined `EEGEncoder` at a NumPy (`NDArray[np.float32]`) boundary so `base.py`, `eeg_mock.py`, `eeg_pipeline.py`, and `verifier.py` run in CPU CI without `torch` or `braindecode` installed, enforced by [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py).
+3. **Canonical `.npz` Selection & `30 s` Window vs. `3 s` Baseline Preprocessing (`SPEC-3`, `high`):** Replaced raw-adapter coupling and hardcoded `0:32` / `[0:384]` slices with dynamic selection (`channel_modalities == "eeg"`, `baseline_end_sample` from canonical `.npz`/`manifest.parquet`), deterministic `scipy.signal.resample_poly` (`256 Hz` LUNA, `200 Hz` REVE), `zscore_eps`-guarded segment-local normalization, and patch padding + valid-patch `mean` pooling into identical dimension $D$ (`256` LUNA Base, `512` REVE Base, `64` Mock).
+4. **Synthetic vs. Real Isolation & Dynamic Row Counts (`SPEC-4`, `high`):** Added `--synthetic` isolation (`data/synthetic/embeddings/...` vs. `data/embeddings/...`), path overrides, and manifest-derived expected row/key sets so 4-subject synthetic CI (`640` windows, `160` baselines) and full 32-subject DEAP (`5,120` windows, `1,280` baselines; `--strict-full`) both validate cleanly.
+5. **Live `P1-S07` `ComputeBackend` Integration (`SPEC-5`, `high`):** Specified dual atomic per-subject shards (`<sid>_windows.parquet`, `<sid>_baselines.parquet`, `<sid>.meta.json`), `$SAMAV_COLAB_CACHE_RO` input resolution (`mount_gdrive_ro=True` on non-synthetic Colab runs), `dvc_pull_targets` on `aws_spot`, exclusion of intermediate `shards/` from remote download tarballs, and logging only compact `embedding_audit.json` in `RunBundle.artifact_rel_paths` (staying under `max_bundle_bytes = 50 MiB`) while pushing Parquet directories via `dvc_targets`.
+6. **Data Contracts, Anti-Collapse Math, Concurrency & UI Caching (`SPEC-6` – `SPEC-8`, `med`/`low`):** Defined exact Parquet types/sort order, `manifest_sha256` drift checks, anti-collapse thresholds (`median_dim_std > 1e-4` and `0` constant-vector subjects), `EmbeddingError(SamavError)`, `.embed.lock`, `@st.cache_data` `lstat()` invalidation for 2D PCA on Page 6 (`06_eeg_embeddings.py`), 40-char lowercase hex SHA revision validation in `EmbeddingsConfig`, and aligned [dvc.yaml](file:///E:/dev/samav/dvc.yaml) and [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+
+### Deferred Decisions
+- **None** (`0` items marked `decision deferred to human`).
+- **Final Verdict:** `Ready to proceed`.
+
+STATUS: EXIT 0 (616.3s)

@@ -1,0 +1,15 @@
+defaults:
+  - _eeg_base
+  - _self_
+
+encoder_name: reve
+repo_id: brain-bzh/reve-base
+checkpoint_revision: "33841986f6cc1438d9dcdbca5a2137d60f6007d9"
+checkpoint_filename: model.safetensors
+positions_repo_id: brain-bzh/reve-positions
+positions_revision: "befa5b57a455b77cf302daf610c2e9ed8140bace"
+embedding_dim: 512
+target_sample_rate_hz: 200
+patch_size: 200
+model_embed_dim: 512
+batch_size: 16
