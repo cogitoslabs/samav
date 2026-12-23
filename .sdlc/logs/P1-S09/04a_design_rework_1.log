@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S09"
+
+--- OUTPUT ---
+Design rework for **P1-S09** is complete. All 7 open review items (`D-1`–`D-7`) were addressed in [TS-P1-S09.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S09.md), marked `accepted` (with `action status` left `open`) in [P1-S09.md](file:///E:/dev/samav/.sdlc/design_review/P1-S09.md), and logged as `Design Updated` (`2026-12-23`) in [changes.md](file:///E:/dev/samav/.guidelines/changes.md).
+
+### Summary of Updates
+- **D-1 (Numerical parity check):** Softened the "bit-accurate" claim in §1.1 D-1 and added a one-off float32 parity check (`max_abs_diff <= 1e-5` on seeded `30 s` and `3 s` inputs against upstream `normwear2.py` in an isolated scratch environment) to Spike S-1 (§2.2).
+- **D-2 (Config-driven synthetic checkpoint test):** Specified a reduced-config synthetic `model.safetensors` test using a shared `expected_normwear2_encoder_keys(cfg)` helper in §2.2, §5.2, and §8.1, asserting the production `246`-key count from config metadata offline and live `246`/`31` tensor loading in Spike S-1.
+- **D-3 (`expected_eeg_channels` default & precedence):** Preserved the live `default=32` on `expected_eeg_channels` in §1.1 D-3 and §4.1, scoping conflict validation to `modality == "eeg"` and defining `resolved_expected_channels` to return `expected_channels` directly for PPG (never falling back to `32`).
+- **D-4 (Partial last patch & `T < patch_size`):** Documented the `valid_patches = math.ceil(T / patch_size)` (`>= 1` guaranteed since `T >= 2`) rule in §5.3 and added a `2 <= T < patch_size` test case in §8.1.
+- **D-5 (Short-baseline bandpass edge transients):** Recorded the identical `0.5–8.0 Hz` order-2 `sosfiltfilt` filtering on `3 s` baselines and `30 s` windows as an accepted trade-off (for `P1-S10` subtraction consistency) in §1.1 D-10 and §5.1.
+- **D-6 (Checkpoint-pinned & mock constants):** Documented `RMSNorm`/`LayerNorm` `eps=1e-6`, `cls_fusion` placement, and `_PPG_MOCK_PROJECTION_SEED` as fixed checkpoint/domain-separation constants in §1.1 D-11 and §5.2.
+- **D-7 (Symmetric CLI cross-modality rejection):** Updated §6.2 and §8.1 so `_run_embed_command` enforces `MODALITY_ALLOWED_ENCODERS[modality]` symmetrically on both `samav embed eeg` (rejecting `normwear2`) and `samav embed ppg` (rejecting `luna`/`reve`), with tests for both directions.
+
+Next step: run `/feature design-rework-verify P1-S09` to verify the rework.
+
+STATUS: EXIT 0 (131.4s)

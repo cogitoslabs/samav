@@ -32,28 +32,38 @@ def validate_hf_token_if_required(cfg: EmbeddingsConfig) -> str | None:
     return token or None
 
 
-def validate_eeg_batch(
-    eeg_signals: NDArray[np.float32],
+def validate_signal_batch(
+    signals: NDArray[np.float32],
     channel_names: tuple[str, ...],
+    *,
+    modality_label: str = "signal",
 ) -> NDArray[np.float32]:
     """Validate shape (B, C, T), channel_names alignment, and finiteness."""
-    arr = np.asarray(eeg_signals, dtype=np.float32)
+    arr = np.asarray(signals, dtype=np.float32)
     if arr.ndim != 3:
-        msg = f"Expected 3D EEG array (B, C, T), got shape {arr.shape}"
+        msg = f"Expected 3D {modality_label} array (B, C, T), got shape {arr.shape}"
         raise EmbeddingError(msg)
     if arr.shape[0] < 1 or arr.shape[1] < 1 or arr.shape[2] < 2:
-        msg = f"EEG batch dimensions must be non-empty (T >= 2), got shape {arr.shape}"
+        msg = f"{modality_label} batch dimensions must be non-empty (T >= 2), got shape {arr.shape}"
         raise EmbeddingError(msg)
     if len(channel_names) != arr.shape[1]:
         msg = (
             f"channel_names length ({len(channel_names)}) must match "
-            f"EEG channel dimension ({arr.shape[1]})"
+            f"{modality_label} channel dimension ({arr.shape[1]})"
         )
         raise EmbeddingError(msg)
     if not np.all(np.isfinite(arr)):
-        msg = "EEG signal batch contains NaN or Inf values"
+        msg = f"{modality_label} signal batch contains NaN or Inf values"
         raise EmbeddingError(msg)
     return arr
+
+
+def validate_eeg_batch(
+    eeg_signals: NDArray[np.float32],
+    channel_names: tuple[str, ...],
+) -> NDArray[np.float32]:
+    """Validate EEG shape (B, C, T), channel_names alignment, and finiteness."""
+    return validate_signal_batch(eeg_signals, channel_names, modality_label="EEG")
 
 
 def segment_local_zscore(
@@ -108,12 +118,118 @@ def pad_to_patch_boundary(
     return np.ascontiguousarray(padded, dtype=np.float32), valid_patches
 
 
+def bandpass_sos_batch(
+    arr: NDArray[np.float32],
+    *,
+    sample_rate_hz: int,
+    low_hz: float,
+    high_hz: float,
+    order: int = 2,
+) -> NDArray[np.float32]:
+    """Apply segment-local zero-phase Butterworth SOS bandpass filter with short-segment guard."""
+    if sample_rate_hz <= 0:
+        msg = f"sample_rate_hz must be positive, got {sample_rate_hz}"
+        raise EmbeddingError(msg)
+    nyquist_hz = 0.5 * float(sample_rate_hz)
+    if not (0.0 < low_hz < high_hz < nyquist_hz):
+        msg = (
+            f"Invalid bandpass bounds ({low_hz}, {high_hz}) Hz for "
+            f"sample_rate_hz={sample_rate_hz} (Nyquist={nyquist_hz} Hz)"
+        )
+        raise EmbeddingError(msg)
+    if order < 1:
+        msg = f"bandpass order must be >= 1, got {order}"
+        raise EmbeddingError(msg)
+    if arr.ndim != 3 or not np.all(np.isfinite(arr)):
+        msg = "bandpass_sos_batch requires finite 3D input (B, C, T)"
+        raise EmbeddingError(msg)
+
+    n_samples = int(arr.shape[-1])
+    if n_samples < 4:
+        return np.ascontiguousarray(arr, dtype=np.float32)
+
+    from scipy.signal import butter, sosfiltfilt
+
+    sos = butter(
+        order,
+        [low_hz, high_hz],
+        btype="bandpass",
+        fs=float(sample_rate_hz),
+        output="sos",
+    )
+    default_padlen = 3 * (2 * int(sos.shape[0]) + 1)
+    padlen = min(default_padlen, n_samples - 2) if n_samples <= default_padlen else None
+    filtered = sosfiltfilt(
+        sos,
+        arr.astype(np.float64, copy=False),
+        axis=-1,
+        padlen=padlen,
+    )
+    out = np.ascontiguousarray(filtered, dtype=np.float32)
+    if not np.all(np.isfinite(out)):
+        msg = "bandpass_sos_batch produced non-finite values"
+        raise EmbeddingError(msg)
+    return out
+
+
+def expected_normwear2_encoder_keys(cfg: EmbeddingsConfig) -> frozenset[str]:
+    """Compute the exact expected encoder state-dict key set for a NormWear-2 config."""
+    if cfg.model_depth is None or cfg.model_fuse_freq is None or cfg.model_trainable_pe is None:
+        msg = (
+            "expected_normwear2_encoder_keys requires model_depth, model_fuse_freq, "
+            "and model_trainable_pe"
+        )
+        raise EmbeddingError(msg)
+    keys: set[str] = {
+        "patch_embed.0.weight",
+        "patch_embed.0.bias",
+        "pos_embed.pe",
+    }
+    if cfg.model_trainable_pe:
+        keys.add("pos_embed.trainable_pe")
+    if cfg.model_use_cls:
+        keys.add("cls_token")
+
+    depth = cfg.model_depth
+    fuse_freq = cfg.model_fuse_freq
+    block_linear_suffixes = (
+        "attn.qkv.weight",
+        "attn.qkv.bias",
+        "attn.proj.weight",
+        "attn.proj.bias",
+        "mlp.fc1.weight",
+        "mlp.fc1.bias",
+        "mlp.fc2.weight",
+        "mlp.fc2.bias",
+        "mlp.fc3.weight",
+        "mlp.fc3.bias",
+    )
+    for idx in range(depth):
+        prefix = f"encoder_blocks.{idx}.variate_encoder"
+        keys.add(f"{prefix}.norm1.weight")
+        keys.add(f"{prefix}.norm2.weight")
+        for suffix in block_linear_suffixes:
+            keys.add(f"{prefix}.{suffix}")
+
+        curr_layer = depth if idx == depth - 1 else idx
+        if curr_layer % fuse_freq == 0:
+            fprefix = f"encoder_blocks.{idx}.cls_fusion"
+            keys.add(f"{fprefix}.norm1.weight")
+            keys.add(f"{fprefix}.norm1.bias")
+            keys.add(f"{fprefix}.norm2.weight")
+            keys.add(f"{fprefix}.norm2.bias")
+            for suffix in block_linear_suffixes:
+                keys.add(f"{fprefix}.{suffix}")
+    return frozenset(keys)
+
+
 def load_safetensors_backbone(
     model: Any,
     weights_path: str,
     *,
     encoder_name: str,
     allowed_unexpected_keys: frozenset[str] = frozenset(),
+    allowed_unexpected_prefixes: tuple[str, ...] = (),
 ) -> None:
     """Load safetensors weights while rejecting any missing/unexpected non-head backbone key."""
     from safetensors.torch import load_file
@@ -126,7 +242,9 @@ def load_safetensors_backbone(
     unexpected_backbone = [
         key
         for key in incompatible.unexpected_keys
-        if not key.startswith(ALLOWED_HEAD_PREFIXES) and key not in allowed_unexpected_keys
+        if not key.startswith(ALLOWED_HEAD_PREFIXES)
+        and key not in allowed_unexpected_keys
+        and not key.startswith(allowed_unexpected_prefixes)
     ]
     if missing_backbone or unexpected_backbone:
         msg = (

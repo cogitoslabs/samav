@@ -1,6 +1,6 @@
 # Spec Review Action
 
-Critically reviews a feature specification for gaps, revises it to address them, and writes the updated spec to `.specs/features/FS/FS-[feature-name].md`.
+Critically reviews a feature specification for gaps, revises it to address them, and writes the updated spec to `.specs/features/FS/FS-[feature-name].md`. Also looks at Solution Specs to see if any enhancements can be done given the features implemented till now and learning from them.
 
 ## Inputs
 - Raw/input feature spec: `.specs/features/backlog/[feature-name].md`
@@ -34,3 +34,5 @@ Critically reviews a feature specification for gaps, revises it to address them,
    - Include a **Final Verdict**: `Ready to proceed` (no `decision deferred to human` rows) or `Paused — human review and approval required`.
    - Also record a brief note reminding reviewers that any contention or ambiguity is deferred to a human and stops the pipeline until approved.
 7. Summarize the gaps found, revisions applied, and any items marked `decision deferred to human` requiring human approval.
+8. Give the features implemented so far now, review Solution Specification to see if it can be enhanced based on learnings from the implementation so far. However, do not make any changes to Solution Specification document. Log the suggestions and ask for Human agent to review and approve.
+

@@ -1,0 +1,54 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build P1-S09"
+
+--- OUTPUT ---
+I have implemented the P1-S09 PPG embedding configs, schema invariants, shared modality engine, audited pure-PyTorch NormWear-2 backbone, PPG adapters, CLI extensions, DVC/CI updates, Workbench Page 7 UI, and test suites. Waiting for the initial Ruff and Mypy check (`task-88`) to finish before applying fixes and running the full test suite.
+root agent idle; waiting for 1 background task(s) to finish
+Ruff format and lint checks passed; waiting for `mypy` and `pytest` (`task-110`) to complete.
+`mypy` passed cleanly with zero issues across 127 source files. `pytest` is currently executing the full suite (`task-110`); waiting for completion notification.
+Waiting for the targeted PPG/EEG/UI/boundary test run (`task-122`) and CLI smoke checks + `dvc dag` (`task-124`) to finish.
+CLI smoke checks and `dvc dag` passed (`embed_ppg_normwear2` wired cleanly under `canonicalize_deap`). Waiting for the targeted pytest suite (`task-122`) to finish.
+`task-122` is nearly complete (26+ tests passed so far); waiting for completion.
+Implemented **P1-S09 (Frozen PPG Foundation Embedding Caching)** on branch `feat/P1-S09` and updated [.guidelines/changes.md](file:///E:/dev/samav/.guidelines/changes.md#L13) to `Build in Progress`.
+
+### Summary of Changes
+
+1. **PPG Configs & Schema ([schema.py](file:///E:/dev/samav/src/samav/config/schema.py)):**
+   - Added [\_ppg_base.yaml](file:///E:/dev/samav/configs/embeddings/_ppg_base.yaml), [ppg_normwear2.yaml](file:///E:/dev/samav/configs/embeddings/ppg_normwear2.yaml) (SHA-pinned `mosaic-laboratory/normwear2` @ `3d1281c9994140056edfbbdedab57f2e6493dfaa`, `model.safetensors`, `64 Hz`, `patch_size: 16`, `0.5–8.0 Hz` order-2 bandpass, `D=768`), and [ppg_mock.yaml](file:///E:/dev/samav/configs/embeddings/ppg_mock.yaml) (`D=64`, `128 Hz`, pure NumPy).
+   - Expanded `EncoderName` (`"normwear2"`), added `EmbeddingModality` (`"eeg" | "ppg"`) and `MODALITY_ALLOWED_ENCODERS`, added `expected_channels` + `resolved_expected_channels` (preserving `expected_eeg_channels=32` without leaking into PPG configs), bandpass Nyquist validation, and NormWear-2 architecture invariants.
+
+2. **Shared Modality Engine & PPG Adapters (`src/samav/embeddings/`):**
+   - Updated [base.py](file:///E:/dev/samav/src/samav/embeddings/base.py) with `PPGEncoder`, `SignalEncoder`, `create_ppg_encoder()`, `create_encoder()`, and backward-compatible `compute_encoder_config_hash()` (keeps the exact 16-key P1-S08 digest for EEG configs; appends bandpass & NormWear-2 keys when configured).
+   - Updated [\_adapter_utils.py](file:///E:/dev/samav/src/samav/embeddings/_adapter_utils.py) with `validate_signal_batch()`, `bandpass_sos_batch()` (SOS Butterworth with short-segment `padlen` clamping), `expected_normwear2_encoder_keys()`, and `allowed_unexpected_prefixes` on `load_safetensors_backbone()`.
+   - Added audited pure-PyTorch encoder backbone [\_normwear2_backbone.py](file:///E:/dev/samav/src/samav/embeddings/_normwear2_backbone.py) (zero `transformers`, zero `trust_remote_code`; `nn.RMSNorm` variate encoder + `nn.LayerNorm` `cls_fusion` on blocks `(0, 2, 4, 6, 8, 10, 11)` matching the 246 encoder tensors; `TYPE_CHECKING` `_ModuleBase` stub for strict mypy without `# type: ignore`).
+   - Added [ppg_normwear2.py](file:///E:/dev/samav/src/samav/embeddings/ppg_normwear2.py) (lazy `torch`/`huggingface_hub`/`safetensors`/`scipy`) and pure-NumPy [ppg_mock.py](file:///E:/dev/samav/src/samav/embeddings/ppg_mock.py) (distinct seed `0x5A4D5050`).
+   - Generalized [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py), [job_spec.py](file:///E:/dev/samav/src/samav/embeddings/job_spec.py) (`DVC_REGISTERED_MODALITY_ENCODERS`), and [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py) (`evaluate_embeddings` / `verify_embeddings` aliases) while preserving all P1-S08 public APIs; added [ppg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/ppg_pipeline.py) and updated [\_\_init\_\_.py](file:///E:/dev/samav/src/samav/embeddings/__init__.py).
+
+3. **CLI, DVC & CI:**
+   - Refactored [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) around `_run_embed_command()` adding `samav embed ppg <dataset>` with full option parity, symmetric `(modality, encoder)` validation, and modality-aware `samav embed verify` (defaults `--encoder` to `luna` for `eeg`, `normwear2` for `ppg`).
+   - Added `embed_ppg_normwear2` stage to [dvc.yaml](file:///E:/dev/samav/dvc.yaml) and offline PPG synthetic + remote dry-run smoke checks to [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+
+4. **Workbench Page 7 UI:**
+   - Added [ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py), [07_ppg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/07_ppg_embeddings.py) (namespaced `ppg_embed_*` state, `width="stretch"`, `alt=` descriptions on Plotly charts/dataframe, interactive 2D PCA colored by `subject_id` / `arousal_bin` / `quadrant`), and updated [app.py](file:///E:/dev/samav/src/samav/ui/app.py).
+
+5. **Tests:**
+   - Extended [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) (forbidding `transformers` across `embeddings/*.py`, adding `ppg_mock` and `ppg_pipeline` to torch/scipy-free AST & subprocess checks).
+   - Added [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py) and [test_ui_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ui_ppg_embeddings.py).
+
+### Verification Results
+
+- **Formatting, Lint & Types:** `uv run ruff format --check .` passed (`126 files`), `uv run ruff check .` passed, `uv run mypy` passed (`127 source files`, 0 errors).
+- **Targeted Suites:** `test_ppg_embeddings.py`, `test_ui_ppg_embeddings.py`, `test_boundaries.py`, `test_eeg_embeddings.py`, and `test_ui_eeg_embeddings.py` — **32 passed, 1 skipped** (`test_normwear2_backbone_safetensors_offline` skipped locally because `torch` is not installed in the CPU venv). `test_bandpass_sos_batch_segments_and_guards` passed.
+- **Full Suite (prior to the 1-line `read_dvc_declared_outputs(REPO_ROOT)` fix in `test_ppg_embeddings.py`):** **288 passed, 3 skipped**, 2 failed:
+  - `test_ppg_cli_dvc_and_param_budget` — fixed (`REPO_ROOT` instead of `REPO_ROOT / "dvc.yaml"`) and now passes.
+  - `test_ui_classical_baselines_renders_and_runs` — unrelated pre-existing Page 4 test timed out at `180s` under local CPU load.
+- **CLI & DVC Smoke Checks:**
+  - `uv run samav embed ppg deap --encoder mock --synthetic --backend local --skip-cloud --skip-dvc` — **PASS** (`640/640` windows, `160/160` baselines, `0/0` NaN/Inf, `0` collapsed subjects, `113.4 win/s`).
+  - `uv run samav embed verify deap --modality ppg --encoder mock --synthetic --skip-dvc` — **PASS**.
+  - `--backend colab --dry-run` and `--backend aws_spot --dry-run` for `normwear2` — exit `0` with shard-free `output_rel_paths` and `data/embeddings/deap/ppg/normwear2` DVC target.
+  - `uv run dvc dag` — renders `embed_ppg_normwear2` cleanly under `canonicalize_deap`.
+
+### Remaining / Notes
+- **Spike S-1 (GPU-only):** Live `mosaic-laboratory/normwear2` (`3d1281c9994140056edfbbdedab57f2e6493dfaa`) `model.safetensors` loading (all `246` encoder keys / `31` ignored MAE keys), float32 numerical parity check against upstream, and full DEAP PPG extraction (`5,120` windows / `1,280` baselines) still need to be executed on Colab Pro or AWS Spot GPU with `--extra gpu`.
+- Nothing has been committed yet. Let me know if you want to proceed to `/feature test P1-S09`, re-run the isolated Page 4 baseline test, or commit these changes.
+
+STATUS: EXIT 0 (1781.2s)

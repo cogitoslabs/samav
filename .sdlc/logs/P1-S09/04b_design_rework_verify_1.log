@@ -1,0 +1,23 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S09"
+
+--- OUTPUT ---
+All seven items are addressed. I'll close them in the review file.
+Design rework for P1-S09 is verified: all 7 review items are closed and none remain open. I checked each fix by reading the matching text in `TS-P1-S09.md`. The TS file isn't tracked in git yet, so there was no diff to read.
+
+| Item | What the TS now says |
+| :--- | :--- |
+| D-1 | Spike S-1 runs a one-off check against the upstream reference, with `max_abs_diff <= 1e-5`. The "bit-accurate" wording is softened. |
+| D-2 | CI tests use a reduced config. A shared `expected_normwear2_encoder_keys(cfg)` helper builds the expected key set, and the 246 key count is checked from config metadata only. |
+| D-3 | `expected_eeg_channels` stays at 32. `resolved_expected_channels` ignores it for PPG, and the conflict check applies only to EEG. |
+| D-4 | `valid_patches = ceil(T / patch_size)`, so at least one patch is guaranteed. A short-segment test is added. |
+| D-5 | Decision D-10 records that baselines and windows are filtered identically and the edge transients are accepted. |
+| D-6 | Decision D-11 records the norm `eps` and `cls_fusion` rule as constants pinned to the checkpoint. |
+| D-7 | `samav embed eeg` now rejects `normwear2` through `MODALITY_ALLOWED_ENCODERS`. |
+
+In [P1-S09.md](file:///E:/dev/samav/.sdlc/design_review/P1-S09.md) I set the action status of all seven rows to `closed` and changed the verdict to "Design verified — ready for build". The D-* IDs and table columns are unchanged.
+
+Counts: 7 closed, 0 open.
+
+**Design verified — ready for build**
+
+STATUS: EXIT 0 (39.5s)

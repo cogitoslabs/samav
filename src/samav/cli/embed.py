@@ -23,9 +23,11 @@ from samav.config.loader import (
     resolve_skip_cloud,
 )
 from samav.config.schema import (
+    MODALITY_ALLOWED_ENCODERS,
     SAFE_IDENTIFIER_PATTERN,
     ComputeBackendName,
     DatasetConfig,
+    EmbeddingModality,
     EmbeddingsConfig,
     EncoderName,
     GpuType,
@@ -46,15 +48,24 @@ from samav.embeddings.eeg_pipeline import (
 from samav.embeddings.job_spec import (
     build_remote_eeg_job_spec as build_remote_eeg_job_spec,
 )
-from samav.embeddings.verifier import verify_eeg_embeddings
+from samav.embeddings.job_spec import build_remote_embedding_job_spec
+from samav.embeddings.ppg_pipeline import (
+    PpgEmbeddingRequest,
+    run_ppg_embedding_pipeline,
+)
+from samav.embeddings.verifier import verify_embeddings
 from samav.errors import EmbeddingError, SamavError
 
 embed_app = typer.Typer(
-    help="Frozen EEG foundation model embedding extraction and verification.",
+    help="Frozen EEG & PPG foundation model embedding extraction and verification.",
     no_args_is_help=True,
 )
 _console = Console()
 _SAFE_ID_RE: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
+_DEFAULT_ENCODER_BY_MODALITY: Final[dict[EmbeddingModality, EncoderName]] = {
+    "eeg": "luna",
+    "ppg": "normwear2",
+}
 
 
 def _resolve_repo_root() -> Path:
@@ -64,9 +75,20 @@ def _resolve_repo_root() -> Path:
     return Path(__file__).resolve().parents[3]
 
 
+def _validate_modality_encoder(modality: EmbeddingModality, encoder: EncoderName) -> None:
+    allowed = MODALITY_ALLOWED_ENCODERS[modality]
+    if encoder not in allowed:
+        msg = (
+            f"Encoder {encoder!r} is not supported for modality {modality!r}; "
+            f"choose one of: {', '.join(sorted(allowed))}"
+        )
+        raise EmbeddingError(msg)
+
+
 def _load_embed_config(
     *,
     dataset: str,
+    modality: EmbeddingModality,
     encoder: EncoderName,
     config_dir: Path | None,
     overrides: list[str] | None,
@@ -76,6 +98,7 @@ def _load_embed_config(
     if not _SAFE_ID_RE.fullmatch(dataset):
         msg = f"Invalid dataset name {dataset!r}"
         raise EmbeddingError(msg)
+    _validate_modality_encoder(modality, encoder)
     resolved_dir = config_dir if config_dir is not None else resolve_default_config_dir()
     extra_overrides = list(overrides or ())
     if not any(ov.startswith("compute=") for ov in extra_overrides):
@@ -84,7 +107,7 @@ def _load_embed_config(
             extra_overrides.insert(0, f"compute={default_compute}")
         elif backend == "colab":
             extra_overrides.insert(0, "compute=colab_gpu")
-    ov_list = [f"dataset={dataset}", f"embeddings=eeg_{encoder}", *extra_overrides]
+    ov_list = [f"dataset={dataset}", f"embeddings={modality}_{encoder}", *extra_overrides]
     cfg = load_config(ConfigLoadRequest(config_dir=resolved_dir, overrides=tuple(ov_list)))
     if cfg.dataset is None:
         msg = "SamavConfig.dataset is required"
@@ -147,9 +170,9 @@ def _render_audit_table(report: EmbeddingAuditReport, *, title: str) -> None:
         _console.print(f"[red]ERROR:[/red] {err}")
 
 
-def _render_submit_table(result: ComputeSubmitResult) -> None:
+def _render_submit_table(result: ComputeSubmitResult, *, modality: EmbeddingModality) -> None:
     status_style = "bold green" if result.exit_code == 0 else "bold red"
-    table = Table(title=f"EEG Embedding Remote Job ({result.backend})")
+    table = Table(title=f"{modality.upper()} Embedding Remote Job ({result.backend})")
     table.add_column("Field", style="cyan")
     table.add_column("Value")
     table.add_row("Job Name", result.job_name)
@@ -180,6 +203,249 @@ def _validate_bundle_dvc_targets(raw_targets: list[str] | None) -> tuple[str, ..
             raise EmbeddingError(msg)
         validated.append(clean)
     return tuple(validated)
+
+
+def _run_embed_command(
+    *,
+    modality: EmbeddingModality,
+    dataset: str,
+    encoder: EncoderName,
+    backend: ComputeBackendName,
+    gpu: GpuType | None,
+    export_notebook: bool,
+    out_dir: Path | None,
+    gdrive_root: Path | None,
+    sync_mode: NotebookSyncMode | None,
+    rclone_remote: str | None,
+    output_mode: NotebookOutputMode | None,
+    embed_source: bool | None,
+    no_auto_disconnect: bool,
+    synthetic: bool,
+    force: bool,
+    dry_run: bool,
+    skip_cloud: bool,
+    skip_dvc: bool,
+    strict_full: bool,
+    emit_bundle: bool,
+    bundle_dvc_target: list[str] | None,
+    reported_backend: ComputeBackendName | None,
+    reported_profile: str | None,
+    data_dir: Path | None,
+    processed_dir: Path | None,
+    embeddings_dir: Path | None,
+    config_dir: Path | None,
+    override: list[str] | None,
+) -> None:
+    """Shared implementation for `samav embed eeg` and `samav embed ppg`."""
+    modality_label = modality.upper()
+    try:
+        cfg, dataset_cfg, emb_cfg = _load_embed_config(
+            dataset=dataset,
+            modality=modality,
+            encoder=encoder,
+            config_dir=config_dir,
+            overrides=override,
+            backend=backend,
+            gpu=gpu,
+        )
+        validate_hf_token_if_required(emb_cfg)
+        effective_skip_cloud = resolve_skip_cloud(skip_cloud)
+        repo_root = _resolve_repo_root()
+        eff_data_dir = (data_dir if data_dir is not None else cfg.paths.data_dir).resolve()
+
+        if export_notebook and backend != "colab":
+            msg = "--export-notebook requires --backend colab"
+            raise EmbeddingError(msg)
+
+        if backend in {"colab", "aws_spot"}:
+            spec = build_remote_embedding_job_spec(
+                cfg=cfg,
+                dataset_cfg=dataset_cfg,
+                emb_cfg=emb_cfg,
+                backend=backend,
+                gpu_type=gpu,
+                synthetic=synthetic,
+                force=force,
+                skip_cloud=effective_skip_cloud,
+                skip_dvc=skip_dvc,
+            )
+            if export_notebook:
+                eff_cfg = cfg.model_copy(
+                    update={"paths": cfg.paths.model_copy(update={"data_dir": eff_data_dir})}
+                )
+                eff_sync_mode: NotebookSyncMode = (
+                    sync_mode if sync_mode is not None else ("rclone" if rclone_remote else "none")
+                )
+                eff_output_mode: NotebookOutputMode = (
+                    output_mode
+                    if output_mode is not None
+                    else ("drive" if eff_sync_mode == "rclone" else "download")
+                )
+                eff_embed_source: bool = (
+                    embed_source if embed_source is not None else (eff_sync_mode != "rclone")
+                )
+                nb_res = export_colab_notebook(
+                    spec,
+                    config=eff_cfg,
+                    repo_root=repo_root,
+                    out_dir=out_dir,
+                    gdrive_root=gdrive_root,
+                    sync_mode=eff_sync_mode,
+                    rclone_remote=rclone_remote,
+                    output_mode=eff_output_mode,
+                    embed_source=eff_embed_source,
+                    auto_disconnect=not no_auto_disconnect,
+                    dry_run=dry_run,
+                )
+                mode = "DRY RUN" if nb_res.dry_run else "EXPORTED"
+                _console.print(
+                    f"Notebook Export [{mode}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
+                    f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded} "
+                    f"auto_disconnect={nb_res.auto_disconnect}"
+                )
+                _console.print(f"  Notebook:  {nb_res.notebook_path}")
+                if nb_res.bootstrap_path is not None:
+                    _console.print(f"  Bootstrap: {nb_res.bootstrap_path}")
+                _console.print(f"  Archive:   {nb_res.archive_path}")
+                _console.print(f"  Manifest:  {nb_res.manifest_path}")
+                if nb_res.uploaded_via_rclone and nb_res.rclone_remote is not None:
+                    _console.print(
+                        f"  rclone:   uploaded to {nb_res.rclone_remote} "
+                        f"({nb_res.gdrive_remote_dir})"
+                    )
+                elif nb_res.copied_to_gdrive and nb_res.gdrive_mount_dir is not None:
+                    _console.print(f"  Drive:    {nb_res.gdrive_mount_dir} (copied)")
+                elif nb_res.output_mode == "drive":
+                    _console.print(
+                        f"  Drive:    {nb_res.gdrive_remote_dir} (Colab-account Drive output)"
+                    )
+                if nb_res.rclone_hint and not nb_res.uploaded_via_rclone:
+                    _console.print(f"  rclone:   {' '.join(nb_res.rclone_hint)}", markup=False)
+                for warn in nb_res.warnings:
+                    _console.print(f"[yellow]WARN:[/yellow] {warn}")
+                if not nb_res.dry_run:
+                    if nb_res.uploaded_via_rclone and nb_res.rclone_remote is not None:
+                        _console.print(
+                            f"Next: open {nb_res.notebook_path.name} from Google Drive on "
+                            f"colab.google.com, select {nb_res.gpu_type} GPU, and Run All.\n"
+                            f"Then pull & import automatically:\n"
+                            f"  uv run samav compute import-bundle --job-id {nb_res.job_id} "
+                            f"--rclone-remote {nb_res.rclone_remote}"
+                        )
+                    else:
+                        _console.print(
+                            f"Next: on colab.google.com (under your Colab account), upload "
+                            f"{nb_res.notebook_path.name}, select {nb_res.gpu_type} GPU, "
+                            f"and Run All.\nThen import the downloaded samav_out.tar.gz:\n"
+                            f"  uv run samav compute import-bundle <path-to-samav_out.tar.gz> "
+                            f"--manifest {nb_res.manifest_path}"
+                        )
+                raise typer.Exit(code=0)
+            runner = get_compute_backend(
+                cfg,
+                profile=spec.profile,
+                repo_root=repo_root,
+                data_dir=eff_data_dir,
+            )
+            result = runner.submit(spec, dry_run=dry_run)
+            _render_submit_table(result, modality=modality)
+            raise typer.Exit(code=result.exit_code)
+
+        if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
+            msg = f"Invalid --reported-profile value {reported_profile!r}"
+            raise EmbeddingError(msg)
+        validated_dvc_targets = _validate_bundle_dvc_targets(bundle_dvc_target)
+
+        if dry_run:
+            eff_proc = resolve_processed_dir(
+                data_dir=eff_data_dir,
+                dataset_cfg=dataset_cfg,
+                synthetic=synthetic,
+                override_dir=processed_dir,
+            )
+            eff_out = resolve_embeddings_dir(
+                data_dir=eff_data_dir,
+                dataset_cfg=dataset_cfg,
+                embeddings_cfg=emb_cfg,
+                synthetic=synthetic,
+                override_dir=embeddings_dir,
+            )
+            manifest_exists = (eff_proc / "manifest.parquet").is_file()
+            is_symlink_out = eff_out.is_symlink()
+            table = Table(title=f"{modality_label} Embedding Dry-Run Plan (local)")
+            table.add_column("Field", style="cyan")
+            table.add_column("Value")
+            table.add_row("Dataset / Encoder", f"{dataset_cfg.name} / {emb_cfg.encoder_name}")
+            table.add_row(
+                "Repo / Revision",
+                f"{emb_cfg.repo_id or '-'} / {emb_cfg.checkpoint_revision or '-'}",
+            )
+            table.add_row(
+                "Dim / Target SR", f"D={emb_cfg.embedding_dim} @ {emb_cfg.target_sample_rate_hz} Hz"
+            )
+            table.add_row("Processed Dir", str(eff_proc))
+            table.add_row("Manifest Exists", str(manifest_exists))
+            table.add_row("Output Dir", str(eff_out))
+            table.add_row("Synthetic / Force", f"{synthetic} / {force}")
+            _console.print(table)
+            if is_symlink_out:
+                msg = f"Refusing symlink embeddings directory: {eff_out}"
+                raise EmbeddingError(msg)
+            if not manifest_exists:
+                msg = f"Canonical manifest.parquet not found: {eff_proc / 'manifest.parquet'}"
+                raise EmbeddingError(msg)
+            raise typer.Exit(code=0)
+
+        if modality == "ppg":
+            report = run_ppg_embedding_pipeline(
+                PpgEmbeddingRequest(
+                    config=cfg,
+                    synthetic=synthetic,
+                    force=force,
+                    skip_cloud=effective_skip_cloud,
+                    skip_dvc=skip_dvc,
+                    strict_full=strict_full,
+                    backend="local",
+                    reported_backend=reported_backend,
+                    reported_profile=reported_profile,
+                    data_dir=eff_data_dir,
+                    processed_dir=processed_dir,
+                    embeddings_dir=embeddings_dir,
+                    repo_root=repo_root,
+                    emit_run_bundle=emit_bundle,
+                    bundle_dvc_targets=validated_dvc_targets,
+                )
+            )
+        else:
+            report = run_eeg_embedding_pipeline(
+                EegEmbeddingRequest(
+                    config=cfg,
+                    synthetic=synthetic,
+                    force=force,
+                    skip_cloud=effective_skip_cloud,
+                    skip_dvc=skip_dvc,
+                    strict_full=strict_full,
+                    backend="local",
+                    reported_backend=reported_backend,
+                    reported_profile=reported_profile,
+                    data_dir=eff_data_dir,
+                    processed_dir=processed_dir,
+                    embeddings_dir=embeddings_dir,
+                    repo_root=repo_root,
+                    emit_run_bundle=emit_bundle,
+                    bundle_dvc_targets=validated_dvc_targets,
+                )
+            )
+        _render_audit_table(
+            report,
+            title=f"{modality_label} Embedding Extraction ({dataset_cfg.name}/{encoder})",
+        )
+        raise typer.Exit(code=0 if report.passed else 1)
+    except typer.Exit:
+        raise
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from exc
 
 
 @embed_app.command("eeg")
@@ -309,204 +575,211 @@ def embed_eeg_cmd(
     ] = None,
 ) -> None:
     """Extract and cache frozen EEG foundation embeddings for windows and pre-trial baselines."""
-    try:
-        cfg, dataset_cfg, emb_cfg = _load_embed_config(
-            dataset=dataset,
-            encoder=encoder,
-            config_dir=config_dir,
-            overrides=override,
-            backend=backend,
-            gpu=gpu,
-        )
-        validate_hf_token_if_required(emb_cfg)
-        effective_skip_cloud = resolve_skip_cloud(skip_cloud)
-        repo_root = _resolve_repo_root()
-        eff_data_dir = (data_dir if data_dir is not None else cfg.paths.data_dir).resolve()
+    _run_embed_command(
+        modality="eeg",
+        dataset=dataset,
+        encoder=encoder,
+        backend=backend,
+        gpu=gpu,
+        export_notebook=export_notebook,
+        out_dir=out_dir,
+        gdrive_root=gdrive_root,
+        sync_mode=sync_mode,
+        rclone_remote=rclone_remote,
+        output_mode=output_mode,
+        embed_source=embed_source,
+        no_auto_disconnect=no_auto_disconnect,
+        synthetic=synthetic,
+        force=force,
+        dry_run=dry_run,
+        skip_cloud=skip_cloud,
+        skip_dvc=skip_dvc,
+        strict_full=strict_full,
+        emit_bundle=emit_bundle,
+        bundle_dvc_target=bundle_dvc_target,
+        reported_backend=reported_backend,
+        reported_profile=reported_profile,
+        data_dir=data_dir,
+        processed_dir=processed_dir,
+        embeddings_dir=embeddings_dir,
+        config_dir=config_dir,
+        override=override,
+    )
 
-        if export_notebook and backend != "colab":
-            msg = "--export-notebook requires --backend colab"
-            raise EmbeddingError(msg)
 
-        if backend in {"colab", "aws_spot"}:
-            spec = build_remote_eeg_job_spec(
-                cfg=cfg,
-                dataset_cfg=dataset_cfg,
-                emb_cfg=emb_cfg,
-                backend=backend,
-                gpu_type=gpu,
-                synthetic=synthetic,
-                force=force,
-                skip_cloud=effective_skip_cloud,
-                skip_dvc=skip_dvc,
-            )
-            if export_notebook:
-                eff_cfg = cfg.model_copy(
-                    update={"paths": cfg.paths.model_copy(update={"data_dir": eff_data_dir})}
-                )
-                eff_sync_mode: NotebookSyncMode = (
-                    sync_mode if sync_mode is not None else ("rclone" if rclone_remote else "none")
-                )
-                eff_output_mode: NotebookOutputMode = (
-                    output_mode
-                    if output_mode is not None
-                    else ("drive" if eff_sync_mode == "rclone" else "download")
-                )
-                eff_embed_source: bool = (
-                    embed_source if embed_source is not None else (eff_sync_mode != "rclone")
-                )
-                nb_res = export_colab_notebook(
-                    spec,
-                    config=eff_cfg,
-                    repo_root=repo_root,
-                    out_dir=out_dir,
-                    gdrive_root=gdrive_root,
-                    sync_mode=eff_sync_mode,
-                    rclone_remote=rclone_remote,
-                    output_mode=eff_output_mode,
-                    embed_source=eff_embed_source,
-                    auto_disconnect=not no_auto_disconnect,
-                    dry_run=dry_run,
-                )
-                mode = "DRY RUN" if nb_res.dry_run else "EXPORTED"
-                _console.print(
-                    f"Notebook Export [{mode}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
-                    f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded} "
-                    f"auto_disconnect={nb_res.auto_disconnect}"
-                )
-                _console.print(f"  Notebook:  {nb_res.notebook_path}")
-                if nb_res.bootstrap_path is not None:
-                    _console.print(f"  Bootstrap: {nb_res.bootstrap_path}")
-                _console.print(f"  Archive:   {nb_res.archive_path}")
-                _console.print(f"  Manifest:  {nb_res.manifest_path}")
-                if nb_res.uploaded_via_rclone and nb_res.rclone_remote is not None:
-                    _console.print(
-                        f"  rclone:   uploaded to {nb_res.rclone_remote} "
-                        f"({nb_res.gdrive_remote_dir})"
-                    )
-                elif nb_res.copied_to_gdrive and nb_res.gdrive_mount_dir is not None:
-                    _console.print(f"  Drive:    {nb_res.gdrive_mount_dir} (copied)")
-                elif nb_res.output_mode == "drive":
-                    _console.print(
-                        f"  Drive:    {nb_res.gdrive_remote_dir} (Colab-account Drive output)"
-                    )
-                if nb_res.rclone_hint and not nb_res.uploaded_via_rclone:
-                    _console.print(f"  rclone:   {' '.join(nb_res.rclone_hint)}", markup=False)
-                for warn in nb_res.warnings:
-                    _console.print(f"[yellow]WARN:[/yellow] {warn}")
-                if not nb_res.dry_run:
-                    if nb_res.uploaded_via_rclone and nb_res.rclone_remote is not None:
-                        _console.print(
-                            f"Next: open {nb_res.notebook_path.name} from Google Drive on "
-                            f"colab.google.com, select {nb_res.gpu_type} GPU, and Run All.\n"
-                            f"Then pull & import automatically:\n"
-                            f"  uv run samav compute import-bundle --job-id {nb_res.job_id} "
-                            f"--rclone-remote {nb_res.rclone_remote}"
-                        )
-                    else:
-                        _console.print(
-                            f"Next: on colab.google.com (under your Colab account), upload "
-                            f"{nb_res.notebook_path.name}, select {nb_res.gpu_type} GPU, "
-                            f"and Run All.\nThen import the downloaded samav_out.tar.gz:\n"
-                            f"  uv run samav compute import-bundle <path-to-samav_out.tar.gz> "
-                            f"--manifest {nb_res.manifest_path}"
-                        )
-                raise typer.Exit(code=0)
-            runner = get_compute_backend(
-                cfg,
-                profile=spec.profile,
-                repo_root=repo_root,
-                data_dir=eff_data_dir,
-            )
-            result = runner.submit(spec, dry_run=dry_run)
-            _render_submit_table(result)
-            raise typer.Exit(code=result.exit_code)
-
-        if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
-            msg = f"Invalid --reported-profile value {reported_profile!r}"
-            raise EmbeddingError(msg)
-        validated_dvc_targets = _validate_bundle_dvc_targets(bundle_dvc_target)
-
-        if dry_run:
-            eff_proc = resolve_processed_dir(
-                data_dir=eff_data_dir,
-                dataset_cfg=dataset_cfg,
-                synthetic=synthetic,
-                override_dir=processed_dir,
-            )
-            eff_out = resolve_embeddings_dir(
-                data_dir=eff_data_dir,
-                dataset_cfg=dataset_cfg,
-                embeddings_cfg=emb_cfg,
-                synthetic=synthetic,
-                override_dir=embeddings_dir,
-            )
-            manifest_exists = (eff_proc / "manifest.parquet").is_file()
-            is_symlink_out = eff_out.is_symlink()
-            table = Table(title="EEG Embedding Dry-Run Plan (local)")
-            table.add_column("Field", style="cyan")
-            table.add_column("Value")
-            table.add_row("Dataset / Encoder", f"{dataset_cfg.name} / {emb_cfg.encoder_name}")
-            table.add_row(
-                "Repo / Revision",
-                f"{emb_cfg.repo_id or '-'} / {emb_cfg.checkpoint_revision or '-'}",
-            )
-            table.add_row(
-                "Dim / Target SR", f"D={emb_cfg.embedding_dim} @ {emb_cfg.target_sample_rate_hz} Hz"
-            )
-            table.add_row("Processed Dir", str(eff_proc))
-            table.add_row("Manifest Exists", str(manifest_exists))
-            table.add_row("Output Dir", str(eff_out))
-            table.add_row("Synthetic / Force", f"{synthetic} / {force}")
-            _console.print(table)
-            if is_symlink_out:
-                msg = f"Refusing symlink embeddings directory: {eff_out}"
-                raise EmbeddingError(msg)
-            if not manifest_exists:
-                msg = f"Canonical manifest.parquet not found: {eff_proc / 'manifest.parquet'}"
-                raise EmbeddingError(msg)
-            raise typer.Exit(code=0)
-
-        report = run_eeg_embedding_pipeline(
-            EegEmbeddingRequest(
-                config=cfg,
-                synthetic=synthetic,
-                force=force,
-                skip_cloud=effective_skip_cloud,
-                skip_dvc=skip_dvc,
-                strict_full=strict_full,
-                backend="local",
-                reported_backend=reported_backend,
-                reported_profile=reported_profile,
-                data_dir=eff_data_dir,
-                processed_dir=processed_dir,
-                embeddings_dir=embeddings_dir,
-                repo_root=repo_root,
-                emit_run_bundle=emit_bundle,
-                bundle_dvc_targets=validated_dvc_targets,
-            )
-        )
-        _render_audit_table(
-            report, title=f"EEG Embedding Extraction ({dataset_cfg.name}/{encoder})"
-        )
-        raise typer.Exit(code=0 if report.passed else 1)
-    except typer.Exit:
-        raise
-    except SamavError as exc:
-        _console.print(f"[red]ERROR:[/red] {exc}")
-        raise typer.Exit(code=1) from exc
+@embed_app.command("ppg")
+def embed_ppg_cmd(
+    dataset: Annotated[str, typer.Argument(help="Dataset name (e.g. deap).")],
+    encoder: Annotated[
+        EncoderName,
+        typer.Option("--encoder", help="PPG encoder: normwear2 or mock."),
+    ] = "normwear2",
+    backend: Annotated[
+        ComputeBackendName,
+        typer.Option("--backend", help="Compute backend: local, colab, or aws_spot."),
+    ] = "local",
+    gpu: Annotated[
+        GpuType | None,
+        typer.Option("--gpu", help="Optional GPU override for remote backend (e.g. L4, T4)."),
+    ] = None,
+    export_notebook: Annotated[
+        bool,
+        typer.Option(
+            "--export-notebook",
+            help="Export a 1-cell Colab Web runner notebook instead of invoking colab CLI.",
+        ),
+    ] = False,
+    out_dir: Annotated[
+        Path | None,
+        typer.Option("--out-dir", help="Local output folder when using --export-notebook."),
+    ] = None,
+    gdrive_root: Annotated[
+        Path | None,
+        typer.Option("--gdrive-root", help="Override local Google Drive 'My Drive' mount path."),
+    ] = None,
+    sync_mode: Annotated[
+        NotebookSyncMode | None,
+        typer.Option("--sync-mode", help="Transport: none, rclone, auto, or mount."),
+    ] = None,
+    rclone_remote: Annotated[
+        str | None,
+        typer.Option(
+            "--rclone-remote",
+            help="rclone remote for Colab account (e.g. colab_gdrive:); implies rclone sync.",
+        ),
+    ] = None,
+    output_mode: Annotated[
+        NotebookOutputMode | None,
+        typer.Option(
+            "--output-mode",
+            help="Output mode: download (browser) or drive (auto-selected for rclone).",
+        ),
+    ] = None,
+    embed_source: Annotated[
+        bool | None,
+        typer.Option(
+            "--embed-source/--no-embed-source",
+            help="Embed source+bootstrap in .ipynb (defaults to off for rclone, on otherwise).",
+        ),
+    ] = None,
+    no_auto_disconnect: Annotated[
+        bool,
+        typer.Option("--no-auto-disconnect", help="Keep Colab Web runtime alive after job exit."),
+    ] = False,
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Use isolated synthetic processed/embeddings paths."),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Ignore existing subject shards and recompute all."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Render job spec or validate local inputs without writing."),
+    ] = False,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip MLflow logging and cloud replay."),
+    ] = False,
+    skip_dvc: Annotated[
+        bool,
+        typer.Option("--skip-dvc", help="Skip DVC status checks and remote DVC targets."),
+    ] = False,
+    strict_full: Annotated[
+        bool,
+        typer.Option("--strict-full", help="Require full dataset subject/window/baseline counts."),
+    ] = False,
+    emit_bundle: Annotated[
+        bool,
+        typer.Option("--emit-bundle", help="Write RunBundle JSON for remote post-flight sync."),
+    ] = False,
+    bundle_dvc_target: Annotated[
+        list[str] | None,
+        typer.Option("--bundle-dvc-target", help="DVC target to record inside emitted RunBundle."),
+    ] = None,
+    reported_backend: Annotated[
+        ComputeBackendName | None,
+        typer.Option(
+            "--reported-backend",
+            help="Originating backend name recorded in audit/RunBundle provenance.",
+        ),
+    ] = None,
+    reported_profile: Annotated[
+        str | None,
+        typer.Option(
+            "--reported-profile",
+            help="Originating compute profile recorded in RunBundle provenance.",
+        ),
+    ] = None,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override SAMAV data directory."),
+    ] = None,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Override canonical processed dataset directory."),
+    ] = None,
+    embeddings_dir: Annotated[
+        Path | None,
+        typer.Option("--embeddings-dir", help="Override embeddings output directory."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configs directory."),
+    ] = None,
+    override: Annotated[
+        list[str] | None,
+        typer.Option("-o", "--override", help="Additional Hydra KEY=VAL override."),
+    ] = None,
+) -> None:
+    """Extract and cache frozen PPG foundation embeddings for windows and pre-trial baselines."""
+    _run_embed_command(
+        modality="ppg",
+        dataset=dataset,
+        encoder=encoder,
+        backend=backend,
+        gpu=gpu,
+        export_notebook=export_notebook,
+        out_dir=out_dir,
+        gdrive_root=gdrive_root,
+        sync_mode=sync_mode,
+        rclone_remote=rclone_remote,
+        output_mode=output_mode,
+        embed_source=embed_source,
+        no_auto_disconnect=no_auto_disconnect,
+        synthetic=synthetic,
+        force=force,
+        dry_run=dry_run,
+        skip_cloud=skip_cloud,
+        skip_dvc=skip_dvc,
+        strict_full=strict_full,
+        emit_bundle=emit_bundle,
+        bundle_dvc_target=bundle_dvc_target,
+        reported_backend=reported_backend,
+        reported_profile=reported_profile,
+        data_dir=data_dir,
+        processed_dir=processed_dir,
+        embeddings_dir=embeddings_dir,
+        config_dir=config_dir,
+        override=override,
+    )
 
 
 @embed_app.command("verify")
 def embed_verify_cmd(
     dataset: Annotated[str, typer.Argument(help="Dataset name (e.g. deap).")],
     modality: Annotated[
-        Literal["eeg"],
-        typer.Option("--modality", help="Signal modality (currently: eeg)."),
+        EmbeddingModality,
+        typer.Option("--modality", help="Signal modality: eeg or ppg."),
     ] = "eeg",
     encoder: Annotated[
-        EncoderName,
-        typer.Option("--encoder", help="EEG encoder: luna, reve, or mock."),
-    ] = "luna",
+        EncoderName | None,
+        typer.Option(
+            "--encoder",
+            help="Encoder name (defaults to 'luna' for eeg, 'normwear2' for ppg).",
+        ),
+    ] = None,
     synthetic: Annotated[
         bool,
         typer.Option("--synthetic", help="Verify isolated synthetic embeddings directory."),
@@ -540,12 +813,16 @@ def embed_verify_cmd(
         typer.Option("--format", help="Output format: text or json."),
     ] = "text",
 ) -> None:
-    """Read-only verification of cached EEG embeddings integrity, alignment, and collapse."""
-    del modality
+    """Read-only verification of cached EEG/PPG embeddings integrity, alignment, and collapse."""
+    resolved_encoder: EncoderName = (
+        encoder if encoder is not None else _DEFAULT_ENCODER_BY_MODALITY[modality]
+    )
+    modality_label = modality.upper()
     try:
         cfg, dataset_cfg, emb_cfg = _load_embed_config(
             dataset=dataset,
-            encoder=encoder,
+            modality=modality,
+            encoder=resolved_encoder,
             config_dir=config_dir,
             overrides=None,
         )
@@ -563,7 +840,7 @@ def embed_verify_cmd(
             synthetic=synthetic,
             override_dir=embeddings_dir,
         )
-        result: EmbeddingVerificationResult = verify_eeg_embeddings(
+        result: EmbeddingVerificationResult = verify_embeddings(
             embeddings_dir=eff_emb,
             processed_dir=eff_proc,
             dataset_cfg=dataset_cfg,
@@ -577,7 +854,8 @@ def embed_verify_cmd(
         elif result.audit_report is not None:
             _render_audit_table(
                 result.audit_report,
-                title=f"EEG Embedding Verification ({dataset_cfg.name}/{encoder})",
+                title=f"{modality_label} Embedding Verification "
+                f"({dataset_cfg.name}/{resolved_encoder})",
             )
         else:
             status_style = "bold green" if result.passed else "bold red"

@@ -1,0 +1,8 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review S1-P09"
+
+--- OUTPUT ---
+Missing backlog spec: `.specs/features/backlog/S1-P09.md` does not exist (per [spec-review.md](file:///E:/dev/samav/.agents/skills/feature/actions/spec-review.md#L11), stopping here).
+
+Did you mean [P1-S09.md](file:///E:/dev/samav/.specs/features/backlog/P1-S09.md)? Confirm if you'd like me to proceed with `spec-review P1-S09`.
+
+STATUS: EXIT 0 (51.9s)

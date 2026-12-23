@@ -1,0 +1,25 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test-rework P1-S09"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Applied the timeout fix to [test_ui_classical_baselines.py](file:///E:/dev/samav/tests/test_ui_classical_baselines.py#L35-L36) (raising `default_timeout` from `180` to `300` for the sole failing row `T-20` in [P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md)).
+
+`uv run ruff format --check .`, `uv run ruff check .`, and `uv run mypy` passed (127 source files). The full `uv run pytest` suite is running in the background; I'll report back as soon as it finishes.
+`test-rework` for **P1-S09** is complete and the full quality gate is green.
+
+### Failure Identified
+- **T-20 (`fail`)** in [P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md): full `uv run pytest` exited `1` solely because pre-existing P1-S06 test `tests/test_ui_classical_baselines.py::test_ui_classical_baselines_renders_and_runs` timed out at `default_timeout=180` (it took `136.36s` even in isolation). Zero P1-S09 failures and zero lint/type errors.
+
+### Fix Applied
+- [test_ui_classical_baselines.py](file:///E:/dev/samav/tests/test_ui_classical_baselines.py#L35-L36): raised `AppTest.from_file(..., default_timeout=180)` to `default_timeout=300` with a brief comment explaining the headroom needed for the 27 classical baseline runs under full-suite load. No assertions weakened, no tests skipped, and no network calls added.
+
+### Verification Results
+- `uv run ruff format --check .` — exit `0` (`126 files already formatted`)
+- `uv run ruff check .` — exit `0` (`All checks passed!`)
+- `uv run mypy` — exit `0` (`Success: no issues found in 127 source files`)
+- `uv run pytest` — exit `0` (`291 passed, 3 skipped, 1 warning in 494.84s (0:08:14)`)
+  - Pre-existing skips/warning unchanged (`torch` unavailable in CPU env for `test_normwear2_backbone_safetensors_offline`, 2 Windows unprivileged symlink tests, and 1 SQLAlchemy `SADeprecationWarning` inside `mlflow`).
+
+Ready for `/feature test-rework-verify P1-S09`. Note: [P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md) was left untouched for the verify step, and no files were committed.
+
+STATUS: EXIT 0 (569.9s)

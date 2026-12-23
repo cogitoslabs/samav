@@ -10,3 +10,4 @@
 | P1-S06 | Classical EEG & Peripheral Baselines | Completed | 2026-12-21 |
 | P1-S07 | Hybrid Ephemeral GPU Compute Setup (Colab + AWS Spot) | Completed | 2026-12-21 |
 | P1-S08 | Frozen EEG Foundation Embedding Caching | Completed | 2026-12-23 |
+| P1-S09 | Frozen PPG Foundation Embedding Caching | Build in Progress | 2026-12-23 |
