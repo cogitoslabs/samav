@@ -103,9 +103,36 @@ uv sync --frozen --extra gpu --group ui --group mlops
 #### Remote GPU Prerequisites (Colab Pro / AWS Spot)
 
 Complete **Section 1** of [Doc-P1-S07.md](file:///E:/dev/samav/docs/Doc-P1-S07.md) once for your chosen backend:
-- **Colab Pro:** `google-colab-cli` authenticated (`colab usage`) and canonical DEAP data synced to Google Drive (`compute.gdrive_cache_dir`, default `/content/drive/MyDrive/samav_cache`).
+- **Colab Pro:** `google-colab-cli` authenticated (`colab usage`) and canonical DEAP data uploaded to Google Drive (see **Google Drive Cache Upload** below).
 - **AWS Spot (live runs):** Run from **WSL2 Ubuntu** (`wsl -d Ubuntu`, never bare `wsl` if `docker-desktop` is default) with `UV_PROJECT_ENVIRONMENT="$HOME/.venvs/samav"` so Linux and Windows do not overwrite `.venv/` or `.terraform/` on the same checkout. Authenticate AWS and apply the `dev` control plane once so `AwsSpotBackend` auto-resolves Terraform outputs.
 - **MLflow sync (optional for live runs):** Commands below without `--skip-cloud` replay results to `http://127.0.0.1:5000` immediately after remote completion (`.env` is not auto-loaded). Either keep `samav control-plane tunnel --env dev` open in another terminal, or pass `--skip-cloud` (if the tunnel is closed, replay warns and queues locally).
+
+#### Google Drive Cache Upload (Colab Pro, Non-Synthetic)
+
+Run the idempotent cross-platform helper script [sync_gdrive_cache.py](file:///E:/dev/samav/scripts/sync_gdrive_cache.py) (auto-detects Google Drive for Desktop `My Drive`, falls back to `rclone`, excludes `.staging-*` / `*.tmp`, verifies SHA-256 on repeat runs, and enforces the `4 GiB` Colab staging cap):
+
+```powershell
+# Preview exact source, destination, file count, and size (no writes)
+uv run python scripts/sync_gdrive_cache.py --dry-run
+
+# Sync canonical DEAP cache (~1.22 GiB) into MyDrive/samav_cache/processed/deap/
+uv run python scripts/sync_gdrive_cache.py
+```
+
+*(If Google Drive for Desktop is not mounted — **or is signed into a different Google account than Colab** — pass `--mode rclone --rclone-remote colab_gdrive:` using a dedicated `rclone` remote authenticated to your Colab account; see [Doc-P1-S07.md](Doc-P1-S07.md#web-ui-fallback-no-colab-cli) for one-time `rclone` OAuth setup. If Drive for Desktop is used, wait for it to finish uploading in the background before launching Colab. If you use a non-default Drive folder, pass `--gdrive-cache-dir /content/drive/MyDrive/<parent>` and matching `-o compute.gdrive_cache_dir=...`.)*
+
+Expected layout on Google Drive:
+
+```text
+MyDrive/samav_cache/processed/deap/
+├── manifest.parquet
+├── audit_report.json
+└── signals/
+    ├── s01.npz
+    └── ... (through s32.npz)
+```
+
+*(Alternatively, `MyDrive/samav_cache/deap/` is also accepted. If `gdrive_cache_dir` is missing or empty on Colab, `ColabBackend` fails fast before running `uv sync --frozen --extra gpu`.)*
 
 ### 2. Offline Mock Smoke Test (CI / Local CPU)
 
@@ -128,62 +155,170 @@ uv run samav embed verify deap --modality eeg --encoder mock --synthetic --skip-
 
 Re-running step 3 skips all 4 subjects (`4 (0/4)` under `Subjects (comp/skip)`) because dual subject shards match the active `encoder_config_hash` and `manifest_sha256`. Pass `--force` to recompute all shards.
 
-### 3. Extracting Frozen EEG Embeddings on Colab Pro
+### 3. End-to-End Runbook (a): Google Colab
 
-Always render the dry-run job spec first (works 100% offline with no cloud credentials or GPU spend):
+> **Prerequisites (one-time):** Canonical DEAP data (`data/processed/deap/`, 34 files, `~1.22 GiB`) staged on your **Colab** account's Google Drive at `MyDrive/samav_cache/processed/deap/` (see **Google Drive Cache Upload** above — use `--mode rclone --rclone-remote colab_gdrive:` if Drive for Desktop uses a different Google account).
+>
+> **Important:** `--backend colab --synthetic` is intentionally rejected so you do not provision a GPU for synthetic data. If you override `embeddings.requires_hf_token=true`, Colab also fails fast — use `--backend aws_spot` or `--backend local`.
+
+#### Path (a-1): Colab Web UI via `rclone` *(Recommended when `colab new --gpu L4` returns HTTP 503)*
+
+1. **One-time `rclone` setup:** Create a dedicated remote named `colab_gdrive:` signed into your **Colab** Google account with your own Desktop OAuth Client ID (see [Doc-P1-S07.md](Doc-P1-S07.md#web-ui-fallback-no-colab-cli)). Verify with `rclone lsd colab_gdrive:`.
+2. **Start the MLflow SSM tunnel** *(in a separate WSL2 Ubuntu terminal; optional if you pass `--skip-cloud`)*:
+   ```bash
+   uv run samav control-plane tunnel --env dev
+   ```
+3. **Export & upload the clean job folder** *(Windows PowerShell or POSIX; swaps `luna` ↔ `reve`)*:
+   ```powershell
+   uv run samav embed eeg deap --encoder luna --backend colab --gpu L4 --export-notebook --rclone-remote colab_gdrive:
+   ```
+   Uploads `run_<job_id>.ipynb`, `samav_bootstrap.py`, `samav_src.tar.gz`, and `export_manifest.json` to `colab_gdrive:samav_jobs/<job_id>/` (implies `--sync-mode rclone`, `--output-mode drive`, `--no-embed-source`, and `AUTO_DISCONNECT=True`).
+4. **Run on `colab.google.com`:**
+   - Open `run_<job_id>.ipynb` from Google Drive (signed into your Colab account).
+   - **Runtime → Change runtime type → L4 GPU**, then **Run All**.
+   - Reads `processed/deap/` read-only from `MyDrive/samav_cache/`, writes `samav_out.tar.gz` to `MyDrive/samav_jobs/<job_id>/` (even on failure), flushes Drive, and disconnects automatically.
+5. **Pull, extract, and replay into MLflow** *(omit `--job-id` to auto-select the latest export, or pass an 8-char suffix like `--job-id dc0ac171`)*:
+   ```powershell
+   uv run samav compute import-bundle --rclone-remote colab_gdrive:
+   ```
+   *(If the MLflow tunnel was closed, the bundle stays queued locally — open the tunnel and run `uv run samav compute sync`.)*
+6. **Verify full DEAP counts & all 5 gates (strict read-only):**
+   ```powershell
+   uv run samav embed verify deap --modality eeg --encoder luna --strict-full
+   ```
+7. **Lock & push the new embeddings to DVC S3** *(do **NOT** run `dvc pull --force` — that deletes unsaved local embeddings!)*:
+   ```powershell
+   # Pass -f to skip interactive confirmation after stage deps changed; hashes 1.28 GiB signals/ so allow ~1-2 min
+   uv run --no-sync dvc commit -f embed_eeg_luna
+   uv run --no-sync dvc push -- data/embeddings/deap/eeg/luna
+   ```
+   *(When both `luna` and `reve` are done, run `dvc commit -f embed_eeg_luna embed_eeg_reve` and `dvc push -- data/embeddings/deap/eeg/luna data/embeddings/deap/eeg/reve`, then commit the updated `dvc.lock` in git.)*
+
+*(No-`rclone` fallback: omit `--rclone-remote`, upload the self-contained `.ipynb` in the browser, right-click `/content/samav_out.tar.gz` in the left **Files** sidebar → **Download**, press Enter to disconnect, and run `uv run samav compute import-bundle <path-to-samav_out.tar.gz> --manifest data/compute/exports/<job_id>/export_manifest.json`.)*
+
+#### Path (a-2): Direct `google-colab-cli` *(when `colab new --gpu L4` or `T4` has capacity)*
+
+1. **Pre-flight & dry-run (0 CUs):**
+   ```powershell
+   uv run samav compute check --backend colab
+   uv run samav embed eeg deap --encoder luna --backend colab --dry-run
+   ```
+2. **Start the MLflow SSM tunnel** *(optional; or append `--skip-cloud`)*:
+   ```bash
+   uv run samav control-plane tunnel --env dev
+   ```
+3. **Run live extraction from an interactive terminal** *(required for per-session Drive OAuth consent)*:
+   ```powershell
+   uv run samav embed eeg deap --encoder luna --backend colab
+   # Swap --encoder luna for --encoder reve, or add --gpu T4 if L4 returns HTTP 503
+   ```
+   Automatically stages Drive RO (`4 GiB` cap at `/tmp/samav_cache_ro`), downloads merged Parquet + `embedding_audit.json` (never `shards/`), stops the Colab VM, and replays metrics/params/audit JSON into MLflow (`samav-embeddings`).
+4. **Verify, commit to `dvc.lock`, and push to S3:**
+   ```powershell
+   uv run samav embed verify deap --modality eeg --encoder luna --strict-full
+   uv run --no-sync dvc commit -f embed_eeg_luna
+   uv run --no-sync dvc push -- data/embeddings/deap/eeg/luna
+   ```
+
+---
+
+### 4. End-to-End Runbooks (b) & (c): AWS Spot
+
+**Dry-run (all OSes, including native Windows PowerShell, `$0` spent):**
 
 ```powershell
-# Dry-run: inspects remote command, Drive RO mount, and shard-free output paths
-uv run samav embed eeg deap --encoder luna --backend colab --dry-run
-
-# Override Drive cache folder if different from /content/drive/MyDrive/samav_cache
-uv run samav embed eeg deap --encoder luna --backend colab --dry-run -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
-```
-
-Run live extraction on Colab Pro from an **interactive terminal** (required for per-session Google Drive OAuth approval). Keep the `dev` MLflow tunnel open, or append `--skip-cloud`:
-
-```powershell
-# With MLflow tunnel open (replays metrics, params, tags, resolved_config.yaml, and audit JSON)
-uv run samav embed eeg deap --encoder luna --backend colab
-
-# Without MLflow tunnel
-uv run samav embed eeg deap --encoder luna --backend colab --skip-cloud
-```
-
-Swap `--encoder luna` for `--encoder reve` to cache 512-d REVE embeddings.
-
-What happens automatically:
-1. Sets `mount_gdrive_ro=True` so `ColabBackend` stages a read-only (`0o444`/`0o555`, capped at `4 GiB`) copy of `gdrive_cache_dir` at `/tmp/samav_cache_ro` and sets `SAMAV_COLAB_CACHE_RO`. The worker resolves `processed/deap` from there.
-2. Runs `uv run --frozen --extra gpu samav embed eeg deap --encoder luna --backend local --skip-cloud --skip-dvc --emit-bundle --reported-backend colab --reported-profile colab_gpu --bundle-dvc-target data/embeddings/deap/eeg/luna`.
-3. Downloads **only** `window_embeddings.parquet`, `baseline_embeddings.parquet`, and `embedding_audit.json` (intermediate `shards/` are excluded) plus `data/compute/` (`run_bundle.json`, `bootstrap.log`).
-4. Auto-stops the Colab GPU, replays scalar metrics, params (`emb_encoder`, `emb_dim`, `emb_target_sr_hz`, `emb_pooling`, `emb_manifest_sha256`), tags, `resolved_config.yaml` (under artifact path `config`), and `embedding_audit.json` to `dev` MLflow (`samav-embeddings`), and pushes `data/embeddings/deap/eeg/luna` to the `dev` DVC S3 remote (unless `--skip-dvc`).
-
-> **Note:** `--backend colab --synthetic` is intentionally rejected so you do not provision a GPU for synthetic data. If you override `embeddings.requires_hf_token=true`, Colab also fails fast — use `--backend aws_spot` or `--backend local`.
-
-### 4. Extracting Frozen EEG Embeddings on AWS Spot
-
-**Dry-run (all OSes, including native Windows PowerShell):** `--dry-run` runs 100% offline without `sky` or Terraform outputs (using built-in placeholder bucket/KMS values when Terraform outputs are absent):
-
-```powershell
-# Prints SkyPilot config + task YAML (verifies shards/ excluded & dvc pull target)
 uv run samav embed eeg deap --encoder luna --backend aws_spot --dry-run
 ```
 
-**Live run (WSL2 Ubuntu, Linux, or macOS only — requires `sky` and AWS auth):** Keep the `dev` MLflow tunnel open, or append `--skip-cloud`:
+> **Live runs MUST execute from WSL2 Ubuntu / Linux / macOS** (`wsl -d Ubuntu`, with `UV_PROJECT_ENVIRONMENT="$HOME/.venvs/samav"` in `~/.bashrc` so WSL never touches Windows `.venv/`). Always invoke SkyPilot via **`uv run sky`** on Ubuntu (bare `sky` can launch `/usr/games/sky` from `beneath-a-steel-sky`).
+>
+> **Worker `dvc pull` prerequisites:** `data/processed/deap` must already be pushed to your `dev` DVC S3 remote (`dvc.lock` holds its MD5 hash). `AwsSpotBackend` bundles `dvc.lock`, sets `dvc config --local core.no_scm true`, points the local remote to `s3://${SAMAV_MLOPS_BUCKET}/dvc-cache` (with `sse=aws:kms` and `sse_kms_key_id="${SAMAV_KMS_KEY_ARN}"`), and pulls `data/processed/deap` automatically.
+
+#### Runbook (b): AWS Spot with `ephemeral_cluster` *(Recommended for short jobs)*
+
+No controller VM cost, no `skypilot-v1` `PassRole` hop, faster startup, and direct live logs.
+
+1. **One-time host checks (WSL2 Ubuntu):**
+   ```bash
+   aws sts get-caller-identity
+   uv run samav compute check --backend aws_spot --env dev
+   # Confirm zero lingering active Spot requests consuming your 4.0-vCPU L-3819A6DF quota:
+   aws ec2 describe-spot-instance-requests --region us-east-1 --filters Name=state,Values=open,active --output table
+   ```
+2. **Start the MLflow SSM tunnel** *(separate WSL2 terminal; optional if you pass `--skip-cloud`)*:
+   ```bash
+   uv run samav control-plane tunnel --env dev
+   ```
+3. **Run live extraction (`spot_gpu.yaml` cap: `$1.00/hr`, tries `L4` / `A10G` / `T4`):**
+   ```bash
+   uv run samav embed eeg deap --encoder luna --backend aws_spot -o compute.skypilot_mode=ephemeral_cluster
+   # Swap --encoder luna for --encoder reve
+   ```
+   Downloads merged outputs (never `shards/`) + `data/compute/` (`run_bundle.json`, `bootstrap.log`) from KMS-encrypted S3, tears down the Spot VM (`autostop: 10 min`, `down: true`), and replays MLflow (`samav-embeddings`).
+   *(If a run fails mid-way, tear down immediately with `uv run sky down -y <cluster-name>` or `uv run samav compute down --backend aws_spot --all`.)*
+4. **Verify, commit to `dvc.lock`, and push to S3:**
+   ```bash
+   uv run samav embed verify deap --modality eeg --encoder luna --strict-full
+   uv run --no-sync dvc commit -f embed_eeg_luna
+   uv run --no-sync dvc push -- data/embeddings/deap/eeg/luna
+   ```
+   *(If MLflow tunnel was closed during step 3, open it and run `uv run samav compute sync`.)*
+5. **Confirm zero active cloud resources:**
+   ```bash
+   uv run sky status
+   aws ec2 describe-spot-instance-requests --region us-east-1 --filters Name=state,Values=open,active --output table
+   ```
+
+#### Runbook (c): AWS Spot with `managed_job` *(Multi-hour runs with preemption recovery)*
+
+Uses a lightweight On-Demand `m6i.xlarge` controller (`sky-jobs-controller-*`) that retries across AZs/instance types automatically.
+
+1. **One-time IAM setup (WSL2 Ubuntu):** Attach Terraform's PassRole policy to `skypilot-v1` and verify with `iam:PassedToService=ec2.amazonaws.com` (see [Doc-P1-S07.md](Doc-P1-S07.md#one-time-managed_job-iam-setup-skypilot-v1-controller-role)):
+   ```bash
+   POLICY_ARN=$(terraform -chdir=infra/envs/dev output -raw spot_worker_passrole_policy_arn)
+   aws iam attach-role-policy --role-name skypilot-v1 --policy-arn "$POLICY_ARN"
+   ```
+2. **Check Spot quota (`L-3819A6DF`):** Default is **`4.0` vCPUs** (`1x` `g4dn`/`g5`/`g6.xlarge`). Cancel any stale `active` Spot requests first — or request an increase to `8+` vCPUs in AWS Service Quotas so retries do not stall in `PENDING` with `MaxSpotInstanceCountExceeded`.
+   ```bash
+   aws service-quotas get-service-quota --region us-east-1 --service-code ec2 --quota-code L-3819A6DF --query Quota.[QuotaName,Value] --output text
+   aws ec2 describe-spot-instance-requests --region us-east-1 --filters Name=state,Values=open,active --output table
+   ```
+3. **Start the MLflow SSM tunnel** *(separate WSL2 terminal; optional if you pass `--skip-cloud`)*:
+   ```bash
+   uv run samav control-plane tunnel --env dev
+   ```
+4. **Launch the managed job** *(no `-o` needed — `managed_job` is the default in `spot_gpu.yaml`; `AwsSpotBackend` auto-stages temp files under `~/.cache/samav/tmp` to prevent WSL2 `EXDEV`)*:
+   ```bash
+   uv run samav embed eeg deap --encoder luna --backend aws_spot
+   ```
+5. **Monitor if needed (separate WSL2 terminal):**
+   ```bash
+   uv run sky jobs queue
+   uv run sky jobs logs --no-follow 1               # worker output
+   uv run sky jobs logs --controller --no-follow 1  # provisioning / retry errors
+   ```
+   *(If stuck in `PENDING`, cancel & tear down the controller to stop billing: `uv run sky jobs cancel -y 1 && uv run sky down -y <controller-name>`.)*
+6. **Verify, commit to `dvc.lock`, and push to S3:**
+   ```bash
+   uv run samav embed verify deap --modality eeg --encoder luna --strict-full
+   uv run --no-sync dvc commit -f embed_eeg_luna
+   uv run --no-sync dvc push -- data/embeddings/deap/eeg/luna
+   ```
+7. **Confirm controller & Spot requests are clean:**
+   ```bash
+   uv run sky jobs queue
+   uv run sky status
+   ```
+
+> **Gated checkpoints (`requires_hf_token=true`):** Both default models are currently `gated: false`. If you override to a gated repo, export `HF_TOKEN` locally — `src/samav/cli/embed.py` validates it even during `--dry-run`, and `AwsSpotBackend` forwards it in memory via SkyPilot `secrets:` / `--secret HF_TOKEN` without writing the value to `task.yaml`, logs, or `run_bundle.json`.
+
+**Manual local `dvc pull` (fresh machine only — NEVER overwrite unsaved local embeddings):**
 
 ```bash
-# Ephemeral cluster mode (recommended — no skypilot-v1 iam:PassRole setup required)
-uv run samav embed eeg deap --encoder luna --backend aws_spot -o compute.skypilot_mode=ephemeral_cluster
-uv run samav embed eeg deap --encoder reve --backend aws_spot -o compute.skypilot_mode=ephemeral_cluster
-
-# Default managed_job mode (requires spot_worker_passrole_policy_arn attached to skypilot-v1)
-uv run samav embed eeg deap --encoder luna --backend aws_spot
+# Fetch already-locked data/embeddings from S3 (requires --group mlops and .dvc/config.local)
+uv run --no-sync dvc pull -- data/processed/deap
+uv run --no-sync dvc pull -- data/embeddings/deap/eeg/luna
 ```
-
-What happens automatically:
-- Worker pulls canonical inputs via `uv run --frozen --group mlops dvc pull -- data/processed/deap`.
-- Uploads merged outputs (never `shards/`) plus `data/compute/` (`run_bundle.json`, `bootstrap.log`) to the KMS-encrypted S3 bucket, tears down Spot resources on exit (`autostop: 10 min`, `down: true`), downloads locally, replays MLflow (`samav-embeddings`: metrics, params, tags, `resolved_config.yaml` under `config`, and `embedding_audit.json`), and pushes to DVC S3.
-- If a custom config sets `requires_hf_token=true`, the CLI (`src/samav/cli/embed.py`) runs `validate_hf_token_if_required()` **even during `--dry-run`**, and `AwsSpotBackend.submit()` also validates `spec.passthrough_env_vars` before live launch. The token is forwarded in memory via SkyPilot `secrets:` / `--secret HF_TOKEN` without writing the value to `task.yaml`, logs, or `run_bundle.json`.
 
 ### 5. Extracting Locally with `[gpu]` Extras (and DVC Repro)
 
@@ -295,6 +430,7 @@ Page 6 does not expose `--strict-full`, `--format json`, `--emit-bundle` / `--bu
 | `Encoder '...' requires HF_TOKEN` | Custom gated repo configured without `HF_TOKEN` exported (checked even on `--dry-run` in the CLI). | Accept license on HuggingFace Hub and export `HF_TOKEN` in your shell before running. |
 | `mount_gdrive_ro=true requires an interactive terminal` | Live non-synthetic Colab run launched with non-interactive `stdin`. | Run directly in an interactive terminal so you can approve Drive OAuth. |
 | `Colab non-synthetic EEG extraction requires compute.gdrive_cache_dir` | `compute.gdrive_cache_dir` overridden to `null`. | Pass `-o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache`. |
+| `Google Drive cache directory not found or invalid` / `is empty` | `gdrive_cache_dir` does not exist on Drive, is a symlink, or contains zero files (checked before `uv sync --extra gpu`). | Upload `data/processed/deap/` (excluding `.staging-*`) to `MyDrive/samav_cache/processed/deap/` or override `-o compute.gdrive_cache_dir=/content/drive/MyDrive/<dir>`. |
 | `In-process local extraction is disabled for encoder 'luna'` (Page 6) | `[gpu]` extras are not installed **and** Streamlit blocks in-process GPU loads. | Install `--extra gpu` and run the printed CLI command, or switch Backend to `colab`/`aws_spot`. |
 | `In-process local extraction is restricted to 'mock' in the Workbench UI.` (Page 6) | `[gpu]` extras **are** installed, but Streamlit intentionally restricts local in-process extraction to `mock`. | Run the printed `uv run --frozen --extra gpu samav embed eeg ...` command in a terminal, or switch Backend to `colab`/`aws_spot`. |
 | `Canonical manifest.parquet not found` (local `--dry-run`) | Canonical DEAP data not generated/staged at the resolved path. | Run `uv run samav data run deap --synthetic --subjects 4 --skip-cloud` (synthetic) or sync/pull `data/processed/deap` (real), or pass `--processed-dir`. |
@@ -304,6 +440,8 @@ Page 6 does not expose `--strict-full`, `--format json`, `--emit-bundle` / `--bu
 | `checkpoint backbone mismatch: missing=...` (`luna`/`reve`) | Downloaded `.safetensors` keys do not match Braindecode architecture (outside allowed head prefixes `head.`, `final_layer.`, `classifier.`, `fc.`). | Verify pinned `checkpoint_revision` and Braindecode compatibility (see Limitations). |
 | `channel coordinate lookup failed for unmapped channels` / `positions.json missing coordinates` | Dataset EEG channel names do not match standard 10–20 lookup table (`luna`) or `positions.json` (`reve`). | Check `channel_names` in canonical `.npz` (case-insensitive matching is used). |
 | `DVC status` reports `skipped` or `unavailable` | Expected when `--skip-dvc` or `--synthetic` is set, or `dvc` CLI is not installed (`--group mlops`). | Install `--group mlops` if checking real cache DVC status. |
+| `Can't remove the following unsaved files` (`dvc pull`) | Local embeddings exist on disk but haven't been committed into `dvc.lock` / pushed yet. | **Do NOT run `dvc pull --force`** (deletes your embeddings!). Run `uv run --no-sync dvc commit -f embed_eeg_luna` then `uv run --no-sync dvc push -- data/embeddings/deap/eeg/luna`. |
+| `dvc commit` hangs or says `Unable to acquire lock` | Still hashing `1.28 GiB` `data/processed/deap/signals/` deps (takes 1–2 min on Windows), or waiting at an interactive `[y/n]` confirmation prompt. | Answer `y` if prompted (or pass `-f` next time) and wait for hashing to complete; never kill it mid-write unless confirmed stuck. |
 | Active `.embed.lock` error | Another extraction process is running in the same output directory (or stale lock not yet expired). | Wait for the active job to finish; stale locks expire automatically after `stale_lock_ttl_seconds` (`3600s`). |
 | `test_verifier_rejects_symlinked_parquet` skipped on Windows | Unprivileged Windows hosts disallow symlink creation. | Expected on Windows; symlink guards execute in Linux CI (`ubuntu-latest`). |
 | Remote GPU step seems quiet for several minutes | `uv sync --frozen --extra gpu` and HuggingFace safetensors download buffer on remote worker startup. | Wait for remote log streaming; check `samav compute status` if exceeding `provision_timeout_seconds`. |
@@ -326,7 +464,7 @@ Composed into `configs/config.yaml` via `defaults: [..., embeddings: eeg_luna]`:
 | `data/synthetic/embeddings/<dataset>/eeg/<encoder>/` | Isolated synthetic embedding cache (same file layout). |
 | `data/compute/runs/<bundle_id>/run_bundle.json` | Remote replay bundle emitted with `--emit-bundle` (references only `embedding_audit.json`, never bulk Parquet). |
 | `SAMAV_COLAB_CACHE_RO` | Read-only staging directory (`/tmp/samav_cache_ro`) holding an OS-enforced read-only (`0o444`/`0o555`) copy of `gdrive_cache_dir` capped at `4 GiB`. Checked by `resolve_processed_dir()` for non-synthetic runs (`<root>/processed/<dataset>` then `<root>/<dataset>`). |
-| `SAMAV_BUNDLE_ID` | Optional bundle ID used by `_emit_run_bundle_file()`. `AwsSpotBackend` sets it in `task.yaml` `envs:`; `ColabBackend` leaves it unset, so `eeg_pipeline.py` auto-generates `embed-eeg-<encoder>-<hex>`. |
+| `SAMAV_BUNDLE_ID` | Exported by **both** `AwsSpotBackend` (`task.yaml` `envs:`) and `ColabBackend` (`env["SAMAV_BUNDLE_ID"] = FALLBACK_BUNDLE_ID` in `render_colab_bootstrap_script()`) so `export_manifest.json` and `run_bundle.json` correlate 1:1. |
 | `SAMAV_SKIP_CLOUD` | When truthy (`1`, `true`, `yes`), disables MLflow logging and cloud sync via `resolve_skip_cloud()` and `mlflow_run()`. Honored on local CLI/UI runs and forced to `1` on remote Colab and AWS Spot workers so replay runs locally. |
 | `SAMAV_MLFLOW_TRACKING_URI` | MLflow tracking URI (`configs/tracking/mlflow.yaml`, default `http://127.0.0.1:5000`; `.env` is not auto-loaded). |
 | `SAMAV_ENV` | Active environment name (`configs/tracking/mlflow.yaml`, default `dev`; exported in AWS Spot `task.yaml` `envs:`). |
@@ -346,7 +484,7 @@ Composed into `configs/config.yaml` via `defaults: [..., embeddings: eeg_luna]`:
 
 | Command | Key Flags | Exit Codes |
 | :--- | :--- | :--- |
-| `uv run samav embed eeg <dataset>` | `--encoder luna\|reve\|mock`, `--backend local\|colab\|aws_spot`, `--synthetic`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, `--strict-full`, `--emit-bundle`, `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`, `-o/--override` | `0`: pass / dry-run OK; `1`: validation, config, lock, extraction, or remote job error |
+| `uv run samav embed eeg <dataset>` | `--encoder luna\|reve\|mock`, `--backend local\|colab\|aws_spot`, `--gpu T4\|L4\|A100\|L40S`, `--export-notebook`, `--rclone-remote`, `--sync-mode`, `--output-mode`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`, `--synthetic`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, `--strict-full`, `--emit-bundle`, `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`, `-o/--override` | `0`: pass / dry-run OK; `1`: validation, config, lock, extraction, or remote job error |
 | `uv run samav embed verify <dataset>` | `--modality eeg`, `--encoder luna\|reve\|mock`, `--synthetic`, `--strict-full`, `--skip-dvc`, `--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`, `--format text\|json` | `0`: all 5 gates passed; `1`: missing/invalid cache, gate failure, or error |
 
 ### Changed Files & Test Evidence (`feat/P1-S08`)
@@ -360,8 +498,10 @@ Composed into `configs/config.yaml` via `defaults: [..., embeddings: eeg_luna]`:
 
 ## Limitations & Known Issues
 
-- **Live full-DEAP extraction pending (DoD #2 / open `B-1`):** Offline verification covers `mock` extraction, remote dry-runs, `dvc dag` / `dvc stage list`, and torch-free adapter helpers. Full live GPU extraction of DEAP (`5,120` windows / `1,280` baselines) passing `samav embed verify deap --modality eeg --encoder luna --strict-full` has **not** yet been run (matching open `B-1` in [build_review/P1-S08.md](file:///E:/dev/samav/.sdlc/build_review/P1-S08.md)).
-- **Live GPU runtime spike (Spike S-1):** `eeg_luna.py` and `eeg_reve.py` load weights via `hf_hub_download` + Braindecode constructor + `load_safetensors_backbone()` (not `from_pretrained`), bind `channel_locations=` (`luna`) and `pos=` (`reve`), and allow only `ALLOWED_HEAD_PREFIXES` (`head.`, `final_layer.`, `classifier.`, `fc.`). Live CUDA execution confirming exact Braindecode constructor/`forward` kwargs, `return_features=True` dict keys, variable-length `3 s` baseline padding, and checkpoint head prefixes has not yet been executed on a GPU host.
+- **Live GPU Spike S-1 & DoD #2 verified (`2026-12-22`, `TS-P1-S08.md` `D-10`, `B-1` closed):** Full live NVIDIA L4 (`23034 MiB`, `bfloat16`) DEAP extraction (`32/32` subjects, `5,120/5,120` windows, `1,280/1,280` baselines, `0/0` NaN/Inf, `0` collapsed) passed `samav embed verify --strict-full` for **both** encoders:
+  - **`luna` (`999c1af`):** `n_outputs=0` (loads self-supervised `decoder_head.*` + `channel_emb.embeddings.weight` with `missing=[]`, `unexpected=[]`), `forward(..., pos=pos_tensor, return_features=True)`, `79.81s` (`64.2 win/s`), MLflow `83efabb646c344e194f0d02ac542ef91`.
+  - **`reve` (`3384198`):** `missing=[]` with exact allowlist `cls_query_token`, `on_non_divisible="crop"` (overlapping patches: `patch_overlap=20`, stride `180`), `valid_patches=None`, `110.82s` (`46.2 win/s`), MLflow `ce7c34c3daf840959e3684039e06d9cc`.
 - **Colab gated token passthrough (Spike S-2):** Forwarding `HF_TOKEN` into Colab workers without writing it to disk is not implemented; use `--backend aws_spot` or `--backend local` if overriding to a gated checkpoint.
+- **DVC locking step after extraction:** `sync_run_bundle()` replays MLflow metrics/audit JSON automatically, while locking new embedding hashes into `dvc.lock` requires explicit `dvc commit -f embed_eeg_{luna,reve}` followed by `dvc push -- ...` (and committing `dvc.lock` in git).
 - **Segment-local z-scoring shift:** Windows (`30 s`) and baselines (`3 s`) are z-scored independently to prevent leakage. **P1-S10** should inspect `baseline_window_centroid_cosine_mean` and `baseline_window_norm_ratio_mean` before/after centroid subtraction.
 - **Deferred stories:** PPG (`P1-S09`) and EDA (`P1-S13`) embedding caches, per-subject resting-state centroid subtraction (`P1-S10`), Multimodal Teacher training (`P1-S11`), and MAHNOB-HCI EEG extraction (`P1-S14`).

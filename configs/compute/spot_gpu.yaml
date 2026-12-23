@@ -15,7 +15,7 @@ any_of:
   - { instance_type: g6.xlarge, accelerators: "L4:1", use_spot: true }
   - { instance_type: g5.xlarge, accelerators: "A10G:1", use_spot: true }
   - { instance_type: g4dn.xlarge, accelerators: "T4:1", use_spot: true }
-max_hourly_cost_usd: 0.60
+max_hourly_cost_usd: 1.00
 autostop_idle_minutes: 10
 down: true
 matmul_size: 4096

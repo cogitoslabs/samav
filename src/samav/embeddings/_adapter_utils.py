@@ -113,6 +113,7 @@ def load_safetensors_backbone(
     weights_path: str,
     *,
     encoder_name: str,
+    allowed_unexpected_keys: frozenset[str] = frozenset(),
 ) -> None:
     """Load safetensors weights while rejecting any missing/unexpected non-head backbone key."""
     from safetensors.torch import load_file
@@ -123,12 +124,14 @@ def load_safetensors_backbone(
         key for key in incompatible.missing_keys if not key.startswith(ALLOWED_HEAD_PREFIXES)
     ]
     unexpected_backbone = [
-        key for key in incompatible.unexpected_keys if not key.startswith(ALLOWED_HEAD_PREFIXES)
+        key
+        for key in incompatible.unexpected_keys
+        if not key.startswith(ALLOWED_HEAD_PREFIXES) and key not in allowed_unexpected_keys
     ]
     if missing_backbone or unexpected_backbone:
         msg = (
             f"{encoder_name} checkpoint backbone mismatch: "
-            f"missing={missing_backbone[:8]}, unexpected={unexpected_backbone[:8]}"
+            f"missing={missing_backbone[:32]}, unexpected={unexpected_backbone[:32]}"
         )
         raise EmbeddingError(msg)
 

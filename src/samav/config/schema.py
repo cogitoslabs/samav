@@ -672,6 +672,7 @@ class ComputeConfig(BaseModel):
     backend: ComputeBackendName
     gpu_type: GpuType
     gdrive_cache_dir: str | None = None
+    gdrive_jobs_dir: str | None = None
     mount_gdrive_ro: bool = False
     auto_stop_on_exit: Literal[True] = True
     spot_retry_until_up: bool = False
@@ -742,20 +743,24 @@ class ComputeConfig(BaseModel):
                 msg = f"Invalid fallback_regions entry {reg!r}: expected format like 'us-east-1'"
                 raise ValueError(msg)
 
-        if self.gdrive_cache_dir is not None:
-            raw_dir = self.gdrive_cache_dir
+        for field_label, raw_dir in (
+            ("gdrive_cache_dir", self.gdrive_cache_dir),
+            ("gdrive_jobs_dir", self.gdrive_jobs_dir),
+        ):
+            if raw_dir is None:
+                continue
             if len(raw_dir) > 256:
-                msg = "gdrive_cache_dir must be <= 256 characters"
+                msg = f"{field_label} must be <= 256 characters"
                 raise ValueError(msg)
             if "\x00" in raw_dir or any(ord(ch) < 32 for ch in raw_dir) or "\\" in raw_dir:
-                msg = "gdrive_cache_dir must not contain control characters or backslashes"
+                msg = f"{field_label} must not contain control characters or backslashes"
                 raise ValueError(msg)
             if not raw_dir.startswith("/content/drive/"):
-                msg = "gdrive_cache_dir must start with '/content/drive/'"
+                msg = f"{field_label} must start with '/content/drive/'"
                 raise ValueError(msg)
             parts = PurePosixPath(raw_dir).parts
             if any(part == ".." for part in parts):
-                msg = "gdrive_cache_dir must not contain '..' traversal segments"
+                msg = f"{field_label} must not contain '..' traversal segments"
                 raise ValueError(msg)
 
         if self.backend == "colab":
@@ -822,8 +827,15 @@ class ComputeConfig(BaseModel):
             if not (0.0 < self.max_hourly_cost_usd <= 2.0):
                 msg = "aws_spot backend requires 0.0 < max_hourly_cost_usd <= 2.0"
                 raise ValueError(msg)
-            if self.mount_gdrive_ro or self.gdrive_cache_dir is not None:
-                msg = "aws_spot backend forbids mount_gdrive_ro and requires gdrive_cache_dir=None"
+            if (
+                self.mount_gdrive_ro
+                or self.gdrive_cache_dir is not None
+                or self.gdrive_jobs_dir is not None
+            ):
+                msg = (
+                    "aws_spot backend forbids mount_gdrive_ro and requires "
+                    "gdrive_cache_dir/gdrive_jobs_dir=None"
+                )
                 raise ValueError(msg)
             return self
 
@@ -837,8 +849,15 @@ class ComputeConfig(BaseModel):
         if self.skypilot_mode is not None:
             msg = "local backend requires skypilot_mode=None"
             raise ValueError(msg)
-        if self.mount_gdrive_ro or self.gdrive_cache_dir is not None:
-            msg = "local backend forbids mount_gdrive_ro and requires gdrive_cache_dir=None"
+        if (
+            self.mount_gdrive_ro
+            or self.gdrive_cache_dir is not None
+            or self.gdrive_jobs_dir is not None
+        ):
+            msg = (
+                "local backend forbids mount_gdrive_ro and requires "
+                "gdrive_cache_dir/gdrive_jobs_dir=None"
+            )
             raise ValueError(msg)
         if self.use_spot:
             msg = "local backend requires use_spot=False"

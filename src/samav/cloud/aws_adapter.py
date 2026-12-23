@@ -36,6 +36,7 @@ from samav.errors import CloudInfraError
 if TYPE_CHECKING:
     from types_boto3_ec2.client import EC2Client
     from types_boto3_iam.client import IAMClient
+    from types_boto3_iam.type_defs import ContextEntryTypeDef
     from types_boto3_s3.client import S3Client
     from types_boto3_ssm.client import SSMClient
 
@@ -390,14 +391,23 @@ def _simulate_policy_action(
     policy_source_arn: str,
     action_names: list[str],
     resource_arns: list[str],
+    context_entries: "list[ContextEntryTypeDef] | None" = None,
 ) -> dict[str, bool] | None:
     """Return {action: allowed} via simulate_principal_policy, or None if unauthorized."""
     try:
-        resp = iam.simulate_principal_policy(
-            PolicySourceArn=policy_source_arn,
-            ActionNames=action_names,
-            ResourceArns=resource_arns,
-        )
+        if context_entries:
+            resp = iam.simulate_principal_policy(
+                PolicySourceArn=policy_source_arn,
+                ActionNames=action_names,
+                ResourceArns=resource_arns,
+                ContextEntries=context_entries,
+            )
+        else:
+            resp = iam.simulate_principal_policy(
+                PolicySourceArn=policy_source_arn,
+                ActionNames=action_names,
+                ResourceArns=resource_arns,
+            )
     except (ClientError, BotoCoreError):
         return None
 
@@ -579,12 +589,20 @@ class AwsSpotPricingAdapter:
             elif caller_arn:
                 policy_source_arn = caller_arn
 
+            pass_role_ctx: list[ContextEntryTypeDef] = [
+                {
+                    "ContextKeyName": "iam:PassedToService",
+                    "ContextKeyValues": ["ec2.amazonaws.com"],
+                    "ContextKeyType": "string",
+                }
+            ]
             if policy_source_arn:
                 pass_res = _simulate_policy_action(
                     iam,
                     policy_source_arn=policy_source_arn,
                     action_names=["iam:PassRole"],
                     resource_arns=[role_arn],
+                    context_entries=pass_role_ctx,
                 )
                 if pass_res is not None:
                     pass_role_allowed = pass_res.get("iam:PassRole")
@@ -610,6 +628,7 @@ class AwsSpotPricingAdapter:
                         policy_source_arn=ctrl_arn,
                         action_names=["iam:PassRole"],
                         resource_arns=[role_arn],
+                        context_entries=pass_role_ctx,
                     )
                     if ctrl_res is not None:
                         controller_pass_role_allowed = ctrl_res.get("iam:PassRole")

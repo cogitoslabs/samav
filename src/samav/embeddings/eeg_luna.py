@@ -135,7 +135,9 @@ class LunaEncoder:
             embed_dim=self._cfg.model_embed_dim,
             num_queries=self._cfg.model_num_queries,
             depth=self._cfg.model_depth,
-            n_outputs=self._cfg.embedding_dim,
+            # PulpBio/LUNA pretrained safetensors are self-supervised (n_outputs=0),
+            # including decoder_head.* and channel_emb.* modules.
+            n_outputs=0,
         )
         load_safetensors_backbone(model, weights_path, encoder_name="luna")
 
@@ -200,7 +202,7 @@ class LunaEncoder:
         ):
             output = self._model(
                 x_tensor,
-                channel_locations=pos_tensor,
+                pos=pos_tensor,
                 return_features=True,
             )
 

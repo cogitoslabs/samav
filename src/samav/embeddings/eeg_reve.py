@@ -145,8 +145,17 @@ class ReveEncoder:
             sfreq=self._cfg.target_sample_rate_hz,
             embed_dim=self._cfg.model_embed_dim,
             n_outputs=self._cfg.embedding_dim,
+            # braindecode 2.1.0 REVE uses overlapping patches (patch_overlap=20, step=180);
+            # crop avoids zero-padded trailing patches and silences the FutureWarning.
+            on_non_divisible="crop",
         )
-        load_safetensors_backbone(model, weights_path, encoder_name="reve")
+        load_safetensors_backbone(
+            model,
+            weights_path,
+            encoder_name="reve",
+            # cls_query_token is only used by attention pooling when classifying, not features.
+            allowed_unexpected_keys=frozenset({"cls_query_token"}),
+        )
 
         device, device_type, amp_dtype = resolve_torch_device_and_amp(torch)
         model.eval()
@@ -186,10 +195,9 @@ class ReveEncoder:
             raise EmbeddingError(msg)
         arr = validate_eeg_batch(preprocessed_batch, channel_names)
         pos_arr = _lookup_reve_positions(self._positions_map, channel_names)
-        n_samples = int(arr.shape[-1])
-        valid_patches = (
-            n_samples // self._cfg.patch_size if n_samples % self._cfg.patch_size == 0 else None
-        )
+        # REVE tiles patches internally with overlap=20 (stride=180) and on_non_divisible="crop",
+        # so all emitted patches contain real signal (do not truncate with n_samples // patch_size).
+        valid_patches: int | None = None
 
         import torch
 

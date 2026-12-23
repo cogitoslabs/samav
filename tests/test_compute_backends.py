@@ -86,7 +86,7 @@ def _make_fake_smoke_tar(tar_path: Path, *, bundle_id: str, backend: str = "cola
 
 def test_hydra_compute_profiles_and_mlflow_param_budget() -> None:
     """Validate colab_gpu, spot_gpu, heavy_gpu profiles and MAX_RUN_PARAMS headroom."""
-    assert len(ComputeConfig.model_fields) == 31
+    assert len(ComputeConfig.model_fields) == 32
 
     for name in ("colab_gpu", "spot_gpu", "heavy_gpu"):
         cfg = _load_profile(name)
@@ -95,9 +95,11 @@ def test_hydra_compute_profiles_and_mlflow_param_budget() -> None:
         assert len(flat) <= MAX_RUN_PARAMS, f"{name} exceeds MAX_RUN_PARAMS: {len(flat)}"
         if name != "colab_gpu":
             assert cfg.compute.gdrive_cache_dir is None
+            assert cfg.compute.gdrive_jobs_dir is None
             assert cfg.compute.mount_gdrive_ro is False
         else:
             assert cfg.compute.backend == "colab"
+            assert cfg.compute.gdrive_jobs_dir == "/content/drive/MyDrive/samav_jobs"
             assert cfg.compute.mount_gdrive_ro is False
 
 
@@ -636,7 +638,7 @@ def test_router_inserts_canonical_spot_instance_and_cross_backend_switch() -> No
     assert to_spot.gdrive_cache_dir is None
     assert to_spot.mount_gdrive_ro is False
     assert to_spot.any_of[0].instance_type == "g6.xlarge"
-    assert to_spot.max_hourly_cost_usd == 0.60
+    assert to_spot.max_hourly_cost_usd == 1.00
 
     to_heavy = resolve_compute_profile(colab_cfg, backend="aws_spot", gpu_type="L40S")
     assert to_heavy.profile_name == "heavy_gpu"
@@ -786,7 +788,34 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
         git_sha="a" * 40,
         bundle_id="deap-pull-12345678",
     )
-    assert "dvc pull -- data/processed/deap" in yaml.safe_load(dvc_task_yaml)["run"]
+    dvc_run_script = yaml.safe_load(dvc_task_yaml)["run"]
+    assert "core.no_scm true" in dvc_run_script
+    assert "s3://${SAMAV_MLOPS_BUCKET}/dvc-cache" in dvc_run_script
+    assert "sse_kms_key_id" in dvc_run_script
+    assert "dvc pull -- data/processed/deap" in dvc_run_script
+
+    # managed_job src_s3_key omits file_mounts (no skypilot-filemounts-* bucket) and pulls from S3.
+    _, s3_src_task_yaml = render_skypilot_job_yaml(
+        ComputeJobSpec(
+            job_name="deap-src",
+            command="echo samav-ok",
+            profile=cfg.compute,
+            skip_cloud=True,
+        ),
+        archive_local_path=tmp_path / "samav_src.tar.gz",
+        spot_worker_role_name="samav-dev-spot-worker",
+        mlops_bucket_name="samav-mlops-dev",
+        kms_key_arn="arn:aws:kms:us-east-1:000000000000:key/00000000-0000-0000-0000-000000000000",
+        aws_region="us-east-1",
+        storage_region="ap-south-1",
+        git_sha="a" * 40,
+        bundle_id="deap-src-12345678",
+        src_s3_key="compute-runs/deap-src-12345678/src.tar.gz",
+    )
+    s3_src_doc = yaml.safe_load(s3_src_task_yaml)
+    assert "file_mounts" not in s3_src_doc
+    assert "aws s3 cp --region ap-south-1" in s3_src_doc["setup"]
+    assert "s3://samav-mlops-dev/compute-runs/deap-src-12345678/src.tar.gz" in s3_src_doc["setup"]
 
     class _FakePricingOk:
         def get_latest_spot_prices(
@@ -832,6 +861,7 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
     class _FakeStorage:
         def __init__(self) -> None:
             self.downloaded_keys: list[str] = []
+            self.uploaded_keys: list[str] = []
 
         def head_object_sha256(
             self,
@@ -844,7 +874,8 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
             return None
 
         def upload_object_kms(self, request: Any) -> Any:
-            raise AssertionError(f"Unexpected upload: {request}")
+            self.uploaded_keys.append(request.key)
+            return request.sha256
 
         def download_object(self, request: Any) -> Path:
             self.downloaded_keys.append(request.key)
@@ -908,11 +939,14 @@ def test_aws_spot_submit_managed_and_ephemeral_launch_modes(
         assert res.smoke_report_path is not None
         rep = GpuSmokeReport.model_validate_json(res.smoke_report_path.read_text(encoding="utf-8"))
         if mode == "managed_job":
+            assert len(storage.uploaded_keys) == 1
+            assert storage.uploaded_keys[0].endswith("/src.tar.gz")
             assert "--down" not in captured[0][0]
             assert res.auto_stopped is True
             assert rep.auto_teardown_verified is True
             assert rep.status == "pass"
         else:
+            assert storage.uploaded_keys == []
             assert "--down" in captured[0][0]
             assert "--idle-minutes-to-autostop" in captured[0][0]
             assert "--retry-until-up" not in captured[0][0]
@@ -998,7 +1032,7 @@ def test_aws_spot_status_error_and_terminal_job_filtering(
             del bucket, key, region
 
         def upload_object_kms(self, request: Any) -> Any:
-            raise AssertionError(request)
+            return request.sha256
 
         def download_object(self, request: Any) -> Path:
             _make_fake_smoke_tar(request.dest_path, bundle_id="smoke-spot-b2", backend="aws_spot")
@@ -1134,7 +1168,7 @@ def test_aws_spot_ephemeral_cluster_tears_down_and_skips_jobs_queue(
             del bucket, key, region
 
         def upload_object_kms(self, request: Any) -> Any:
-            raise AssertionError(request)
+            return request.sha256
 
         def download_object(self, request: Any) -> Path:
             _make_fake_smoke_tar(request.dest_path, bundle_id="smoke-spot-eph", backend="aws_spot")
@@ -1271,6 +1305,15 @@ def test_colab_bootstrap_git_sha_and_decode_replace() -> None:
     without_sha = render_colab_bootstrap_script(spec, argv=("echo", "ok"), git_sha="unknown")
     ast.parse(without_sha)
     assert "EXPORT_GIT_SHA = None" in without_sha
+
+    # Fail-fast missing/empty Drive cache check must precede uv sync --extra gpu,
+    # and failed fallback bundles must clear dvc_targets.
+    assert '"dvc_targets": DVC_TARGETS if exit_code == 0 else []' in with_sha
+    assert "if copied_files == 0:" in with_sha
+    assert with_sha.index("Google Drive cache directory not found or invalid") < with_sha.index(
+        '"--extra", "gpu"'
+    )
+    assert with_sha.index("if copied_files == 0:") < with_sha.index('"--extra", "gpu"')
 
 
 def test_safe_extract_tarball_rejects_drive_letter_and_corrupt_archive(tmp_path: Path) -> None:
@@ -1438,10 +1481,10 @@ def test_aws_spot_region_probe_ranks_scores_splits_storage_and_retries(
             request.dest_path.write_bytes(buf.getvalue())
             return Path(request.dest_path)
 
-    # eu-west-1 has highest score (7), ap-south-1 priced out (0.90), us-east-1 eligible (3).
+    # eu-west-1 has highest score (7), ap-south-1 priced out (1.10 > 1.00), us-east-1 eligible (3).
     pricing = _MultiRegionPricing(
         scores={"ap-south-1": 1, "us-east-1": 3, "eu-west-1": 7},
-        prices={"ap-south-1": 0.90, "us-east-1": 0.26, "eu-west-1": 0.35},
+        prices={"ap-south-1": 1.10, "us-east-1": 0.26, "eu-west-1": 0.35},
     )
     storage = _RecordingStorage()
     launch_regions: list[str] = []

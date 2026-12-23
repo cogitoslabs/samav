@@ -224,83 +224,15 @@ WORK_DIR.mkdir(parents=True, exist_ok=True)
 with tarfile.open(SRC_TAR, "r:gz") as tf:
     tf.extractall(WORK_DIR, filter="data")
 
-if MOUNT_GDRIVE_RO:
-    if CACHE_RO.exists():
-        for root, dirs, files in os.walk(CACHE_RO):
-            os.chmod(root, 0o755)
-            for fname in files:
-                os.chmod(Path(root) / fname, 0o644)
-        shutil.rmtree(CACHE_RO)
-    CACHE_RO.mkdir(parents=True, exist_ok=True)
-    # Convention-enforced read-only access on /content/drive; OS-enforced a-w on staging dir.
-    copied_bytes = 0
-    if (
-        GDRIVE_CACHE_DIR is not None
-        and GDRIVE_CACHE_DIR.is_dir()
-        and not GDRIVE_CACHE_DIR.is_symlink()
-    ):
-        for root_str, _dir_names, file_names in os.walk(GDRIVE_CACHE_DIR, followlinks=False):
-            root_path = Path(root_str)
-            for fname in sorted(file_names):
-                src_file = root_path / fname
-                if not src_file.is_file() or src_file.is_symlink():
-                    continue
-                size = src_file.stat().st_size
-                if copied_bytes + size > MAX_CACHE_BYTES:
-                    raise RuntimeError(
-                        "Google Drive cache copy exceeds limit "
-                        f"({{copied_bytes + size}} > {{MAX_CACHE_BYTES}})"
-                    )
-                rel = src_file.relative_to(GDRIVE_CACHE_DIR)
-                dst = CACHE_RO / rel
-                dst.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(src_file, dst)
-                copied_bytes += size
-    for root, dirs, files in os.walk(CACHE_RO, topdown=False):
-        for fname in files:
-            os.chmod(Path(root) / fname, 0o444)
-        for dname in dirs:
-            os.chmod(Path(root) / dname, 0o555)
-    os.chmod(CACHE_RO, 0o555)
-
-if shutil.which("uv") is None:
-    subprocess.run(
-        ["python3", "-m", "pip", "install", "-q", "uv"],
-        check=True,
-    )
-
-subprocess.run(["uv", "python", "install", "3.12"], cwd=WORK_DIR, check=True)
-subprocess.run(
-    ["uv", "sync", "--frozen", "--extra", "gpu", "--python", "3.12"],
-    cwd=WORK_DIR,
-    check=True,
-)
-
-env = dict(os.environ)
-env["SAMAV_SKIP_CLOUD"] = "1"
-env["SAMAV_COLAB_CACHE_RO"] = str(CACHE_RO)
-if EXPORT_GIT_SHA is not None:
-    env["SAMAV_GIT_SHA"] = EXPORT_GIT_SHA
-
 compute_dir = WORK_DIR / "data" / COMPUTE_SUBDIR
 compute_dir.mkdir(parents=True, exist_ok=True)
 log_path = compute_dir / "bootstrap.log"
 
-with log_path.open("w", encoding="utf-8") as log_handle:
-    proc = subprocess.run(
-        JOB_ARGV,
-        cwd=WORK_DIR,
-        env=env,
-        stdout=log_handle,
-        stderr=subprocess.STDOUT,
-        text=True,
-        check=False,
-    )
 
-print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:])
-
-runs_dir = compute_dir / "runs"
-if not list(runs_dir.glob("*/run_bundle.json")):
+def _write_fallback_bundle(exit_code: int) -> None:
+    runs_dir = compute_dir / "runs"
+    if list(runs_dir.glob("*/run_bundle.json")):
+        return
     fallback_dir = runs_dir / FALLBACK_BUNDLE_ID
     fallback_dir.mkdir(parents=True, exist_ok=True)
     log_rel = f"{{COMPUTE_SUBDIR}}/bootstrap.log"
@@ -327,9 +259,9 @@ if not list(runs_dir.glob("*/run_bundle.json")):
         "run_name": JOB_NAME,
         "tags": {{}},
         "params": {{}},
-        "metrics": {{"exit_code": float(proc.returncode)}},
+        "metrics": {{"exit_code": float(exit_code)}},
         "artifact_rel_paths": artifacts,
-        "dvc_targets": DVC_TARGETS,
+        "dvc_targets": DVC_TARGETS if exit_code == 0 else [],
         "sync_state": "pending",
         "mlflow_run_id": None,
         "dvc_pushed": False,
@@ -341,24 +273,132 @@ if not list(runs_dir.glob("*/run_bundle.json")):
         encoding="utf-8",
     )
 
-with tarfile.open(OUT_TAR, "w:gz") as out_tf:
-    data_dir = WORK_DIR / "data"
-    if compute_dir.is_dir():
-        for item in sorted(compute_dir.rglob("*")):
-            if item.is_file() and not item.is_symlink():
-                out_tf.add(item, arcname=item.relative_to(data_dir).as_posix())
-    for rel in OUTPUT_REL_PATHS:
-        candidate = data_dir / rel
-        if candidate.is_symlink():
-            continue
-        if candidate.is_file():
-            out_tf.add(candidate, arcname=rel)
-        elif candidate.is_dir():
-            for r_str, _ds, fs in os.walk(candidate, followlinks=False):
-                for fn in sorted(fs):
-                    fp = Path(r_str) / fn
-                    if fp.is_file() and not fp.is_symlink():
-                        out_tf.add(fp, arcname=fp.relative_to(data_dir).as_posix())
+
+def _pack_outputs() -> None:
+    with tarfile.open(OUT_TAR, "w:gz") as out_tf:
+        data_dir = WORK_DIR / "data"
+        if compute_dir.is_dir():
+            for item in sorted(compute_dir.rglob("*")):
+                if item.is_file() and not item.is_symlink():
+                    out_tf.add(item, arcname=item.relative_to(data_dir).as_posix())
+        for rel in OUTPUT_REL_PATHS:
+            candidate = data_dir / rel
+            if candidate.is_symlink():
+                continue
+            if candidate.is_file():
+                out_tf.add(candidate, arcname=rel)
+            elif candidate.is_dir():
+                for r_str, _ds, fs in os.walk(candidate, followlinks=False):
+                    for fn in sorted(fs):
+                        fp = Path(r_str) / fn
+                        if fp.is_file() and not fp.is_symlink():
+                            out_tf.add(fp, arcname=fp.relative_to(data_dir).as_posix())
+
+
+if MOUNT_GDRIVE_RO:
+    if CACHE_RO.exists():
+        for root, dirs, files in os.walk(CACHE_RO):
+            os.chmod(root, 0o755)
+            for fname in files:
+                os.chmod(Path(root) / fname, 0o644)
+        shutil.rmtree(CACHE_RO)
+    CACHE_RO.mkdir(parents=True, exist_ok=True)
+    # Convention-enforced read-only access on /content/drive; OS-enforced a-w on staging dir.
+    copied_bytes = 0
+    copied_files = 0
+    if (
+        GDRIVE_CACHE_DIR is None
+        or not GDRIVE_CACHE_DIR.is_dir()
+        or GDRIVE_CACHE_DIR.is_symlink()
+    ):
+        hint = ""
+        if GDRIVE_CACHE_DIR is not None and GDRIVE_CACHE_DIR.parent.is_dir():
+            siblings = sorted(p.name for p in GDRIVE_CACHE_DIR.parent.iterdir())[:10]
+            if siblings:
+                hint = f" Entries in {{GDRIVE_CACHE_DIR.parent}}: {{', '.join(siblings)}}."
+        err_msg = (
+            f"ERROR: Google Drive cache directory not found or invalid: {{GDRIVE_CACHE_DIR}}."
+            f"{{hint}} Upload canonical dataset files to "
+            "<gdrive_cache_dir>/processed/<dataset>/ (skipping .staging-* folders) "
+            "or pass -o compute.gdrive_cache_dir=/content/drive/MyDrive/<dir>."
+        )
+        log_path.write_text(err_msg + "\\n", encoding="utf-8")
+        print(err_msg)
+        _write_fallback_bundle(1)
+        _pack_outputs()
+        raise SystemExit(1)
+    for root_str, _dir_names, file_names in os.walk(GDRIVE_CACHE_DIR, followlinks=False):
+        root_path = Path(root_str)
+        for fname in sorted(file_names):
+            src_file = root_path / fname
+            if not src_file.is_file() or src_file.is_symlink():
+                continue
+            size = src_file.stat().st_size
+            if copied_bytes + size > MAX_CACHE_BYTES:
+                raise RuntimeError(
+                    "Google Drive cache copy exceeds limit "
+                    f"({{copied_bytes + size}} > {{MAX_CACHE_BYTES}})"
+                )
+            rel = src_file.relative_to(GDRIVE_CACHE_DIR)
+            dst = CACHE_RO / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, dst)
+            copied_bytes += size
+            copied_files += 1
+    if copied_files == 0:
+        err_msg = (
+            f"ERROR: Google Drive cache directory is empty: {{GDRIVE_CACHE_DIR}}. "
+            "Upload canonical dataset files to "
+            "<gdrive_cache_dir>/processed/<dataset>/ (skipping .staging-* folders) "
+            "or pass -o compute.gdrive_cache_dir=/content/drive/MyDrive/<dir>."
+        )
+        log_path.write_text(err_msg + "\\n", encoding="utf-8")
+        print(err_msg)
+        _write_fallback_bundle(1)
+        _pack_outputs()
+        raise SystemExit(1)
+    for root, dirs, files in os.walk(CACHE_RO, topdown=False):
+        for fname in files:
+            os.chmod(Path(root) / fname, 0o444)
+        for dname in dirs:
+            os.chmod(Path(root) / dname, 0o555)
+    os.chmod(CACHE_RO, 0o555)
+
+if shutil.which("uv") is None:
+    subprocess.run(
+        ["python3", "-m", "pip", "install", "-q", "uv"],
+        check=True,
+    )
+
+subprocess.run(["uv", "python", "install", "3.12"], cwd=WORK_DIR, check=True)
+subprocess.run(
+    ["uv", "sync", "--frozen", "--extra", "gpu", "--python", "3.12"],
+    cwd=WORK_DIR,
+    check=True,
+)
+
+env = dict(os.environ)
+env["SAMAV_SKIP_CLOUD"] = "1"
+env["SAMAV_COLAB_CACHE_RO"] = str(CACHE_RO)
+env["SAMAV_BUNDLE_ID"] = FALLBACK_BUNDLE_ID
+if EXPORT_GIT_SHA is not None:
+    env["SAMAV_GIT_SHA"] = EXPORT_GIT_SHA
+
+with log_path.open("w", encoding="utf-8") as log_handle:
+    proc = subprocess.run(
+        JOB_ARGV,
+        cwd=WORK_DIR,
+        env=env,
+        stdout=log_handle,
+        stderr=subprocess.STDOUT,
+        text=True,
+        check=False,
+    )
+
+print(log_path.read_text(encoding="utf-8", errors="replace")[-4000:])
+
+_write_fallback_bundle(proc.returncode)
+_pack_outputs()
 
 raise SystemExit(proc.returncode)
 '''

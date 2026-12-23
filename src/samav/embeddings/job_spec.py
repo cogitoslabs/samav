@@ -8,6 +8,7 @@ from samav.config.schema import (
     ComputeBackendName,
     DatasetConfig,
     EmbeddingsConfig,
+    GpuType,
     SamavConfig,
 )
 from samav.embeddings.base import (
@@ -26,6 +27,7 @@ def build_remote_eeg_job_spec(
     dataset_cfg: DatasetConfig,
     emb_cfg: EmbeddingsConfig,
     backend: ComputeBackendName,
+    gpu_type: GpuType | None = None,
     synthetic: bool,
     force: bool,
     skip_cloud: bool,
@@ -49,7 +51,7 @@ def build_remote_eeg_job_spec(
         )
         raise EmbeddingError(msg)
 
-    profile = resolve_compute_profile(cfg, backend=backend)
+    profile = resolve_compute_profile(cfg, backend=backend, gpu_type=gpu_type)
     if backend == "colab":
         if profile.gdrive_cache_dir is None:
             msg = (

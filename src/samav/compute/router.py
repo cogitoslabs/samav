@@ -81,6 +81,7 @@ def resolve_compute_profile(
         data["any_of"] = ()
         data["mount_gdrive_ro"] = False
         data["gdrive_cache_dir"] = None
+        data["gdrive_jobs_dir"] = None
         data["max_hourly_cost_usd"] = 0.0
         data["gpu_type"] = gpu_type if gpu_type is not None else "CPU"
         if base.backend != "local":
@@ -121,6 +122,7 @@ def resolve_compute_profile(
         data["cloud"] = "aws"
         data["mount_gdrive_ro"] = False
         data["gdrive_cache_dir"] = None
+        data["gdrive_jobs_dir"] = None
         data["use_spot"] = True
         if data["skypilot_mode"] is None:
             data["skypilot_mode"] = (

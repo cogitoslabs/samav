@@ -45,3 +45,70 @@ stages:
       md5: c7afe7d81dec381196484d4bc7d32b08.dir
       size: 69038
       nfiles: 4
+  embed_eeg_luna:
+    cmd: uv run samav embed eeg deap --encoder luna --backend local --skip-cloud
+      --skip-dvc
+    deps:
+    - path: configs/embeddings/_eeg_base.yaml
+      hash: md5
+      md5: 6338bb06ee6c4251880ff7d6b363c920
+      size: 678
+      isexec: true
+    - path: configs/embeddings/eeg_luna.yaml
+      hash: md5
+      md5: 3968f05b0cec3347015ff8fa5ef4bb73
+      size: 316
+      isexec: true
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+      isexec: true
+    - path: data/processed/deap/signals
+      hash: md5
+      md5: 4a9a3f776c9d61815c9745cb667ab19e.dir
+      size: 1283095704
+      nfiles: 32
+    - path: src/samav/embeddings
+      hash: md5
+      md5: 75632c64032ce272573b63236a951737.dir
+      size: 242395
+      nfiles: 20
+    outs:
+    - path: data/embeddings/deap/eeg/luna
+      hash: md5
+      md5: 8335f9ecdd041af0ef3734fbb8277f2e.dir
+      size: 8420392
+      nfiles: 3
+  embed_eeg_reve:
+    cmd: uv run samav embed eeg deap --encoder reve --backend local --skip-cloud
+      --skip-dvc
+    deps:
+    - path: configs/embeddings/_eeg_base.yaml
+      hash: md5
+      md5: 6338bb06ee6c4251880ff7d6b363c920
+      size: 678
+    - path: configs/embeddings/eeg_reve.yaml
+      hash: md5
+      md5: d87d074c4eb66425af7d20256839a3ea
+      size: 392
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/processed/deap/signals
+      hash: md5
+      md5: 4a9a3f776c9d61815c9745cb667ab19e.dir
+      size: 1283095704
+      nfiles: 32
+    - path: src/samav/embeddings
+      hash: md5
+      md5: 75632c64032ce272573b63236a951737.dir
+      size: 242395
+      nfiles: 20
+    outs:
+    - path: data/embeddings/deap/eeg/reve
+      hash: md5
+      md5: a9d5d5448fb95fc7ecfcc9039145e7a8.dir
+      size: 17011601
+      nfiles: 3

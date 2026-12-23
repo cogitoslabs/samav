@@ -935,3 +935,59 @@ def test_sync_preserves_remote_provenance_and_handles_dvc_compute_error(tmp_path
         tracking_backend=fake_tracking,
     )
     assert skip_res.skipped_bundle_ids == ("skip-1",)
+
+
+def test_sync_skips_dvc_push_for_failed_job_bundle(tmp_path: Path) -> None:
+    """Failed remote jobs (exit_code != 0) must never run dvc push or mark dvc_pushed=True."""
+    cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
+    repo_root = tmp_path / "repo"
+    data_dir = repo_root / "data"
+    compute_dir = data_dir / "compute"
+    repo_root.mkdir()
+    (repo_root / "dvc.yaml").write_text(
+        "stages:\n  embed_eeg_luna:\n    outs:\n      - data/embeddings/deap/eeg/luna\n",
+        encoding="utf-8",
+    )
+    bundle_path = compute_dir / "runs" / "failed-1" / "run_bundle.json"
+    atomic_write_json(
+        bundle_path,
+        RunBundle(
+            bundle_id="failed-1",
+            job_name="embed-eeg-deap-luna",
+            backend="colab",
+            profile_name="colab_gpu",
+            created_at_utc="2026-12-22T00:00:00+00:00",
+            git_sha="a" * 40,
+            config_hash="b" * 64,
+            mlflow_experiment_name="samav-compute",
+            run_name="embed-eeg-deap-luna",
+            metrics={"exit_code": 1.0},
+            dvc_targets=("data/embeddings/deap/eeg/luna",),
+            sync_state="pending",
+        ),
+    )
+
+    dvc_calls: list[tuple[str, ...]] = []
+
+    def _recording_dvc(
+        cmd: tuple[str, ...],
+        cwd: Path | None,
+    ) -> subprocess.CompletedProcess[str]:
+        del cwd
+        dvc_calls.append(cmd)
+        return subprocess.CompletedProcess(list(cmd), 0, "", "")
+
+    fake_tracking = _FakeTrackingBackend()
+    res = sync_run_bundle(
+        bundle_path,
+        config=cfg,
+        repo_root=repo_root,
+        data_dir=data_dir,
+        tracking_backend=fake_tracking,
+        runner=_recording_dvc,
+    )
+    assert dvc_calls == []
+    assert res.synced_bundle_ids == ("failed-1",)
+    assert any("Skipping DVC push for failed job" in w for w in res.warnings)
+    updated = RunBundle.model_validate_json(bundle_path.read_text(encoding="utf-8"))
+    assert updated.dvc_pushed is False

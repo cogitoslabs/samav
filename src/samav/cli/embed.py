@@ -10,6 +10,11 @@ from rich.console import Console
 from rich.table import Table
 
 from samav.compute.base import ComputeSubmitResult
+from samav.compute.colab_notebook import (
+    NotebookOutputMode,
+    NotebookSyncMode,
+    export_colab_notebook,
+)
 from samav.compute.router import get_compute_backend
 from samav.config.loader import (
     ConfigLoadRequest,
@@ -23,6 +28,7 @@ from samav.config.schema import (
     DatasetConfig,
     EmbeddingsConfig,
     EncoderName,
+    GpuType,
     SamavConfig,
     _validate_safe_rel_posix_path,
 )
@@ -64,12 +70,21 @@ def _load_embed_config(
     encoder: EncoderName,
     config_dir: Path | None,
     overrides: list[str] | None,
+    backend: ComputeBackendName | None = None,
+    gpu: GpuType | None = None,
 ) -> tuple[SamavConfig, DatasetConfig, EmbeddingsConfig]:
     if not _SAFE_ID_RE.fullmatch(dataset):
         msg = f"Invalid dataset name {dataset!r}"
         raise EmbeddingError(msg)
     resolved_dir = config_dir if config_dir is not None else resolve_default_config_dir()
-    ov_list = [f"dataset={dataset}", f"embeddings=eeg_{encoder}", *(overrides or ())]
+    extra_overrides = list(overrides or ())
+    if not any(ov.startswith("compute=") for ov in extra_overrides):
+        if backend == "aws_spot":
+            default_compute = "heavy_gpu" if gpu == "L40S" else "spot_gpu"
+            extra_overrides.insert(0, f"compute={default_compute}")
+        elif backend == "colab":
+            extra_overrides.insert(0, "compute=colab_gpu")
+    ov_list = [f"dataset={dataset}", f"embeddings=eeg_{encoder}", *extra_overrides]
     cfg = load_config(ConfigLoadRequest(config_dir=resolved_dir, overrides=tuple(ov_list)))
     if cfg.dataset is None:
         msg = "SamavConfig.dataset is required"
@@ -178,6 +193,54 @@ def embed_eeg_cmd(
         ComputeBackendName,
         typer.Option("--backend", help="Compute backend: local, colab, or aws_spot."),
     ] = "local",
+    gpu: Annotated[
+        GpuType | None,
+        typer.Option("--gpu", help="Optional GPU override for remote backend (e.g. L4, T4)."),
+    ] = None,
+    export_notebook: Annotated[
+        bool,
+        typer.Option(
+            "--export-notebook",
+            help="Export a 1-cell Colab Web runner notebook instead of invoking colab CLI.",
+        ),
+    ] = False,
+    out_dir: Annotated[
+        Path | None,
+        typer.Option("--out-dir", help="Local output folder when using --export-notebook."),
+    ] = None,
+    gdrive_root: Annotated[
+        Path | None,
+        typer.Option("--gdrive-root", help="Override local Google Drive 'My Drive' mount path."),
+    ] = None,
+    sync_mode: Annotated[
+        NotebookSyncMode | None,
+        typer.Option("--sync-mode", help="Transport: none, rclone, auto, or mount."),
+    ] = None,
+    rclone_remote: Annotated[
+        str | None,
+        typer.Option(
+            "--rclone-remote",
+            help="rclone remote for Colab account (e.g. colab_gdrive:); implies rclone sync.",
+        ),
+    ] = None,
+    output_mode: Annotated[
+        NotebookOutputMode | None,
+        typer.Option(
+            "--output-mode",
+            help="Output mode: download (browser) or drive (auto-selected for rclone).",
+        ),
+    ] = None,
+    embed_source: Annotated[
+        bool | None,
+        typer.Option(
+            "--embed-source/--no-embed-source",
+            help="Embed source+bootstrap in .ipynb (defaults to off for rclone, on otherwise).",
+        ),
+    ] = None,
+    no_auto_disconnect: Annotated[
+        bool,
+        typer.Option("--no-auto-disconnect", help="Keep Colab Web runtime alive after job exit."),
+    ] = False,
     synthetic: Annotated[
         bool,
         typer.Option("--synthetic", help="Use isolated synthetic processed/embeddings paths."),
@@ -252,11 +315,17 @@ def embed_eeg_cmd(
             encoder=encoder,
             config_dir=config_dir,
             overrides=override,
+            backend=backend,
+            gpu=gpu,
         )
         validate_hf_token_if_required(emb_cfg)
         effective_skip_cloud = resolve_skip_cloud(skip_cloud)
         repo_root = _resolve_repo_root()
         eff_data_dir = (data_dir if data_dir is not None else cfg.paths.data_dir).resolve()
+
+        if export_notebook and backend != "colab":
+            msg = "--export-notebook requires --backend colab"
+            raise EmbeddingError(msg)
 
         if backend in {"colab", "aws_spot"}:
             spec = build_remote_eeg_job_spec(
@@ -264,11 +333,84 @@ def embed_eeg_cmd(
                 dataset_cfg=dataset_cfg,
                 emb_cfg=emb_cfg,
                 backend=backend,
+                gpu_type=gpu,
                 synthetic=synthetic,
                 force=force,
                 skip_cloud=effective_skip_cloud,
                 skip_dvc=skip_dvc,
             )
+            if export_notebook:
+                eff_cfg = cfg.model_copy(
+                    update={"paths": cfg.paths.model_copy(update={"data_dir": eff_data_dir})}
+                )
+                eff_sync_mode: NotebookSyncMode = (
+                    sync_mode if sync_mode is not None else ("rclone" if rclone_remote else "none")
+                )
+                eff_output_mode: NotebookOutputMode = (
+                    output_mode
+                    if output_mode is not None
+                    else ("drive" if eff_sync_mode == "rclone" else "download")
+                )
+                eff_embed_source: bool = (
+                    embed_source if embed_source is not None else (eff_sync_mode != "rclone")
+                )
+                nb_res = export_colab_notebook(
+                    spec,
+                    config=eff_cfg,
+                    repo_root=repo_root,
+                    out_dir=out_dir,
+                    gdrive_root=gdrive_root,
+                    sync_mode=eff_sync_mode,
+                    rclone_remote=rclone_remote,
+                    output_mode=eff_output_mode,
+                    embed_source=eff_embed_source,
+                    auto_disconnect=not no_auto_disconnect,
+                    dry_run=dry_run,
+                )
+                mode = "DRY RUN" if nb_res.dry_run else "EXPORTED"
+                _console.print(
+                    f"Notebook Export [{mode}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
+                    f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded} "
+                    f"auto_disconnect={nb_res.auto_disconnect}"
+                )
+                _console.print(f"  Notebook:  {nb_res.notebook_path}")
+                if nb_res.bootstrap_path is not None:
+                    _console.print(f"  Bootstrap: {nb_res.bootstrap_path}")
+                _console.print(f"  Archive:   {nb_res.archive_path}")
+                _console.print(f"  Manifest:  {nb_res.manifest_path}")
+                if nb_res.uploaded_via_rclone and nb_res.rclone_remote is not None:
+                    _console.print(
+                        f"  rclone:   uploaded to {nb_res.rclone_remote} "
+                        f"({nb_res.gdrive_remote_dir})"
+                    )
+                elif nb_res.copied_to_gdrive and nb_res.gdrive_mount_dir is not None:
+                    _console.print(f"  Drive:    {nb_res.gdrive_mount_dir} (copied)")
+                elif nb_res.output_mode == "drive":
+                    _console.print(
+                        f"  Drive:    {nb_res.gdrive_remote_dir} (Colab-account Drive output)"
+                    )
+                if nb_res.rclone_hint and not nb_res.uploaded_via_rclone:
+                    _console.print(f"  rclone:   {' '.join(nb_res.rclone_hint)}", markup=False)
+                for warn in nb_res.warnings:
+                    _console.print(f"[yellow]WARN:[/yellow] {warn}")
+                if not nb_res.dry_run:
+                    if nb_res.uploaded_via_rclone and nb_res.rclone_remote is not None:
+                        _console.print(
+                            f"Next: open {nb_res.notebook_path.name} from Google Drive on "
+                            f"colab.google.com, select {nb_res.gpu_type} GPU, and Run All.\n"
+                            f"Then pull & import automatically:\n"
+                            f"  uv run samav compute import-bundle --job-id {nb_res.job_id} "
+                            f"--rclone-remote {nb_res.rclone_remote}"
+                        )
+                    else:
+                        _console.print(
+                            f"Next: on colab.google.com (under your Colab account), upload "
+                            f"{nb_res.notebook_path.name}, select {nb_res.gpu_type} GPU, "
+                            f"and Run All.\nThen import the downloaded samav_out.tar.gz:\n"
+                            f"  uv run samav compute import-bundle <path-to-samav_out.tar.gz> "
+                            f"--manifest {nb_res.manifest_path}"
+                        )
+                raise typer.Exit(code=0)
             runner = get_compute_backend(
                 cfg,
                 profile=spec.profile,

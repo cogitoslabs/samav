@@ -9,7 +9,7 @@ No AWS keys, `.env` files, or IAM secrets are ever uploaded to remote workers. R
 | Backend | OS Support | GPUs | Auth / Infra | Cost Guardrail | Auto-Teardown |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`colab`** (default) | Windows, WSL2, Linux, macOS | `L4`, `T4`, `A100` | `google-colab-cli` OAuth2 (`colab usage`) | Compute Unit (CU) balance; `120 min` default max | `finally: colab stop` + `colab sessions` check |
-| **`aws_spot`** | WSL2, Linux, macOS (`sky` CLI has no WSL2 fallback) | `T4`, `L4`, `A10G`, `L40S` | AWS CLI/SSO + `infra/modules/compute_iam/` | `$0.60/hr` (`spot_gpu`), `$1.50/hr` (`heavy_gpu`); Spot pre-flight cap | `autostop: 10 min`, `down: true` |
+| **`aws_spot`** | WSL2, Linux, macOS (`sky` CLI has no WSL2 fallback) | `T4`, `L4`, `A10G`, `L40S` | AWS CLI/SSO + `infra/modules/compute_iam/` | `$1.00/hr` (`spot_gpu`), `$1.50/hr` (`heavy_gpu`); Spot pre-flight cap | `autostop: 10 min`, `down: true` |
 | **`local`** | All OSes | `CPU` (or local CUDA if `[gpu]` installed) | None | Zero cost (NumPy fallback if PyTorch absent) | In-process (no VM) |
 
 ---
@@ -180,11 +180,70 @@ Run from Windows PowerShell, WSL2, Linux, or macOS.
 
 > **Quiet terminal during `colab exec`:** Unlike `drivemount` (which streams interactively), `upload` and `colab exec` buffer output until completion. A quiet terminal for a few minutes after `Mounted at /content/drive` (while Python 3.12 + `[gpu]` install) is normal — check `colab sessions` or `colab usage` in another terminal if curious.
 
+### Web UI Fallback (No `colab` CLI)
+
+If `colab new --gpu L4` returns HTTP 503 while `colab.google.com` grants L4 runtimes in the browser, export a **self-contained** 1-cell notebook (never touches Google Drive for Desktop so accounts cannot mix).
+
+**Recommended: `rclone` bound to your Colab account (zero manual uploads/downloads):**
+
+One-time setup (keeps your Colab account completely separate from Google Drive for Desktop):
+1. Install `rclone` (`winget install Rclone.Rclone` on Windows) and reopen your terminal.
+2. Create your own Google Cloud OAuth **Desktop app** Client ID under your Colab account (avoids Google's `Error 403: rate_limit_exceeded` on rclone's shared client ID):
+   - Enable **Google Drive API** on a project in Google Cloud Console.
+   - Configure the OAuth consent screen (**Internal** for Workspace, or **External** + add your Colab email under **Audience → Test users** to avoid `Error 403: access_denied`).
+   - Create an **OAuth client ID** of type **Desktop app** and copy the Client ID and Client Secret.
+3. Run `rclone config` → `n` → name `colab_gdrive` → storage `drive` → paste your Client ID & Secret → scope `1` → sign in with your **Colab** Google account → `n` (Shared Drive) → `y` → `q`. Verify with `rclone lsd colab_gdrive:`.
+
+```bash
+# 1. Export & upload clean launcher .ipynb + samav_bootstrap.py + samav_src.tar.gz + export_manifest.json
+#    (implies --sync-mode rclone, --output-mode drive, and --no-embed-source)
+uv run samav compute export-notebook --name gpu-smoke --cmd "uv run --frozen --no-sync samav compute smoke --in-worker --backend colab --gpu L4 --profile colab_gpu --skip-cloud" --gpu L4 --rclone-remote colab_gdrive:
+
+# 2. On colab.google.com: open run_<job_id>.ipynb from Google Drive, select L4 GPU, Run All.
+#    Writes samav_out.tar.gz to MyDrive/samav_jobs/<job_id>/, flushes Drive, and disconnects automatically.
+
+# 3. Pull via rclone (omit --job-id to auto-select the latest export, or pass an 8-char suffix),
+#    confirm disconnected, and replay MLflow/DVC
+uv run samav compute import-bundle --rclone-remote colab_gdrive: --confirm-stopped
+```
+
+**No-`rclone` fallback (manual browser upload + Files sidebar download):**
+
+```bash
+# Omit --rclone-remote (defaults to --sync-mode none, --output-mode download)
+uv run samav compute export-notebook --name gpu-smoke --cmd "uv run --frozen --no-sync samav compute smoke --in-worker --backend colab --gpu L4 --profile colab_gpu --skip-cloud" --gpu L4
+uv run samav compute import-bundle <path-to-samav_out.tar.gz> --manifest data/compute/exports/<job_id>/export_manifest.json --confirm-stopped
+```
+
 ---
 
 ## 3. Smoke Test: AWS Spot Workloads
 
 Run from **WSL2, Linux, or macOS** (native Windows without `sky` on `PATH` reports `unconfigured`).
+
+### One-Time `managed_job` IAM Setup (`skypilot-v1` Controller Role)
+
+Skip this if you only use `-o compute.skypilot_mode=ephemeral_cluster` (recommended for short dev/embedding jobs — zero controller VM, faster startup, and fewer moving parts). For multi-hour `managed_job` runs, attach the Terraform-managed PassRole policy to `skypilot-v1` once in WSL2:
+
+```bash
+POLICY_ARN=$(terraform -chdir=infra/envs/dev output -raw spot_worker_passrole_policy_arn)
+aws iam attach-role-policy --role-name skypilot-v1 --policy-arn "$POLICY_ARN"
+
+# Verify with iam:PassedToService context (the policy is least-privilege scoped to EC2)
+aws iam simulate-principal-policy \
+  --policy-source-arn "arn:aws:iam::$(aws sts get-caller-identity --query Account --output text):role/skypilot-v1" \
+  --action-names iam:PassRole \
+  --resource-arns "$(terraform -chdir=infra/envs/dev output -raw spot_worker_role_arn)" \
+  --context-entries ContextKeyName=iam:PassedToService,ContextKeyValues=ec2.amazonaws.com,ContextKeyType=string \
+  --query "EvaluationResults[].EvalDecision" --output text
+```
+
+### `ephemeral_cluster` vs. `managed_job`
+
+| Mode | Best For | Trade-off |
+| :--- | :--- | :--- |
+| `ephemeral_cluster` | Short jobs (1–5 min, e.g., DEAP `luna`/`reve`) | No controller VM cost/boot delay, direct logs, no `skypilot-v1` `PassRole` hop |
+| `managed_job` (default) | Multi-hour training runs | Adds an On-Demand `m6i.xlarge` controller VM + automatic preemption recovery; requires `skypilot-v1` `PassRole` and benefits from bumping `L-3819A6DF` Spot quota above `4.0` vCPUs |
 
 1. **Preview the SkyPilot config and task YAML (dry-run, zero spend):**
 
@@ -234,7 +293,7 @@ Run from **WSL2, Linux, or macOS** (native Windows without `sky` on `PATH` repor
    ```
 
 **What to expect on Colab:**
-- **Packaged source:** Allowlisted files only (`pyproject.toml`, `uv.lock`, `.python-version`, `README.md`, `dvc.yaml`, `.dvc/config`, `configs/**/*.yaml`, `src/samav/**`, `scripts/*.py`). `data/`, `.env`, `.aws/`, `.git/`, `infra/`, and `.venv/` are excluded, so commands need self-contained or freshly generated inputs.
+- **Packaged source:** Allowlisted files only (`pyproject.toml`, `uv.lock`, `.python-version`, `README.md`, `dvc.yaml`, `dvc.lock`, `.dvc/config`, `configs/**/*.yaml`, `src/samav/**`, `scripts/*.py`). `data/`, `.env`, `.aws/`, `.git/`, `infra/`, and `.venv/` are excluded, so commands need self-contained or freshly generated inputs (or worker `dvc pull` on AWS Spot).
 - **Command safety rules:** Allowed executables are `samav`, `uv`, `python`, `python3`, and `echo` (for `python`/`python3`, only `-m samav...` or `scripts/<name>.py`). Inline `python -c`, backticks, `$(...)`, and unquoted shell operators (`; | & < > ( )`) are rejected.
 - **Returned outputs:** `data/compute/bootstrap.log`, any `--output-path` entries relative to `data/`, and any emitted `data/compute/runs/*/run_bundle.json`. If your command does not emit a `run_bundle.json`, `ColabBackend` synthesizes a fallback bundle containing `bootstrap.log` and `exit_code`.
 
@@ -277,7 +336,7 @@ Run from **WSL2, Linux, or macOS**.
 
 | Flag | Purpose |
 | :--- | :--- |
-| `--profile heavy_gpu` / `--gpu L40S` | Select `g6e.xlarge` (`L40S`, `$1.50/hr` cap) instead of default `spot_gpu` (`L4`/`A10G`/`T4`, `$0.60/hr` cap) |
+| `--profile heavy_gpu` / `--gpu L40S` | Select `g6e.xlarge` (`L40S`, `$1.50/hr` cap) instead of default `spot_gpu` (`L4`/`A10G`/`T4`, `$1.00/hr` cap) |
 | `--region <aws-region>` | Pin a single AWS compute region (skips automatic `fallback_regions` probing). S3 SSE-KMS uploads and downloads stay pinned to your Terraform `aws_region` (`ap-south-1`). |
 | `--output-path <rel-path>` | Repeatable; relative path under remote `data/` to include in `out.tar.gz` and download locally |
 | `--dvc-pull <target>` | Repeatable; DVC target pulled on the worker before running `--cmd` (`aws_spot` installs `--group mlops`) |
@@ -382,7 +441,13 @@ uv run samav compute down --all
 | `InsufficientInstanceCapacity` on AWS Spot | No spare Spot GPU capacity in the current region/AZs (`$0` spent; S3 `404` and missing report are follow-on effects). | Try `--gpu T4` (`g4dn.xlarge`), retry off-peak, or pass `-o compute.spot_retry_until_up=true`. Check `L-3819A6DF` G/VT Spot quota before requesting another region. |
 | `Drive credentials could not be propagated (HTTP 400)` | Browser approved Drive OAuth under a different Google account than `colab whoami`, or left granular Drive scopes unchecked. | Confirm `colab whoami`, open the printed OAuth URL in a browser signed into that exact account, and allow all requested Drive scopes. |
 | `failed to remove file ...\.venv\lib64: Access is denied` (Windows) | `uv` ran in WSL2 without `UV_PROJECT_ENVIRONMENT` set, leaving a WSL symlink inside Windows `.venv/`. | Ensure `UV_PROJECT_ENVIRONMENT="$HOME/.venvs/samav"` is in WSL2 `~/.bashrc`, then run `wsl -d Ubuntu -- rm -rf /mnt/<drive>/<path>/.venv` and `uv sync --frozen` on Windows. |
-| `sky status` returns `BrokenProcessPool` | Stale/broken SkyPilot local API server process pool (e.g., after an earlier server inherited a deleted temp config path). | Run `sky api stop && sky status` in WSL2 Ubuntu (`AwsSpotBackend` now passes `--config` instead of `SKYPILOT_CONFIG` to prevent this). |
+| `sky status` returns `BrokenProcessPool` | Stale/broken SkyPilot local API server process pool (e.g., after an earlier server inherited a deleted temp config path). | Run `uv run sky api stop && uv run sky status` in WSL2 Ubuntu (`AwsSpotBackend` now passes `--config` instead of `SKYPILOT_CONFIG` to prevent this). |
+| Bare `sky` launches *Beneath a Steel Sky* game (Ubuntu) | `/usr/games/sky` from Debian package `beneath-a-steel-sky` shadows SkyPilot outside the venv. | Always run `uv run sky ...`, or remove the game: `sudo apt remove --purge -y beneath-a-steel-sky && hash -r`. |
+| `OSError: [Errno 18] Invalid cross-device link` (`managed_job` on WSL2) | SkyPilot staged local `file_mounts` across `/tmp` (`tmpfs`) and `~/.sky` (`ext4`). | Fixed automatically in `AwsSpotBackend` (stages under `~/.cache/samav/tmp` and sets `sky_env["TMPDIR"]`). |
+| `Controller role 'skypilot-v1' lacks iam:PassRole` (even after attaching policy) | `simulate_principal_policy` returned `implicitDeny` without `iam:PassedToService=ec2.amazonaws.com` context. | Fixed in `src/samav/cloud/aws_adapter.py`; confirm with the `--context-entries` command in Section 3 above. |
+| `MaxSpotInstanceCountExceeded` on AWS Spot | Account G/VT Spot quota (`L-3819A6DF`) is `4.0` vCPUs (`1x` `g4dn`/`g5`/`g6.xlarge`), or a terminated worker left an `active` Spot request. | Check `aws ec2 describe-spot-instance-requests --region <r> --filters Name=state,Values=open,active`, cancel stale requests with `aws ec2 cancel-spot-instance-requests`, or request a quota increase to `8+` vCPUs. |
+| `ERROR: /tmp/samav_work is not a git repository` during worker `dvc pull` | Clean source tarball excludes `.git/` and `.dvc/config.local` (placeholder bucket in `.dvc/config`). | Fixed in `runtime.py` (`dvc.lock` allowlisted) and `aws_spot.py` (sets `core.no_scm true`, `core.remote`, `url`, `sse`, `sse_kms_key_id` locally from `SAMAV_MLOPS_BUCKET` / `SAMAV_KMS_KEY_ARN`). |
+| `rclone` OAuth `Error 403: rate_limit_exceeded` / `access_denied` | Shared default rclone OAuth app is rate-limited, or custom External app lacks your Colab email under Test users. | Create a Desktop OAuth Client ID under your Colab account, enable Google Drive API, and add your Colab email under **Audience → Test users** (see Section 2 Web UI Fallback). |
 
 ---
 
@@ -393,7 +458,7 @@ uv run samav compute down --all
 | Profile | `backend` | `gpu_type` | `skypilot_mode` | `any_of` Instances | `max_hourly_cost_usd` | `max_runtime_minutes` |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | `colab_gpu.yaml` (default) | `colab` | `L4` | `null` | `[]` | `0.0` | `120` |
-| `spot_gpu.yaml` | `aws_spot` | `L4` | `managed_job` | `g6.xlarge` (`L4:1`), `g5.xlarge` (`A10G:1`), `g4dn.xlarge` (`T4:1`) | `0.60` | `240` |
+| `spot_gpu.yaml` | `aws_spot` | `L4` | `managed_job` | `g6.xlarge` (`L4:1`), `g5.xlarge` (`A10G:1`), `g4dn.xlarge` (`T4:1`) | `1.00` | `240` |
 | `heavy_gpu.yaml` | `aws_spot` | `L40S` | `managed_job` | `g6e.xlarge` (`L40S:1`) | `1.50` | `360` |
 
 Both AWS Spot profiles probe `fallback_regions: [ap-south-1, us-east-1, eu-west-1]` automatically using EC2 Spot placement scores (picking the highest-scoring price-eligible region, breaking ties in that order). In `ephemeral_cluster` mode, `InsufficientInstanceCapacity` automatically retries the next ranked region. Pass `--region <aws-region>` on `check`, `smoke`, or `submit` to pin a single compute region; S3/KMS reads and writes always stay pinned to Terraform `aws_region`.
