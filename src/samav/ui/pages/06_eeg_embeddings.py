@@ -30,6 +30,8 @@ from samav.embeddings.verifier import verify_eeg_embeddings
 from samav.errors import SamavError
 from samav.ui.eeg_embeddings_helpers import (
     StatToken,
+    build_dim_std_figure,
+    build_norm_figure,
     build_subject_norm_rows,
     cache_tokens_for_embeddings,
     check_local_execution_policy,
@@ -37,6 +39,7 @@ from samav.ui.eeg_embeddings_helpers import (
     default_dry_run_for_backend,
     format_empty_state_message,
     load_window_embeddings_with_manifest,
+    resolve_ui_repo_root,
 )
 
 st.set_page_config(page_title="EEG Embeddings — SAMAV Workbench", layout="wide")
@@ -47,10 +50,7 @@ _BACKEND_OPTIONS: Final[tuple[ComputeBackendName, ...]] = ("colab", "aws_spot", 
 
 
 def _resolve_repo_root() -> Path:
-    cwd = Path.cwd().resolve()
-    if (cwd / "pyproject.toml").is_file() and (cwd / "src" / "samav").is_dir():
-        return cwd
-    return Path(__file__).resolve().parents[4]
+    return resolve_ui_repo_root(Path(__file__))
 
 
 def _load_runtime_config(
@@ -144,39 +144,12 @@ def _init_session_state() -> None:
 
 
 def _build_norm_figure(rows: list[dict[str, Any]]) -> go.Figure:
-    by_subj: dict[str, list[float]] = {}
-    for row in rows:
-        by_subj.setdefault(str(row["subject_id"]), []).append(float(row["l2_norm"]))
-    fig = go.Figure()
-    for sid in sorted(by_subj):
-        fig.add_trace(go.Box(y=by_subj[sid], name=sid, boxpoints="outliers"))
-    fig.update_layout(
-        title="Window L2 Norm Distribution by Subject",
-        xaxis_title="Subject",
-        yaxis_title="L2 Norm",
-        showlegend=False,
-        height=340,
-        margin={"l": 20, "r": 20, "t": 45, "b": 40},
-    )
+    fig: go.Figure = build_norm_figure(rows)
     return fig
 
 
 def _build_dim_std_figure(dim_stds: list[float], threshold: float) -> go.Figure:
-    fig = go.Figure(data=[go.Histogram(x=dim_stds, nbinsx=24, name="Dim Std")])
-    fig.add_vline(
-        x=threshold,
-        line_dash="dash",
-        line_color="red",
-        annotation_text=f"min={threshold:.1e}",
-        annotation_position="top right",
-    )
-    fig.update_layout(
-        title="Per-Dimension Standard Deviation vs. Anti-Collapse Threshold",
-        xaxis_title="Feature Dimension Std",
-        yaxis_title="Dimension Count",
-        height=340,
-        margin={"l": 20, "r": 20, "t": 45, "b": 40},
-    )
+    fig: go.Figure = build_dim_std_figure(dim_stds, threshold)
     return fig
 
 

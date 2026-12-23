@@ -1,4 +1,4 @@
-"""Read-only 5-gate integrity, provenance, key-alignment, and anti-collapse EEG verifier."""
+"""Read-only 5-gate integrity, provenance, key-alignment, and anti-collapse verifier."""
 
 import hashlib
 import re

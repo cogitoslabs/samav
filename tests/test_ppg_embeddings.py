@@ -98,9 +98,16 @@ def test_ppg_hydra_configs_and_schema_invariants() -> None:
     with pytest.raises(ValidationError, match="not allowed for modality"):
         EmbeddingsConfig.model_validate({**eeg_mock.model_dump(), "encoder_name": "normwear2"})
 
-    # Invalid bandpass bounds.
+    # Invalid bandpass bounds & unsupported encoders.
     with pytest.raises(ValidationError, match="both be set or both be None"):
         EmbeddingsConfig.model_validate({**emb_mock.model_dump(), "bandpass_low_hz": 0.5})
+    for unsupported_preset in ("embeddings=ppg_mock", "embeddings=eeg_mock", "embeddings=eeg_luna"):
+        unsup = _load_cfg(unsupported_preset).embeddings
+        assert unsup is not None
+        with pytest.raises(ValidationError, match="Bandpass filtering is not supported"):
+            EmbeddingsConfig.model_validate(
+                {**unsup.model_dump(), "bandpass_low_hz": 0.5, "bandpass_high_hz": 8.0}
+            )
     with pytest.raises(ValidationError, match="Invalid bandpass bounds"):
         EmbeddingsConfig.model_validate(
             {
@@ -290,6 +297,32 @@ def test_normwear2_backbone_safetensors_offline(
         assert out.shape == (2, 16)
         assert out.dtype == np.float32
         assert np.all(np.isfinite(out))
+
+        # Explicit valid-patch mean-pooling parity against backbone forward_features().
+        with torch.inference_mode():
+            feats = enc._model.forward_features(torch.from_numpy(prep))
+            valid_patches = int(np.ceil(n_samples / small_cfg.patch_size))
+            assert feats.shape[2] == valid_patches
+            expected_pooled = feats[:, :, :valid_patches, :].float().mean(dim=2).flatten(1).numpy()
+        assert np.allclose(out, expected_pooled, atol=1e-6)
+
+    # Interleaved preprocess() calls must NOT truncate earlier batches (B-3 regression).
+    win_batch = rng.standard_normal((2, 1, 128)).astype(np.float32)
+    base_batch = rng.standard_normal((2, 1, 32)).astype(np.float32)
+    expected_win = enc.encode_batch(enc.preprocess(win_batch, 64, ("PPG",)), ("PPG",))
+    prep_win = enc.preprocess(win_batch, 64, ("PPG",))
+    _prep_base = enc.preprocess(base_batch, 64, ("PPG",))
+    interleaved_win = enc.encode_batch(prep_win, ("PPG",))
+    assert np.array_equal(interleaved_win, expected_win)
+
+    # Causal attention: mutating trailing patch must not alter earlier valid patch features.
+    short_arr = torch.from_numpy(rng.standard_normal((1, 1, 64)).astype(np.float32))
+    mutated_arr = short_arr.clone()
+    mutated_arr[:, :, 48:] += 25.0
+    with torch.inference_mode():
+        f_orig = enc._model.forward_features(short_arr)
+        f_mut = enc._model.forward_features(mutated_arr)
+    assert torch.allclose(f_orig[:, :, :3, :], f_mut[:, :, :3, :], atol=1e-6)
 
     # Rejects missing encoder key.
     missing_state = dict(full_state)
@@ -629,6 +662,22 @@ def test_ppg_cli_dvc_and_param_budget(
     assert bad_ppg_luna.exit_code == 1
     bad_ppg_reve = _RUNNER.invoke(app, ["embed", "ppg", "deap", "--encoder", "reve", "--dry-run"])
     assert bad_ppg_reve.exit_code == 1
+    # Hydra override cannot bypass subcommand modality guard on remote backend (B-6 regression).
+    bad_override = _RUNNER.invoke(
+        app,
+        [
+            "embed",
+            "ppg",
+            "deap",
+            "--backend",
+            "aws_spot",
+            "--dry-run",
+            "-o",
+            "embeddings=eeg_luna",
+        ],
+    )
+    assert bad_override.exit_code == 1
+    assert "does not match command modality" in bad_override.output
 
     # Omitted --encoder on verify --modality ppg defaults to normwear2 (fails missing cache).
     default_enc = _RUNNER.invoke(
@@ -784,6 +833,47 @@ class _PpgStubTrackingBackend:
         )
 
 
+class _FakeNormWear2Encoder:
+    """Lightweight pure-NumPy PPGEncoder stub exercising supported normwear2 configs offline."""
+
+    def __init__(self, cfg: EmbeddingsConfig) -> None:
+        from samav.embeddings.base import build_encoder_metadata
+
+        self._cfg = cfg
+        self._meta = build_encoder_metadata(cfg)
+        self._proj = (
+            np.random.default_rng(77).standard_normal((3, cfg.embedding_dim)).astype(np.float32)
+        )
+
+    def metadata(self) -> Any:
+        return self._meta
+
+    def load_weights(self) -> None:
+        return None
+
+    def preprocess(
+        self,
+        ppg_signals: np.ndarray[Any, Any],
+        sample_rate_hz: int,
+        channel_names: tuple[str, ...],
+    ) -> np.ndarray[Any, Any]:
+        del sample_rate_hz, channel_names
+        return np.ascontiguousarray(ppg_signals, dtype=np.float32)
+
+    def encode_batch(
+        self,
+        preprocessed_batch: np.ndarray[Any, Any],
+        channel_names: tuple[str, ...],
+    ) -> np.ndarray[Any, Any]:
+        del channel_names
+        arr = np.asarray(preprocessed_batch, dtype=np.float32)
+        stats = np.stack(
+            [arr.mean(axis=(1, 2)), arr.std(axis=(1, 2)), arr.max(axis=(1, 2))],
+            axis=1,
+        )
+        return np.ascontiguousarray(stats @ self._proj, dtype=np.float32)
+
+
 def test_ppg_mlflow_bundle_bandpass_invalidation_and_npz_guards(
     synthetic_deap_processed_env: Path,
     tmp_path: Path,
@@ -792,16 +882,18 @@ def test_ppg_mlflow_bundle_bandpass_invalidation_and_npz_guards(
     from samav.compute.base import RunBundle
 
     base_cfg = _load_cfg("embeddings=ppg_mock", "compute=colab_gpu")
-    assert base_cfg.embeddings is not None
-    bp_cfg = base_cfg.model_copy(
+    nw2_base = _load_cfg("embeddings=ppg_normwear2", "compute=colab_gpu")
+    assert nw2_base.embeddings is not None
+    bp_cfg = nw2_base.model_copy(
         update={
-            "embeddings": base_cfg.embeddings.model_copy(
+            "embeddings": nw2_base.embeddings.model_copy(
                 update={"bandpass_low_hz": 0.5, "bandpass_high_hz": 8.0, "bandpass_order": 2}
             )
         }
     )
+    assert bp_cfg.embeddings is not None
     data_dir = tmp_path / "ppg_bp_data"
-    out_dir = data_dir / "synthetic" / "embeddings" / "deap" / "ppg" / "mock"
+    out_dir = data_dir / "synthetic" / "embeddings" / "deap" / "ppg" / "normwear2"
     shutil.copytree(
         synthetic_deap_processed_env / "synthetic" / "processed" / "deap",
         data_dir / "synthetic" / "processed" / "deap",
@@ -819,11 +911,12 @@ def test_ppg_mlflow_bundle_bandpass_invalidation_and_npz_guards(
             embeddings_dir=out_dir,
             repo_root=REPO_ROOT,
         ),
+        encoder=_FakeNormWear2Encoder(bp_cfg.embeddings),
         tracking_backend=stub,
     )
     assert report1.mlflow_run_id == "ppg-stub-run-1"
     assert stub.experiment == "samav-embeddings"
-    assert stub.run_name == "embed-ppg-deap-mock"
+    assert stub.run_name == "embed-ppg-deap-normwear2"
     assert stub.tags["modality"] == "ppg"
     assert stub.params["emb_bandpass_hz"] == "0.5-8.0"
     artifact_pairs = {(p.name, ap) for p, ap in stub.artifacts}
@@ -836,19 +929,20 @@ def test_ppg_mlflow_bundle_bandpass_invalidation_and_npz_guards(
     bundle_files = list(data_dir.rglob("run_bundle.json"))
     assert len(bundle_files) == 1
     bundle = RunBundle.model_validate_json(bundle_files[0].read_text(encoding="utf-8"))
-    assert bundle.job_name == "embed-ppg-deap-mock"
+    assert bundle.job_name == "embed-ppg-deap-normwear2"
     assert bundle.tags["modality"] == "ppg"
     assert bundle.params["emb_bandpass_hz"] == "0.5-8.0"
     assert all(not p.endswith(".parquet") for p in bundle.artifact_rel_paths)
 
     # Changing bandpass_low_hz invalidates existing subject shards and recomputes all 4.
-    bp_changed = base_cfg.model_copy(
+    bp_changed = nw2_base.model_copy(
         update={
-            "embeddings": base_cfg.embeddings.model_copy(
+            "embeddings": nw2_base.embeddings.model_copy(
                 update={"bandpass_low_hz": 0.6, "bandpass_high_hz": 8.0, "bandpass_order": 2}
             )
         }
     )
+    assert bp_changed.embeddings is not None
     report2 = run_ppg_embedding_pipeline(
         PpgEmbeddingRequest(
             config=bp_changed,
@@ -858,7 +952,8 @@ def test_ppg_mlflow_bundle_bandpass_invalidation_and_npz_guards(
             data_dir=data_dir,
             embeddings_dir=out_dir,
             repo_root=REPO_ROOT,
-        )
+        ),
+        encoder=_FakeNormWear2Encoder(bp_changed.embeddings),
     )
     assert report2.computed_subjects == 4
     assert report2.skipped_subjects == 0

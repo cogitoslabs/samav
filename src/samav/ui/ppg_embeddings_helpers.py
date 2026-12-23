@@ -8,10 +8,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 from samav.config.schema import ComputeBackendName, EncoderName
-from samav.embeddings.base import WINDOW_EMBEDDINGS_FILENAME
-from samav.embeddings.verifier import read_bounded_parquet
 from samav.ui.eeg_embeddings_helpers import (
     StatToken as StatToken,
+)
+from samav.ui.eeg_embeddings_helpers import (
+    build_dim_std_figure as build_dim_std_figure,
+)
+from samav.ui.eeg_embeddings_helpers import (
+    build_norm_figure as build_norm_figure,
 )
 from samav.ui.eeg_embeddings_helpers import (
     build_subject_norm_rows as build_subject_norm_rows,
@@ -24,6 +28,12 @@ from samav.ui.eeg_embeddings_helpers import (
 )
 from samav.ui.eeg_embeddings_helpers import (
     default_dry_run_for_backend as default_dry_run_for_backend,
+)
+from samav.ui.eeg_embeddings_helpers import (
+    load_window_embeddings_with_manifest,
+)
+from samav.ui.eeg_embeddings_helpers import (
+    resolve_ui_repo_root as resolve_ui_repo_root,
 )
 from samav.ui.eeg_embeddings_helpers import (
     stat_token as stat_token,
@@ -131,13 +141,32 @@ def format_ppg_empty_state_message(
 ) -> str:
     """Build actionable empty-state guidance when cached PPG embeddings are absent."""
     mode = "synthetic" if synthetic else "real"
-    cli_cmd = format_ppg_cli_command(
-        dataset=dataset,
-        encoder=encoder,
-        backend="local" if encoder == "mock" else "colab",
-        synthetic=synthetic,
-        skip_cloud=encoder == "mock",
-    )
+    if synthetic:
+        cli_cmd = format_ppg_cli_command(
+            dataset=dataset,
+            encoder=encoder,
+            backend="local",
+            synthetic=True,
+            skip_cloud=True,
+        )
+        if encoder == "normwear2":
+            return (
+                f"No cached {mode} PPG embeddings found for dataset '{dataset}' with encoder "
+                f"'{encoder}'. Synthetic runs are local-only (remote GPU backends reject "
+                f"`--synthetic`). Run locally with `[gpu]` extras: `{cli_cmd}` — or switch "
+                f"Encoder to 'mock' for offline CPU extraction."
+            )
+    else:
+        backend: ComputeBackendName = "local" if encoder == "mock" else "colab"
+        cli_cmd = format_ppg_cli_command(
+            dataset=dataset,
+            encoder=encoder,
+            backend=backend,
+            synthetic=False,
+            skip_cloud=encoder == "mock",
+        )
+        if backend == "colab":
+            cli_cmd = f"{cli_cmd} -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache"
     return (
         f"No cached {mode} PPG embeddings found for dataset '{dataset}' with encoder '{encoder}'. "
         f"Use the sidebar button **Extract & verify PPG embeddings** or run: `{cli_cmd}`"
@@ -153,52 +182,12 @@ def load_ppg_window_embeddings_with_manifest(
     max_manifest_bytes: int = 2_097_152,
 ) -> tuple[NDArray[np.float32], list[dict[str, Any]], NDArray[np.float64]]:
     """Load PPG window embeddings joined with manifest arousal_bin and quadrant."""
-    win_tbl = read_bounded_parquet(
-        embeddings_dir / WINDOW_EMBEDDINGS_FILENAME,
-        max_bytes=max_parquet_bytes,
-        label="window_embeddings",
+    return load_window_embeddings_with_manifest(
+        embeddings_dir=embeddings_dir,
+        processed_dir=processed_dir,
+        embedding_dim=embedding_dim,
+        max_parquet_bytes=max_parquet_bytes,
+        max_manifest_bytes=max_manifest_bytes,
+        include_arousal=True,
+        arousal_formatter=format_arousal_label,
     )
-    man_tbl = read_bounded_parquet(
-        processed_dir / "manifest.parquet",
-        max_bytes=max_manifest_bytes,
-        label="manifest",
-    )
-    man_names = set(man_tbl.schema.names)
-    man_wids = [int(v) for v in man_tbl.column("window_id").to_pylist()]
-    man_quads = (
-        [str(v) for v in man_tbl.column("quadrant").to_pylist()]
-        if "quadrant" in man_names
-        else ["UNKNOWN"] * len(man_wids)
-    )
-    man_arousals: list[int | str | None] = (
-        man_tbl.column("arousal_bin").to_pylist()
-        if "arousal_bin" in man_names
-        else [None] * len(man_wids)
-    )
-    labels_by_wid: dict[int, tuple[str, str]] = {
-        wid: (format_arousal_label(arousal), quad)
-        for wid, arousal, quad in zip(man_wids, man_arousals, man_quads, strict=True)
-    }
-
-    cols = [win_tbl.column(f"emb_{i}").to_numpy(zero_copy_only=False) for i in range(embedding_dim)]
-    matrix = np.ascontiguousarray(np.column_stack(cols), dtype=np.float32)
-    dim_stds = np.std(matrix.astype(np.float64, copy=False), axis=0)
-
-    wids = [int(v) for v in win_tbl.column("window_id").to_pylist()]
-    sids = [str(v) for v in win_tbl.column("subject_id").to_pylist()]
-    trials = [int(v) for v in win_tbl.column("trial_idx").to_pylist()]
-    w_idxs = [int(v) for v in win_tbl.column("window_idx").to_pylist()]
-    meta_rows: list[dict[str, Any]] = []
-    for wid, sid, t_idx, w_idx in zip(wids, sids, trials, w_idxs, strict=True):
-        arousal_label, quad_label = labels_by_wid.get(wid, ("Unknown", "UNKNOWN"))
-        meta_rows.append(
-            {
-                "window_id": wid,
-                "subject_id": sid,
-                "trial_idx": t_idx,
-                "window_idx": w_idx,
-                "arousal_bin": arousal_label,
-                "quadrant": quad_label,
-            }
-        )
-    return matrix, meta_rows, np.asarray(dim_stds, dtype=np.float64)

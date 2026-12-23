@@ -1,4 +1,4 @@
-"""Torch-free EEGEncoder protocol, factory, and strict Pydantic v2 artifact schemas."""
+"""Torch-free SignalEncoder protocol (EEG/PPG), factory, and strict Pydantic v2 schemas."""
 
 from __future__ import annotations
 

@@ -26,6 +26,8 @@ from samav.embeddings.verifier import verify_embeddings
 from samav.errors import SamavError
 from samav.ui.ppg_embeddings_helpers import (
     StatToken,
+    build_dim_std_figure,
+    build_norm_figure,
     build_subject_norm_rows,
     cache_tokens_for_embeddings,
     check_ppg_local_execution_policy,
@@ -33,6 +35,7 @@ from samav.ui.ppg_embeddings_helpers import (
     default_dry_run_for_backend,
     format_ppg_empty_state_message,
     load_ppg_window_embeddings_with_manifest,
+    resolve_ui_repo_root,
 )
 
 st.set_page_config(page_title="PPG embeddings — SAMAV Workbench", layout="wide")
@@ -48,10 +51,7 @@ _PCA_COLOR_OPTIONS: Final[tuple[Literal["subject_id", "arousal_bin", "quadrant"]
 
 
 def _resolve_repo_root() -> Path:
-    cwd = Path.cwd().resolve()
-    if (cwd / "pyproject.toml").is_file() and (cwd / "src" / "samav").is_dir():
-        return cwd
-    return Path(__file__).resolve().parents[4]
+    return resolve_ui_repo_root(Path(__file__))
 
 
 def _load_runtime_config(
@@ -145,38 +145,21 @@ def _init_session_state() -> None:
 
 
 def _build_norm_figure(rows: list[dict[str, Any]]) -> go.Figure:
-    by_subj: dict[str, list[float]] = {}
-    for row in rows:
-        by_subj.setdefault(str(row["subject_id"]), []).append(float(row["l2_norm"]))
-    fig = go.Figure()
-    for sid in sorted(by_subj):
-        fig.add_trace(go.Box(y=by_subj[sid], name=sid, boxpoints="outliers"))
-    fig.update_layout(
+    fig: go.Figure = build_norm_figure(
+        rows,
         title="PPG window L2 norm distribution by subject",
-        xaxis_title="Subject",
         yaxis_title="L2 norm",
-        showlegend=False,
-        height=340,
-        margin={"l": 20, "r": 20, "t": 45, "b": 40},
     )
     return fig
 
 
 def _build_dim_std_figure(dim_stds: list[float], threshold: float) -> go.Figure:
-    fig = go.Figure(data=[go.Histogram(x=dim_stds, nbinsx=24, name="Dim std")])
-    fig.add_vline(
-        x=threshold,
-        line_dash="dash",
-        line_color="red",
-        annotation_text=f"min={threshold:.1e}",
-        annotation_position="top right",
-    )
-    fig.update_layout(
+    fig: go.Figure = build_dim_std_figure(
+        dim_stds,
+        threshold,
         title="Per-dimension standard deviation vs. anti-collapse threshold",
         xaxis_title="Feature dimension std",
         yaxis_title="Dimension count",
-        height=340,
-        margin={"l": 20, "r": 20, "t": 45, "b": 40},
     )
     return fig
 
@@ -327,11 +310,17 @@ if trigger:
             if not allowed:
                 st.session_state["ppg_embed_last_error"] = guidance
             elif dry_run:
-                manifest_exists = (processed_dir / "manifest.parquet").is_file()
-                st.session_state["ppg_embed_last_banner"] = (
-                    f"Local dry-run OK: manifest_exists={manifest_exists}, "
-                    f"output_dir={embeddings_dir}"
-                )
+                manifest_path = processed_dir / "manifest.parquet"
+                manifest_exists = manifest_path.is_file()
+                if manifest_exists:
+                    st.session_state["ppg_embed_last_banner"] = (
+                        f"Local dry-run OK: manifest_exists=True, output_dir={embeddings_dir}"
+                    )
+                else:
+                    st.session_state["ppg_embed_last_error"] = (
+                        f"Local dry-run failed: canonical manifest.parquet not found at "
+                        f"{manifest_path} (output_dir={embeddings_dir})"
+                    )
             else:
                 extracted_report = run_ppg_embedding_pipeline(
                     PpgEmbeddingRequest(

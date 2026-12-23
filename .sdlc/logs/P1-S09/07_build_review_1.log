@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-review P1-S09"
+
+--- OUTPUT ---
+Build review for **P1-S09** written to [P1-S09.md](file:///E:/dev/samav/.sdlc/build_review/P1-S09.md).
+
+**Final Verdict:** `Needs changes` (1 `high`, 3 `med`, 5 `low` open findings):
+
+- **B-1 (`high`):** Spike S-1 and GPU `NormWear-2` execution are still unverified (`test_normwear2_backbone_safetensors_offline` skipped without `torch`, leaving [_normwear2_backbone.py](file:///E:/dev/samav/src/samav/embeddings/_normwear2_backbone.py) and [ppg_normwear2.py](file:///E:/dev/samav/src/samav/embeddings/ppg_normwear2.py) unexecuted at runtime, and live parity/DEAP extraction unrecorded in [TS-P1-S09.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S09.md)).
+- **B-2 (`med`):** Unrelated files committed in `54e0391` — [spec-review.md](file:///E:/dev/samav/.agents/skills/feature/actions/spec-review.md), [00_spec_review_1.log](file:///E:/dev/samav/.sdlc/logs/S1-P09/00_spec_review_1.log), and [state.json](file:///E:/dev/samav/.sdlc/state/S1-P09/state.json) (plus out-of-scope timeout bump in [test_ui_classical_baselines.py](file:///E:/dev/samav/tests/test_ui_classical_baselines.py)).
+- **B-3 (`med`):** Mutable `_last_valid_patches` scalar in [ppg_normwear2.py](file:///E:/dev/samav/src/samav/embeddings/ppg_normwear2.py#L47) can silently truncate embeddings on interleaved `preprocess()` / `encode_batch()` calls.
+- **B-4 (`med`):** Non-`None` `bandpass_low_hz` / `bandpass_high_hz` are accepted in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py) and logged as `emb_bandpass_hz` in [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py) even though `mock`, `luna`, and `reve` ignore them (exercised in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L787)).
+- **B-5 – B-9 (`low`):** Invalid `--backend colab --synthetic` hint in [ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py#L126-L144), `-o embeddings=...` modality bypass on remote backends in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L242-L265), CLI/UI duplication before `P1-S13`, missing causality/pooling assertions in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L286), and minor Page 7 dry-run / docstring polish.
+
+Verified offline checks: `bandpass_sos_batch()` handles lengths `2, 3, 4, 5, 6, 15, 16` across orders `1, 2, 4, 8`; flattened `dataset=deap` + `embeddings=ppg_normwear2` param count is `193` (`199 <= MAX_RUN_PARAMS = 256`).
+
+*(Note: I didn't modify any code or state files. When ready, run `/feature build-rework P1-S09` to address the review items.)*
+
+STATUS: EXIT 0 (168.3s)

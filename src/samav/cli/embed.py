@@ -115,6 +115,12 @@ def _load_embed_config(
     if cfg.embeddings is None:
         msg = "SamavConfig.embeddings is required"
         raise EmbeddingError(msg)
+    if cfg.embeddings.modality != modality:
+        msg = (
+            f"Loaded embeddings config modality {cfg.embeddings.modality!r} does not match "
+            f"command modality {modality!r} (check -o embeddings=... overrides)"
+        )
+        raise EmbeddingError(msg)
     return cfg, cfg.dataset, cfg.embeddings
 
 
@@ -448,131 +454,159 @@ def _run_embed_command(
         raise typer.Exit(code=1) from exc
 
 
+_DatasetArg = Annotated[str, typer.Argument(help="Dataset name (e.g. deap).")]
+_BackendOpt = Annotated[
+    ComputeBackendName,
+    typer.Option("--backend", help="Compute backend: local, colab, or aws_spot."),
+]
+_GpuOpt = Annotated[
+    GpuType | None,
+    typer.Option("--gpu", help="Optional GPU override for remote backend (e.g. L4, T4)."),
+]
+_ExportNotebookOpt = Annotated[
+    bool,
+    typer.Option(
+        "--export-notebook",
+        help="Export a 1-cell Colab Web runner notebook instead of invoking colab CLI.",
+    ),
+]
+_OutDirOpt = Annotated[
+    Path | None,
+    typer.Option("--out-dir", help="Local output folder when using --export-notebook."),
+]
+_GdriveRootOpt = Annotated[
+    Path | None,
+    typer.Option("--gdrive-root", help="Override local Google Drive 'My Drive' mount path."),
+]
+_SyncModeOpt = Annotated[
+    NotebookSyncMode | None,
+    typer.Option("--sync-mode", help="Transport: none, rclone, auto, or mount."),
+]
+_RcloneRemoteOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--rclone-remote",
+        help="rclone remote for Colab account (e.g. colab_gdrive:); implies rclone sync.",
+    ),
+]
+_OutputModeOpt = Annotated[
+    NotebookOutputMode | None,
+    typer.Option(
+        "--output-mode",
+        help="Output mode: download (browser) or drive (auto-selected for rclone).",
+    ),
+]
+_EmbedSourceOpt = Annotated[
+    bool | None,
+    typer.Option(
+        "--embed-source/--no-embed-source",
+        help="Embed source+bootstrap in .ipynb (defaults to off for rclone, on otherwise).",
+    ),
+]
+_NoAutoDisconnectOpt = Annotated[
+    bool,
+    typer.Option("--no-auto-disconnect", help="Keep Colab Web runtime alive after job exit."),
+]
+_SyntheticOpt = Annotated[
+    bool,
+    typer.Option("--synthetic", help="Use isolated synthetic processed/embeddings paths."),
+]
+_ForceOpt = Annotated[
+    bool,
+    typer.Option("--force", help="Ignore existing subject shards and recompute all."),
+]
+_DryRunOpt = Annotated[
+    bool,
+    typer.Option("--dry-run", help="Render job spec or validate local inputs without writing."),
+]
+_SkipCloudOpt = Annotated[
+    bool,
+    typer.Option("--skip-cloud", help="Skip MLflow logging and cloud replay."),
+]
+_SkipDvcOpt = Annotated[
+    bool,
+    typer.Option("--skip-dvc", help="Skip DVC status checks and remote DVC targets."),
+]
+_StrictFullOpt = Annotated[
+    bool,
+    typer.Option("--strict-full", help="Require full dataset subject/window/baseline counts."),
+]
+_EmitBundleOpt = Annotated[
+    bool,
+    typer.Option("--emit-bundle", help="Write RunBundle JSON for remote post-flight sync."),
+]
+_BundleDvcTargetOpt = Annotated[
+    list[str] | None,
+    typer.Option("--bundle-dvc-target", help="DVC target to record inside emitted RunBundle."),
+]
+_ReportedBackendOpt = Annotated[
+    ComputeBackendName | None,
+    typer.Option(
+        "--reported-backend",
+        help="Originating backend name recorded in audit/RunBundle provenance.",
+    ),
+]
+_ReportedProfileOpt = Annotated[
+    str | None,
+    typer.Option(
+        "--reported-profile",
+        help="Originating compute profile recorded in RunBundle provenance.",
+    ),
+]
+_DataDirOpt = Annotated[
+    Path | None,
+    typer.Option("--data-dir", help="Override SAMAV data directory."),
+]
+_ProcessedDirOpt = Annotated[
+    Path | None,
+    typer.Option("--processed-dir", help="Override canonical processed dataset directory."),
+]
+_EmbeddingsDirOpt = Annotated[
+    Path | None,
+    typer.Option("--embeddings-dir", help="Override embeddings output directory."),
+]
+_ConfigDirOpt = Annotated[
+    Path | None,
+    typer.Option("--config-dir", help="Override Hydra configs directory."),
+]
+_OverrideOpt = Annotated[
+    list[str] | None,
+    typer.Option("-o", "--override", help="Additional Hydra KEY=VAL override."),
+]
+
+
 @embed_app.command("eeg")
 def embed_eeg_cmd(
-    dataset: Annotated[str, typer.Argument(help="Dataset name (e.g. deap).")],
+    dataset: _DatasetArg,
     encoder: Annotated[
         EncoderName,
         typer.Option("--encoder", help="EEG encoder: luna, reve, or mock."),
     ] = "luna",
-    backend: Annotated[
-        ComputeBackendName,
-        typer.Option("--backend", help="Compute backend: local, colab, or aws_spot."),
-    ] = "local",
-    gpu: Annotated[
-        GpuType | None,
-        typer.Option("--gpu", help="Optional GPU override for remote backend (e.g. L4, T4)."),
-    ] = None,
-    export_notebook: Annotated[
-        bool,
-        typer.Option(
-            "--export-notebook",
-            help="Export a 1-cell Colab Web runner notebook instead of invoking colab CLI.",
-        ),
-    ] = False,
-    out_dir: Annotated[
-        Path | None,
-        typer.Option("--out-dir", help="Local output folder when using --export-notebook."),
-    ] = None,
-    gdrive_root: Annotated[
-        Path | None,
-        typer.Option("--gdrive-root", help="Override local Google Drive 'My Drive' mount path."),
-    ] = None,
-    sync_mode: Annotated[
-        NotebookSyncMode | None,
-        typer.Option("--sync-mode", help="Transport: none, rclone, auto, or mount."),
-    ] = None,
-    rclone_remote: Annotated[
-        str | None,
-        typer.Option(
-            "--rclone-remote",
-            help="rclone remote for Colab account (e.g. colab_gdrive:); implies rclone sync.",
-        ),
-    ] = None,
-    output_mode: Annotated[
-        NotebookOutputMode | None,
-        typer.Option(
-            "--output-mode",
-            help="Output mode: download (browser) or drive (auto-selected for rclone).",
-        ),
-    ] = None,
-    embed_source: Annotated[
-        bool | None,
-        typer.Option(
-            "--embed-source/--no-embed-source",
-            help="Embed source+bootstrap in .ipynb (defaults to off for rclone, on otherwise).",
-        ),
-    ] = None,
-    no_auto_disconnect: Annotated[
-        bool,
-        typer.Option("--no-auto-disconnect", help="Keep Colab Web runtime alive after job exit."),
-    ] = False,
-    synthetic: Annotated[
-        bool,
-        typer.Option("--synthetic", help="Use isolated synthetic processed/embeddings paths."),
-    ] = False,
-    force: Annotated[
-        bool,
-        typer.Option("--force", help="Ignore existing subject shards and recompute all."),
-    ] = False,
-    dry_run: Annotated[
-        bool,
-        typer.Option("--dry-run", help="Render job spec or validate local inputs without writing."),
-    ] = False,
-    skip_cloud: Annotated[
-        bool,
-        typer.Option("--skip-cloud", help="Skip MLflow logging and cloud replay."),
-    ] = False,
-    skip_dvc: Annotated[
-        bool,
-        typer.Option("--skip-dvc", help="Skip DVC status checks and remote DVC targets."),
-    ] = False,
-    strict_full: Annotated[
-        bool,
-        typer.Option("--strict-full", help="Require full dataset subject/window/baseline counts."),
-    ] = False,
-    emit_bundle: Annotated[
-        bool,
-        typer.Option("--emit-bundle", help="Write RunBundle JSON for remote post-flight sync."),
-    ] = False,
-    bundle_dvc_target: Annotated[
-        list[str] | None,
-        typer.Option("--bundle-dvc-target", help="DVC target to record inside emitted RunBundle."),
-    ] = None,
-    reported_backend: Annotated[
-        ComputeBackendName | None,
-        typer.Option(
-            "--reported-backend",
-            help="Originating backend name recorded in audit/RunBundle provenance.",
-        ),
-    ] = None,
-    reported_profile: Annotated[
-        str | None,
-        typer.Option(
-            "--reported-profile",
-            help="Originating compute profile recorded in RunBundle provenance.",
-        ),
-    ] = None,
-    data_dir: Annotated[
-        Path | None,
-        typer.Option("--data-dir", help="Override SAMAV data directory."),
-    ] = None,
-    processed_dir: Annotated[
-        Path | None,
-        typer.Option("--processed-dir", help="Override canonical processed dataset directory."),
-    ] = None,
-    embeddings_dir: Annotated[
-        Path | None,
-        typer.Option("--embeddings-dir", help="Override embeddings output directory."),
-    ] = None,
-    config_dir: Annotated[
-        Path | None,
-        typer.Option("--config-dir", help="Override Hydra configs directory."),
-    ] = None,
-    override: Annotated[
-        list[str] | None,
-        typer.Option("-o", "--override", help="Additional Hydra KEY=VAL override."),
-    ] = None,
+    backend: _BackendOpt = "local",
+    gpu: _GpuOpt = None,
+    export_notebook: _ExportNotebookOpt = False,
+    out_dir: _OutDirOpt = None,
+    gdrive_root: _GdriveRootOpt = None,
+    sync_mode: _SyncModeOpt = None,
+    rclone_remote: _RcloneRemoteOpt = None,
+    output_mode: _OutputModeOpt = None,
+    embed_source: _EmbedSourceOpt = None,
+    no_auto_disconnect: _NoAutoDisconnectOpt = False,
+    synthetic: _SyntheticOpt = False,
+    force: _ForceOpt = False,
+    dry_run: _DryRunOpt = False,
+    skip_cloud: _SkipCloudOpt = False,
+    skip_dvc: _SkipDvcOpt = False,
+    strict_full: _StrictFullOpt = False,
+    emit_bundle: _EmitBundleOpt = False,
+    bundle_dvc_target: _BundleDvcTargetOpt = None,
+    reported_backend: _ReportedBackendOpt = None,
+    reported_profile: _ReportedProfileOpt = None,
+    data_dir: _DataDirOpt = None,
+    processed_dir: _ProcessedDirOpt = None,
+    embeddings_dir: _EmbeddingsDirOpt = None,
+    config_dir: _ConfigDirOpt = None,
+    override: _OverrideOpt = None,
 ) -> None:
     """Extract and cache frozen EEG foundation embeddings for windows and pre-trial baselines."""
     _run_embed_command(
@@ -609,129 +643,36 @@ def embed_eeg_cmd(
 
 @embed_app.command("ppg")
 def embed_ppg_cmd(
-    dataset: Annotated[str, typer.Argument(help="Dataset name (e.g. deap).")],
+    dataset: _DatasetArg,
     encoder: Annotated[
         EncoderName,
         typer.Option("--encoder", help="PPG encoder: normwear2 or mock."),
     ] = "normwear2",
-    backend: Annotated[
-        ComputeBackendName,
-        typer.Option("--backend", help="Compute backend: local, colab, or aws_spot."),
-    ] = "local",
-    gpu: Annotated[
-        GpuType | None,
-        typer.Option("--gpu", help="Optional GPU override for remote backend (e.g. L4, T4)."),
-    ] = None,
-    export_notebook: Annotated[
-        bool,
-        typer.Option(
-            "--export-notebook",
-            help="Export a 1-cell Colab Web runner notebook instead of invoking colab CLI.",
-        ),
-    ] = False,
-    out_dir: Annotated[
-        Path | None,
-        typer.Option("--out-dir", help="Local output folder when using --export-notebook."),
-    ] = None,
-    gdrive_root: Annotated[
-        Path | None,
-        typer.Option("--gdrive-root", help="Override local Google Drive 'My Drive' mount path."),
-    ] = None,
-    sync_mode: Annotated[
-        NotebookSyncMode | None,
-        typer.Option("--sync-mode", help="Transport: none, rclone, auto, or mount."),
-    ] = None,
-    rclone_remote: Annotated[
-        str | None,
-        typer.Option(
-            "--rclone-remote",
-            help="rclone remote for Colab account (e.g. colab_gdrive:); implies rclone sync.",
-        ),
-    ] = None,
-    output_mode: Annotated[
-        NotebookOutputMode | None,
-        typer.Option(
-            "--output-mode",
-            help="Output mode: download (browser) or drive (auto-selected for rclone).",
-        ),
-    ] = None,
-    embed_source: Annotated[
-        bool | None,
-        typer.Option(
-            "--embed-source/--no-embed-source",
-            help="Embed source+bootstrap in .ipynb (defaults to off for rclone, on otherwise).",
-        ),
-    ] = None,
-    no_auto_disconnect: Annotated[
-        bool,
-        typer.Option("--no-auto-disconnect", help="Keep Colab Web runtime alive after job exit."),
-    ] = False,
-    synthetic: Annotated[
-        bool,
-        typer.Option("--synthetic", help="Use isolated synthetic processed/embeddings paths."),
-    ] = False,
-    force: Annotated[
-        bool,
-        typer.Option("--force", help="Ignore existing subject shards and recompute all."),
-    ] = False,
-    dry_run: Annotated[
-        bool,
-        typer.Option("--dry-run", help="Render job spec or validate local inputs without writing."),
-    ] = False,
-    skip_cloud: Annotated[
-        bool,
-        typer.Option("--skip-cloud", help="Skip MLflow logging and cloud replay."),
-    ] = False,
-    skip_dvc: Annotated[
-        bool,
-        typer.Option("--skip-dvc", help="Skip DVC status checks and remote DVC targets."),
-    ] = False,
-    strict_full: Annotated[
-        bool,
-        typer.Option("--strict-full", help="Require full dataset subject/window/baseline counts."),
-    ] = False,
-    emit_bundle: Annotated[
-        bool,
-        typer.Option("--emit-bundle", help="Write RunBundle JSON for remote post-flight sync."),
-    ] = False,
-    bundle_dvc_target: Annotated[
-        list[str] | None,
-        typer.Option("--bundle-dvc-target", help="DVC target to record inside emitted RunBundle."),
-    ] = None,
-    reported_backend: Annotated[
-        ComputeBackendName | None,
-        typer.Option(
-            "--reported-backend",
-            help="Originating backend name recorded in audit/RunBundle provenance.",
-        ),
-    ] = None,
-    reported_profile: Annotated[
-        str | None,
-        typer.Option(
-            "--reported-profile",
-            help="Originating compute profile recorded in RunBundle provenance.",
-        ),
-    ] = None,
-    data_dir: Annotated[
-        Path | None,
-        typer.Option("--data-dir", help="Override SAMAV data directory."),
-    ] = None,
-    processed_dir: Annotated[
-        Path | None,
-        typer.Option("--processed-dir", help="Override canonical processed dataset directory."),
-    ] = None,
-    embeddings_dir: Annotated[
-        Path | None,
-        typer.Option("--embeddings-dir", help="Override embeddings output directory."),
-    ] = None,
-    config_dir: Annotated[
-        Path | None,
-        typer.Option("--config-dir", help="Override Hydra configs directory."),
-    ] = None,
-    override: Annotated[
-        list[str] | None,
-        typer.Option("-o", "--override", help="Additional Hydra KEY=VAL override."),
-    ] = None,
+    backend: _BackendOpt = "local",
+    gpu: _GpuOpt = None,
+    export_notebook: _ExportNotebookOpt = False,
+    out_dir: _OutDirOpt = None,
+    gdrive_root: _GdriveRootOpt = None,
+    sync_mode: _SyncModeOpt = None,
+    rclone_remote: _RcloneRemoteOpt = None,
+    output_mode: _OutputModeOpt = None,
+    embed_source: _EmbedSourceOpt = None,
+    no_auto_disconnect: _NoAutoDisconnectOpt = False,
+    synthetic: _SyntheticOpt = False,
+    force: _ForceOpt = False,
+    dry_run: _DryRunOpt = False,
+    skip_cloud: _SkipCloudOpt = False,
+    skip_dvc: _SkipDvcOpt = False,
+    strict_full: _StrictFullOpt = False,
+    emit_bundle: _EmitBundleOpt = False,
+    bundle_dvc_target: _BundleDvcTargetOpt = None,
+    reported_backend: _ReportedBackendOpt = None,
+    reported_profile: _ReportedProfileOpt = None,
+    data_dir: _DataDirOpt = None,
+    processed_dir: _ProcessedDirOpt = None,
+    embeddings_dir: _EmbeddingsDirOpt = None,
+    config_dir: _ConfigDirOpt = None,
+    override: _OverrideOpt = None,
 ) -> None:
     """Extract and cache frozen PPG foundation embeddings for windows and pre-trial baselines."""
     _run_embed_command(

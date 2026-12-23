@@ -1,0 +1,23 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature retest P1-S09"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+`uv run ruff check .` (`All checks passed!`) and `uv run mypy` (`Success: no issues found in 127 source files`) passed. `uv run pytest` is running in the background; I will update [.sdlc/test_results/P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md) and report the results as soon as it finishes.
+Retest complete for **P1-S09**; [.sdlc/test_results/P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md) has been updated.
+
+### Quality Gate (`test_cmd`)
+- **`uv run ruff check .`:** Passed (`All checks passed!`, exit `0`)
+- **`uv run mypy`:** Passed (`Success: no issues found in 127 source files`, exit `0`)
+- **`uv run pytest`:** Passed — **291 passed, 3 skipped, 1 warning in 462.66s (0:07:42)** (exit `0`)
+
+### Results Summary
+- **Table totals:** `20` rows — **`20 pass`, `0 fail`**
+- **Updated rows (reflecting post-review diff):** `T-2`, `T-3`, `T-4` (`BANDPASS_SUPPORTED_ENCODERS`), `T-8` (interleaved `preprocess()` B-3, valid-patch mean-pooling parity & causal trailing-patch checks; still skipped cleanly without `torch`), `T-11` (`_FakeNormWear2Encoder` on `ppg_normwear2`), `T-12` (remote `-o embeddings=eeg_luna` B-6 guard), `T-13`, `T-14`, `T-18`, and `T-20`.
+- **Skipped (unchanged):** `tests/test_ppg_embeddings.py::test_normwear2_backbone_safetensors_offline` (no `torch` in CPU env) and 2 pre-existing Windows symlink tests (`tests/test_eeg_verifier.py`, `tests/test_track_ab_audit.py`).
+- **Warning (unchanged):** pre-existing SQLAlchemy `SADeprecationWarning` inside `mlflow` (`tests/test_mlflow_client.py`).
+- **Carried over (not re-run in lean `08b_retest`):** `T-1` (`ruff format --check .`), `T-16` (DVC DAG/list), `T-17` (isolated CLI smoke chain).
+- **Failing rows:** None. No row changed status; existing **Previous Failures / Rework History** was preserved.
+
+Ready for `08c_verify_fixes` / `08d_build_rework_verify` when you want to proceed.
+
+STATUS: EXIT 0 (522.9s)

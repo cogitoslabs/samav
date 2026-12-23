@@ -44,7 +44,6 @@ class NormWear2Encoder:
         self._device: Any = None
         self._device_type: str = "cpu"
         self._amp_dtype: Any = None
-        self._last_valid_patches: int | None = None
 
     def metadata(self) -> EncoderMetadata:
         return self._meta
@@ -124,7 +123,6 @@ class NormWear2Encoder:
                 f"model_max_in_length ({self._cfg.model_max_in_length})"
             )
             raise EmbeddingError(msg)
-        self._last_valid_patches = valid_patches
         return padded
 
     def encode_batch(
@@ -150,12 +148,6 @@ class NormWear2Encoder:
                 f"model_max_in_length ({self._cfg.model_max_in_length})"
             )
             raise EmbeddingError(msg)
-        valid_patches = (
-            self._last_valid_patches
-            if self._last_valid_patches is not None and 1 <= self._last_valid_patches <= n_patches
-            else n_patches
-        )
-
         import torch
 
         x_tensor = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32)).to(self._device)
@@ -168,7 +160,7 @@ class NormWear2Encoder:
             ),
         ):
             features = self._model.forward_features(x_tensor)  # (B, nvar, P, E)
-            pooled = features[:, :, :valid_patches, :].float().mean(dim=2).flatten(start_dim=1)
+            pooled = features.float().mean(dim=2).flatten(start_dim=1)
 
         out = np.ascontiguousarray(pooled.detach().cpu().numpy(), dtype=np.float32)
         expected_shape = (int(arr.shape[0]), self._cfg.embedding_dim)

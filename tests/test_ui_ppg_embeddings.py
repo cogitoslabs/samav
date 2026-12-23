@@ -95,6 +95,15 @@ def test_ppg_ui_helper_contracts() -> None:
         synthetic=False,
     )
     assert "deap" in empty_msg and "normwear2" in empty_msg
+    assert "compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache" in empty_msg
+
+    empty_synth_msg = format_ppg_empty_state_message(
+        dataset="deap",
+        encoder="normwear2",
+        synthetic=True,
+    )
+    assert "--backend local --synthetic" in empty_synth_msg
+    assert "--backend colab --synthetic" not in empty_synth_msg
 
     rng = np.random.default_rng(11)
     mat = rng.standard_normal((24, 16)).astype(np.float32)

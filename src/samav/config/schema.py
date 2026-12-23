@@ -46,6 +46,7 @@ MODALITY_ALLOWED_ENCODERS: Final[dict[EmbeddingModality, frozenset[EncoderName]]
     "eeg": frozenset({"luna", "reve", "mock"}),
     "ppg": frozenset({"normwear2", "mock"}),
 }
+BANDPASS_SUPPORTED_ENCODERS: Final[frozenset[EncoderName]] = frozenset({"normwear2"})
 PoolingMode = Literal["mean"]
 ChannelNormMode = Literal["zscore", "none"]
 
@@ -968,6 +969,12 @@ class EmbeddingsConfig(BaseModel):
             msg = "bandpass_low_hz and bandpass_high_hz must either both be set or both be None"
             raise ValueError(msg)
         if self.bandpass_low_hz is not None and self.bandpass_high_hz is not None:
+            if self.encoder_name not in BANDPASS_SUPPORTED_ENCODERS:
+                msg = (
+                    f"Bandpass filtering is not supported for encoder {self.encoder_name!r}; "
+                    f"supported encoders: {sorted(BANDPASS_SUPPORTED_ENCODERS)}"
+                )
+                raise ValueError(msg)
             nyquist_hz = 0.5 * float(self.target_sample_rate_hz)
             if not (0.0 < self.bandpass_low_hz < self.bandpass_high_hz < nyquist_hz):
                 msg = (

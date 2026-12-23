@@ -1,4 +1,4 @@
-"""Atomic dual-shard checkpointing and single-pass merge helpers for EEG embeddings."""
+"""Atomic dual-shard checkpointing and single-pass merge helpers for embeddings."""
 
 import logging
 import os
