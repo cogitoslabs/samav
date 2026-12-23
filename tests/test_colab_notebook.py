@@ -543,7 +543,7 @@ def test_rclone_remote_validation_export_and_pull(
     assert res.source_embedded is False
     assert res.bootstrap_path is not None and res.bootstrap_path.is_file()
     bootstrap_text = res.bootstrap_path.read_text(encoding="utf-8")
-    assert f'FALLBACK_BUNDLE_ID = {res.bundle_id!r}' in bootstrap_text
+    assert f"FALLBACK_BUNDLE_ID = {res.bundle_id!r}" in bootstrap_text
     assert 'env["SAMAV_BUNDLE_ID"] = FALLBACK_BUNDLE_ID' in bootstrap_text
     nb_doc = json.loads(res.notebook_path.read_text(encoding="utf-8"))
     nb_code = "".join(nb_doc["cells"][0]["source"])
@@ -660,4 +660,3 @@ def test_resolve_latest_job_id_uses_manifest_timestamp(tmp_path: Path) -> None:
         (d / EXPORT_MANIFEST_FILENAME).write_text(manifest.model_dump_json(), encoding="utf-8")
 
     assert resolve_latest_job_id(exports) == "embed-eeg-deap-reve-22222222"
-

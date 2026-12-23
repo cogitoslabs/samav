@@ -130,10 +130,7 @@ def _validate_disjoint_gdrive_dirs(cache_dir: str | None, jobs_dir: str) -> None
         )
         raise ComputeError(msg)
     if cache_parts[: len(jobs_parts)] == jobs_parts:
-        msg = (
-            f"gdrive_cache_dir ({cache_dir!r}) must not be inside "
-            f"gdrive_jobs_dir ({jobs_dir!r})."
-        )
+        msg = f"gdrive_cache_dir ({cache_dir!r}) must not be inside gdrive_jobs_dir ({jobs_dir!r})."
         raise ComputeError(msg)
 
 
@@ -176,8 +173,7 @@ def render_colab_runner_notebook(
 
     if needs_drive:
         mount_block = (
-            "from google.colab import drive\n\n"
-            'drive.mount("/content/drive", force_remount=False)\n'
+            'from google.colab import drive\n\ndrive.mount("/content/drive", force_remount=False)\n'
         )
     else:
         mount_block = "drive = None\n"
@@ -845,9 +841,7 @@ def import_colab_bundle(
     size_bytes = bundle_tar.stat().st_size
     max_archive_bytes = compute_cfg.max_bundle_bytes * 2
     if size_bytes > max_archive_bytes:
-        msg = (
-            f"Output bundle tarball exceeds size limit ({size_bytes} > {max_archive_bytes} bytes)"
-        )
+        msg = f"Output bundle tarball exceeds size limit ({size_bytes} > {max_archive_bytes} bytes)"
         raise ComputeError(msg)
 
     warnings: list[str] = []

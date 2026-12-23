@@ -17,9 +17,7 @@ def extract_mydrive_relpath(
     """Convert ``/content/drive/MyDrive/<subpath>`` into a validated relative POSIX path."""
     normalized = gdrive_dir.replace("\\", "/").rstrip("/")
     if not normalized.startswith(MYDRIVE_PREFIX):
-        msg = (
-            f"{field_name} must start with {MYDRIVE_PREFIX!r} for auto-sync, got {gdrive_dir!r}"
-        )
+        msg = f"{field_name} must start with {MYDRIVE_PREFIX!r} for auto-sync, got {gdrive_dir!r}"
         raise ComputeError(msg)
     rel = normalized.removeprefix(MYDRIVE_PREFIX).strip("/")
     if not rel or any(part in ("", ".", "..") for part in rel.split("/")):

@@ -27,7 +27,7 @@ COPY --chown=samav:samav configs ./configs
 COPY --chown=samav:samav scripts ./scripts
 COPY --chown=samav:samav tests ./tests
 COPY --chown=samav:samav data ./data
-COPY --chown=samav:samav .gitignore .dockerignore .env.example ./
+COPY --chown=samav:samav dvc.yaml .gitignore .dockerignore .env.example ./
 
 RUN uv sync --frozen --no-editable --no-cache \
     && chown -R samav:samav /app
