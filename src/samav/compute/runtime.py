@@ -39,6 +39,7 @@ _ALLOWLIST_TOP_FILES: Final[tuple[str, ...]] = (
     ".python-version",
     "README.md",
     "dvc.yaml",
+    "dvc.lock",
     ".dvc/config",
 )
 _FORBIDDEN_ARCHIVE_PATTERNS: Final[tuple[str, ...]] = (

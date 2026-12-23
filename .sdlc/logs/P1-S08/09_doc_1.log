@@ -1,0 +1,16 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S08"
+
+--- OUTPUT ---
+Created verified user documentation for **P1-S08** in [Doc-P1-S08.md](file:///E:/dev/samav/docs/Doc-P1-S08.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L12) (`Status: Docs Completed`, `2026-12-22`).
+
+### What Was Covered
+- **Overview & Comparison Tables:** Encoder matrix (`luna`, `reve`, `mock` with verified commit SHAs, dims, sample rates, and `dvc.yaml` stages) and backend matrix (`colab`, `aws_spot`, `local`).
+- **Initial Setup & Zero-Manual-Lookup:** Offline quick path, optional `[gpu]` / `ui` / `mlops` groups, link to [Doc-P1-S07.md](file:///E:/dev/samav/docs/Doc-P1-S07.md) for Colab/AWS Spot WSL2 setup, and a compact `Manual One-Time Settings` table (only `HF_TOKEN` if overriding to a gated checkpoint, and non-default `compute.gdrive_cache_dir`).
+- **Task-First Workflows:** Offline `mock` smoke test, Colab Pro, AWS Spot, local `[gpu]` + DVC repro, `samav embed verify`, and a full **Page 6 (`06 EEG Embeddings`)** UI section (launch, exact sidebar controls & defaults, local `mock`-only execution guard, KPI cards, Plotly charts, and CLI-only flags).
+- **Operations, Troubleshooting & Appendix:** Day-2 resume/override notes, symptom → cause → fix table, exact config/path/env-var/Parquet-schema/CLI references, link to [P1-S08.md](file:///E:/dev/samav/.sdlc/test_results/P1-S08.md) (`263 passed, 2 skipped`), and current limitations (Spike S-1 live GPU validation, Spike S-2 Colab gated token passthrough, segment-local z-score shift hook for `P1-S10`).
+
+### Notable Alignments with Live Source
+- Documented `aws_spot.py`'s actual secret passthrough (`task.yaml` `secrets:` + `--secret HF_TOKEN`, allowlisted in `ALLOWED_PASSTHROUGH_ENV_VARS`) rather than `--env HF_TOKEN` from the older TS text.
+- Documented both explicit DVC stages (`embed_eeg_luna`, `embed_eeg_reve`), `job_spec.py` / `_shards.py`, remote `--synthetic` rejection, and `gated: false` defaults for `PulpBio/LUNA` and `brain-bzh/reve-base`.
+
+STATUS: EXIT 0 (162.8s)

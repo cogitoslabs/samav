@@ -1,5 +1,6 @@
 """AwsSpotBackend orchestrating SkyPilot Spot GPU jobs with secret-free packaging."""
 
+import hashlib
 import os
 import shlex
 import shutil
@@ -17,6 +18,7 @@ from samav.cloud.control_plane import default_command_runner, read_terraform_out
 from samav.cloud.ports import (
     ObjectStoragePort,
     S3ObjectDownloadRequest,
+    S3ObjectUploadRequest,
     SpotPricingPort,
 )
 from samav.compute.base import (
@@ -192,6 +194,7 @@ def render_skypilot_job_yaml(
     git_sha: str,
     bundle_id: str,
     storage_region: str | None = None,
+    src_s3_key: str | None = None,
 ) -> tuple[str, str]:
     """Render (sky_config_yaml, task_yaml) with zero workdir/secret mounts."""
     effective_storage_region = storage_region or aws_region
@@ -237,7 +240,26 @@ def render_skypilot_job_yaml(
     dvc_pull_lines: list[str] = []
     if spec.dvc_pull_targets:
         quoted_pull = " ".join(shlex.quote(t) for t in spec.dvc_pull_targets)
-        dvc_pull_lines.append(f"uv run --frozen --group mlops dvc pull -- {quoted_pull}")
+        quoted_env = shlex.quote(spec.env)
+        dvc_pull_lines.extend(
+            [
+                "uv run --frozen --group mlops dvc config --local core.no_scm true",
+                f"uv run --frozen --group mlops dvc config --local core.remote {quoted_env}",
+                (
+                    f"uv run --frozen --group mlops dvc remote modify --local {quoted_env} "
+                    'url "s3://${SAMAV_MLOPS_BUCKET}/dvc-cache"'
+                ),
+                (
+                    f"uv run --frozen --group mlops dvc remote modify --local {quoted_env} "
+                    "sse aws:kms"
+                ),
+                (
+                    f"uv run --frozen --group mlops dvc remote modify --local {quoted_env} "
+                    'sse_kms_key_id "${SAMAV_KMS_KEY_ARN}"'
+                ),
+                f"uv run --frozen --group mlops dvc pull -- {quoted_pull}",
+            ]
+        )
 
     upload_script = "uv run --frozen --no-sync python -c " + shlex.quote(
         "import os, tarfile\n"
@@ -309,10 +331,22 @@ def render_skypilot_job_yaml(
         'exit "${JOB_RC}"',
     ]
 
+    fetch_src_lines: list[str] = []
+    if src_s3_key is not None:
+        src_uri = f"s3://{mlops_bucket_name}/{src_s3_key}"
+        fetch_src_lines = [
+            "command -v aws >/dev/null 2>&1 || python3 -m pip install -q awscli",
+            (
+                f"aws s3 cp --region {shlex.quote(effective_storage_region)} "
+                f"{shlex.quote(src_uri)} /tmp/samav_src.tar.gz"
+            ),
+        ]
+
     setup_cmd = "\n".join(
         [
             "set -euo pipefail",
             "rm -rf /tmp/samav_work && mkdir -p /tmp/samav_work",
+            *fetch_src_lines,
             "tar -xzf /tmp/samav_src.tar.gz -C /tmp/samav_work",
             "command -v uv >/dev/null 2>&1 || python3 -m pip install -q uv",
             "cd /tmp/samav_work",
@@ -333,9 +367,6 @@ def render_skypilot_job_yaml(
             },
             "any_of": any_of_entries,
         },
-        "file_mounts": {
-            "/tmp/samav_src.tar.gz": str(archive_local_path),  # noqa: S108
-        },
         "envs": {
             "SAMAV_SKIP_CLOUD": "1",
             "SAMAV_ENV": spec.env,
@@ -344,6 +375,12 @@ def render_skypilot_job_yaml(
         "setup": setup_cmd,
         "run": "\n".join(run_lines),
     }
+    if src_s3_key is None:
+        task_doc["file_mounts"] = {
+            "/tmp/samav_src.tar.gz": str(archive_local_path),  # noqa: S108
+        }
+    if spec.passthrough_env_vars:
+        task_doc["secrets"] = dict.fromkeys(spec.passthrough_env_vars)
 
     sky_cfg_yaml = yaml.safe_dump(sky_config, sort_keys=False)
     task_yaml = yaml.safe_dump(task_doc, sort_keys=False)
@@ -698,6 +735,18 @@ class AwsSpotBackend:
             msg = "AWS Spot guardrails failed: require use_spot=True, down=True, 0 < cap <= 2.0"
             raise ComputeError(msg)
 
+        # Validate secret passthrough env vars exist locally before infra calls or launching a VM.
+        if not dry_run:
+            missing_env_vars = [
+                var for var in spec.passthrough_env_vars if not os.environ.get(var, "").strip()
+            ]
+            if missing_env_vars:
+                msg = (
+                    "Missing required passthrough environment variable(s) for AWS Spot launch: "
+                    f"{', '.join(missing_env_vars)}"
+                )
+                raise ComputeError(msg)
+
         infra = self._resolve_infra(
             env=spec.env,
             override_region=spec.aws_region or self._region,
@@ -713,7 +762,15 @@ class AwsSpotBackend:
         bundle_id = f"{spec.job_name}-{uuid.uuid4().hex[:8]}"
         git_sha = get_git_sha(self._repo_root)
 
-        with tempfile.TemporaryDirectory(prefix="samav_spot_") as tmp_dir_str:
+        # Keep Spot staging on Path.home()'s filesystem on POSIX/WSL2 so SkyPilot's
+        # managed_job file_mounts translation into ~/.sky never hits EXDEV (Errno 18).
+        staging_root: Path | None = None
+        if not dry_run and os.name != "nt":
+            staging_root = Path.home() / ".cache" / "samav" / "tmp"
+            staging_root.mkdir(parents=True, exist_ok=True)
+            os.chmod(staging_root, 0o700)
+
+        with tempfile.TemporaryDirectory(prefix="samav_spot_", dir=staging_root) as tmp_dir_str:
             tmp_dir = Path(tmp_dir_str)
             os.chmod(tmp_dir, 0o700)
             archive_path = tmp_dir / "samav_src.tar.gz"
@@ -723,6 +780,11 @@ class AwsSpotBackend:
                 max_bytes=profile.max_bundle_bytes,
             )
             dry_run_compute_region = candidate_regions[0]
+            src_s3_key: str | None = (
+                f"compute-runs/{bundle_id}/src.tar.gz"
+                if profile.skypilot_mode == "managed_job"
+                else None
+            )
             sky_cfg_yaml, task_yaml = render_skypilot_job_yaml(
                 spec,
                 archive_local_path=archive_path,
@@ -733,8 +795,15 @@ class AwsSpotBackend:
                 storage_region=storage_region,
                 git_sha=git_sha,
                 bundle_id=bundle_id,
+                src_s3_key=src_s3_key,
+            )
+            env_comment = (
+                f"# passthrough_env_vars: {', '.join(spec.passthrough_env_vars)}\n"
+                if spec.passthrough_env_vars
+                else ""
             )
             rendered = (
+                f"{env_comment}"
                 f"# --- SKYPILOT_CONFIG ({profile.skypilot_mode}) ---\n"
                 f"{sky_cfg_yaml}\n"
                 f"# --- TASK YAML ({profile.profile_name}) ---\n"
@@ -794,6 +863,22 @@ class AwsSpotBackend:
             # never inherits a temporary config path that is deleted when submit() exits.
             sky_env = dict(os.environ)
             sky_env.pop("SKYPILOT_CONFIG", None)
+            if staging_root is not None:
+                sky_env["TMPDIR"] = str(staging_root)
+
+            if src_s3_key is not None:
+                archive_sha256 = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+                self._storage().upload_object_kms(
+                    S3ObjectUploadRequest(
+                        bucket=infra["mlops_bucket_name"],
+                        key=src_s3_key,
+                        kms_key_arn=infra["kms_key_arn"],
+                        local_path=archive_path,
+                        sha256=archive_sha256,
+                        region=storage_region,
+                        max_bytes=profile.max_bundle_bytes,
+                    )
+                )
 
             exec_timeout = profile.max_runtime_minutes * 60 + profile.exec_grace_timeout_seconds
             warnings: list[str] = list(probe_warnings)
@@ -819,6 +904,7 @@ class AwsSpotBackend:
                     storage_region=storage_region,
                     git_sha=git_sha,
                     bundle_id=bundle_id,
+                    src_s3_key=src_s3_key,
                 )
                 task_yaml_path.write_text(task_yaml, encoding="utf-8")
                 rendered = (
@@ -828,6 +914,9 @@ class AwsSpotBackend:
                     f"{task_yaml}"
                 )
 
+                secret_flags: tuple[str, ...] = tuple(
+                    tok for var in spec.passthrough_env_vars for tok in ("--secret", var)
+                )
                 launch_name = f"samav-{spec.job_name[:20]}-{uuid.uuid4().hex[:6]}"
                 if profile.skypilot_mode == "managed_job":
                     launch_args: tuple[str, ...] = (
@@ -837,6 +926,7 @@ class AwsSpotBackend:
                         str(sky_cfg_path),
                         "-n",
                         launch_name,
+                        *secret_flags,
                         "-y",
                         str(task_yaml_path),
                     )
@@ -847,6 +937,7 @@ class AwsSpotBackend:
                         str(sky_cfg_path),
                         "-c",
                         launch_name,
+                        *secret_flags,
                         "-y",
                         *(("--retry-until-up",) if profile.spot_retry_until_up else ()),
                         "--idle-minutes-to-autostop",

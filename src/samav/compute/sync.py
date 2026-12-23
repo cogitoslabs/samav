@@ -326,22 +326,30 @@ def sync_run_bundle(
         ]
 
         declared_outs = read_dvc_declared_outputs(repo_root)
+        job_exit_code = bundle.metrics.get("exit_code")
+        job_failed = job_exit_code is not None and job_exit_code != 0.0
         resolved_dvc_targets: list[str] = []
         if bundle.dvc_targets and not bundle.dvc_pushed and not skip_dvc:
-            for target in bundle.dvc_targets:
-                resolved_target = _resolve_registered_dvc_target(
-                    target,
-                    repo_root=repo_root,
-                    data_dir=effective_data_dir,
-                    declared_outs=declared_outs,
+            if job_failed:
+                warnings.append(
+                    f"Skipping DVC push for failed job (exit_code={job_exit_code}): "
+                    f"{bundle.bundle_id}"
                 )
-                if resolved_target is None:
-                    msg = (
-                        f"DVC target {target!r} is not declared in dvc.yaml stages.*.outs "
-                        "or tracked by an existing .dvc file"
+            else:
+                for target in bundle.dvc_targets:
+                    resolved_target = _resolve_registered_dvc_target(
+                        target,
+                        repo_root=repo_root,
+                        data_dir=effective_data_dir,
+                        declared_outs=declared_outs,
                     )
-                    raise ComputeError(msg)
-                resolved_dvc_targets.append(resolved_target)
+                    if resolved_target is None:
+                        msg = (
+                            f"DVC target {target!r} is not declared in dvc.yaml stages.*.outs "
+                            "or tracked by an existing .dvc file"
+                        )
+                        raise ComputeError(msg)
+                    resolved_dvc_targets.append(resolved_target)
 
         if dry_run:
             return SyncResult(

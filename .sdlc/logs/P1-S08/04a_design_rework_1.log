@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S08"
+
+--- OUTPUT ---
+Completed design rework for **P1-S08** across all 9 review items (`D-1`–`D-9`) in [TS-P1-S08.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S08.md), marked each `accepted` (leaving `action status` as `open`) in [P1-S08.md](file:///E:/dev/samav/.sdlc/design_review/P1-S08.md), and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Design Updated` (`2026-12-22`).
+
+### Summary of Fixes
+- **D-1 (Hermetic CI dry-runs):** Isolated remote `--dry-run` smoke commands in §5.5 & §7.2 with `SMOKE_TMP_DIR="$(mktemp -d)"` + `--data-dir "${SMOKE_TMP_DIR}"`, explicit `-o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache` on Colab, and confirmed both `colab` and `aws_spot` dry-runs execute offline with zero cloud credentials or Terraform outputs.
+- **D-2 (MLflow / layer boundary alignment):** Specified `samav.tracking.mlflow_client` (`mlflow_run`, `TrackedRunRequest`, `TrackingBackend`) and `samav.compute.{base,runtime,sync}` (`write_run_bundle`) in §3.1, §3.2, and §5.3, keeping raw `mlflow` SDK imports forbidden in `src/samav/embeddings/`.
+- **D-3 (Per-encoder DVC stages):** Added explicit `embed_eeg_luna` and `embed_eeg_reve` stages in `dvc.yaml` (Decision D-9, §3.1, §5.5, §6, §7.1) because `sync.py::read_dvc_declared_outputs()` reads top-level `stages.*.outs` without expanding `foreach`; `--encoder mock` omits DVC targets.
+- **D-4 (Window vs. baseline preprocessing risk):** Logged segment-local z-scoring and sequence-length mismatch as a risk in Decision D-8 (§1.1), added `baseline_window_centroid_cosine[_mean]` and `baseline_window_norm_ratio[_mean]` audit metrics (§4.3, §5.4), and marked the choice for validation in P1-S10.
+- **D-5 (Spike S-1 acceptance criteria):** Defined strict backbone key filtering (fail fast on any missing/unexpected non-head key), DEAP 10–20 `chs_info` / REVE `positions.json` coordinate handling, valid-patch masking/pooling rules, and a GATED GPU smoke step whose results must be recorded in §1.1 during build (§2.2).
+- **D-6 (Config deduplication & param drift guard):** Extracted shared defaults into `configs/embeddings/_eeg_base.yaml` inherited via Hydra `defaults` (§3.1, §4.1), and added a `MAX_RUN_PARAMS` (`256`) flattened-param count test (§7.1).
+- **D-7 (Per-subject baseline anti-collapse & L2 tolerance):** Extended per-subject anti-collapse checks to both `window_max_dim_std` and `baseline_max_dim_std` (§4.3, §5.4), added explicit `min_l2_norm_eps: 1.0e-6` (§4.1, §5.4), and added corresponding verifier tests (§7.1).
+- **D-8 (Resume shard schema & key-set validation):** Updated §5.3 resume logic to validate shard Parquet schemas (`emb_0..emb_{D-1}`, `pa.float32`) and manifest key sets (`window_id` and `(subject_id, trial_idx)`), recomputing only mismatched subjects (§5.3, §7.1).
+- **D-9 (Bounded Streamlit local execution):** Restricted in-process local UI extraction in `06_eeg_embeddings.py` to `mock`, confirmed `[gpu]`-free operation, and required an actionable CLI + missing-`[gpu]` guidance message when `luna`/`reve` is selected locally (§5.6, §7.1).
+
+STATUS: EXIT 0 (214.9s)

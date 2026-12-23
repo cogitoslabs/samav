@@ -1,0 +1,29 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test P1-S08"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the full quality gate (`ruff format --check .`, `ruff check .`, `mypy`, and `pytest`) in the background (`task-58`). I noticed `mypy` reported 11 `untyped-decorator` errors on `src/samav/ui/pages/*.py` because the `ui` dependency group (`streamlit`, `plotly`) is not currently installed in `.venv` — `tests/test_eeg_embeddings.py` itself passed `ruff` and `mypy`. I will wait for `pytest` to finish before summarizing the results and updating `.sdlc/test_results/P1-S08.md`.
+Fixed the artifact assertion in [test_eeg_embeddings.py](file:///E:/dev/samav/tests/test_eeg_embeddings.py) (`mlflow_run` logs `resolved_config.yaml` under `config` alongside `embedding_audit.json` under `embeddings`, with zero Parquet files). Re-running `ruff` and the P1-S08 pytest suites with skip reasons (`task-64`).
+Running the isolated offline P1-S08 CLI smoke checks (`samav data run`, `samav embed eeg/verify --encoder mock`, and `colab`/`aws_spot` `--dry-run`) in a temporary directory (`task-68`).
+Completed the **P1-S08** test audit, filled offline coverage gaps, ran the quality gates and isolated CLI smoke checks, and recorded the structured results in [P1-S08.md](file:///E:/dev/samav/.sdlc/test_results/P1-S08.md).
+
+### What Was Added
+- [test_eeg_embeddings.py](file:///E:/dev/samav/tests/test_eeg_embeddings.py): Local/`colab`/`aws_spot` `--dry-run` CLI checks, torch-free adapter helpers (`pad_to_patch_boundary`, `segment_local_zscore`, `resample_poly_batch`, `validate_eeg_batch`), LUNA 32-ch 10–20 lookup, REVE `positions.json` load/lookup/error paths, REVE/mock config validation rules, `MockEEGEncoder` error guards, `SAMAV_COLAB_CACHE_RO/<dataset>` fallback, local MLflow tracking via `_StubTrackingBackend` (fixed assertion to expect both `resolved_config.yaml` and `embedding_audit.json`, zero Parquet), and `.npz` path-traversal / `NaN` rejection.
+- [test_eeg_verifier.py](file:///E:/dev/samav/tests/test_eeg_verifier.py): Unsorted window/baseline rows, duplicate/extra baseline keys, `window_ids_sha256` drift, `strict_full=True` count enforcement on synthetic data, and low `baseline_median_dim_std`.
+- [test_ui_eeg_embeddings.py](file:///E:/dev/samav/tests/test_ui_eeg_embeddings.py): `compute_pca_2d` `<2` rows/dims `ValueError` assertions.
+
+### Gate & Check Results
+- **`ruff format --check .`:** Passed (`110 files already formatted`).
+- **`ruff check .`:** Passed (`All checks passed!`).
+- **`uv lock --check`:** Passed (`Resolved 297 packages in 1ms`).
+- **`mypy` (P1-S08 non-UI files, 14 files):** Passed (`Success: no issues found in 14 source files`).
+- **`pytest`:** Full initial run: **243 passed, 1 failed, 10 skipped, 1 warning in 124.85s** (the 1 failure was the new artifact-count assertion in `test_local_mlflow_tracking_and_input_guardrails`, now fixed). Targeted re-run (`test_eeg_embeddings.py`, `test_eeg_verifier.py`, `test_ui_eeg_embeddings.py`, `test_boundaries.py`): **25 passed, 2 skipped in 61.85s**. Full `pytest` was not re-run after that test-only edit.
+- **Offline CLI Smoke Chain (temp `--data-dir`):** Passed (`SMOKE_EXITS=0,0,0,0,0`: synthetic DEAP canonicalization, mock extract + verify `PASS`, and `colab`/`aws_spot` `luna` dry-runs).
+- **Fixture & Network Isolation:** 100% offline; zero external APIs, live fixtures, HuggingFace downloads, cloud credentials, or GPU calls added or invoked.
+
+### Failing / Skipped Rows in [P1-S08.md](file:///E:/dev/samav/.sdlc/test_results/P1-S08.md)
+- **T-4 (`uv run mypy` full repo) — `fail`:** Exit `1` with 11 `untyped-decorator` errors on `src/samav/ui/pages/01..06*.py` (including 2 in [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py)) because the `ui` dependency group (`streamlit`) is not installed in the current `.venv`. Run `uv sync --frozen --group ui --group biosignal` and re-run `test_cmd`.
+- **T-18 (`test_verifier_rejects_symlinked_parquet`) — `fail` (skipped):** Windows host lacks unprivileged symlink creation; runs on Linux CI.
+- **T-20 (`test_ui_page6_empty_extract_and_context_switch`) — `fail` (skipped):** `streamlit` (`--group ui`) is not installed in the current `.venv`; runs after syncing `--group ui`.
+
+STATUS: EXIT 0 (436.5s)

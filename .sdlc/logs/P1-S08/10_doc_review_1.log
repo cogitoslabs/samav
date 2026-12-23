@@ -1,0 +1,21 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S08"
+
+--- OUTPUT ---
+Completed doc review for **P1-S08** and saved feedback to [P1-S08.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S08.md).
+
+**Final Verdict:** **Needs changes** (`0` `high`, `4` `med`, `3` `low`)
+
+Summary of comments against [Doc-P1-S08.md](file:///E:/dev/samav/docs/Doc-P1-S08.md):
+- **DOC-1 (`med`):** Missing plain-language glossary and non-compliant section ordering (`Manual One-Time Settings` at end of Section 1, no `How to Use` section, `Known Limitations & Deferred Scope` nested inside Appendix).
+- **DOC-2 (`med`):** Sequential `uv sync --frozen` commands in Section 1 run exact sync (`uv 0.11.25`), so `--group mlops` uninstalls `--group ui` before `uv run samav ui`.
+- **DOC-3 (`med`):** Incomplete env var table (`SAMAV_SKIP_CLOUD` local scope, `SAMAV_COLAB_CACHE_RO` `/tmp/samav_cache_ro` 4 GiB staging copy, `SAMAV_BUNDLE_ID` AWS Spot vs. Colab, and missing `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_ENV`, `SAMAV_DATA_DIR`/`SAMAV_ROOT_DIR`, `SAMAV_GIT_SHA`, `SAMAV_MLFLOW_EXPERIMENT`).
+- **DOC-4 (`med`):** Missing live remote prerequisites (MLflow tunnel / `--skip-cloud`, AWS Spot `managed_job` vs. `-o compute.skypilot_mode=ephemeral_cluster`, Colab interactive TTY requirement for Drive OAuth, and Colab/AWS auth entries in the configure-first table).
+- **DOC-5 (`low`):** `aws_spot --dry-run` works on Windows PowerShell too; CLI runs `validate_hf_token_if_required()` even on `--dry-run`.
+- **DOC-6 (`low`):** Minor accuracy/completeness gaps across remote outputs/MLflow replay (`data/compute/`, params, tags, `resolved_config.yaml`), Gate 2 checks, `StatToken`, CLI-only flags, `[gpu]`-installed UI error text, `pyproject.toml`/`tests/conftest.py` pointers + changed-files list, and Spike S-1 / pending DoD #2 wording.
+- **DOC-7 (`low`):** Clarify `uv sync --frozen --extra gpu --group mlops` before `dvc repro embed_eeg_{luna,reve}` because `dvc.yaml` omits `--extra gpu` and `--group mlops` alone uninstalls it.
+
+Zero-manual-lookup compliance, encoder/DVC/Parquet/CLI/UI contracts, `HF_TOKEN` `--secret` passthrough, and offline test evidence (`263 passed, 2 skipped`, `mypy` clean across `114` files, `ruff check .` clean, `ruff format --check .` clean on `113` files) all checked out.
+
+Next step: run `/feature doc-rework P1-S08` to apply the accepted fixes.
+
+STATUS: EXIT 0 (196.9s)

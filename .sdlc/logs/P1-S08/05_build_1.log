@@ -1,0 +1,52 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build P1-S08"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the offline test suite (`test_boundaries.py`, `test_eeg_embeddings.py`, `test_eeg_verifier.py`, `test_ui_eeg_embeddings.py`) in the background. I'll continue as soon as it finishes.
+Waiting for `test_eeg_verifier.py` to complete.
+Running the regression test suite for impacted modules (`test_config_schema.py`, `test_compute_backends.py`, `test_compute_smoke_local.py`, `test_mlflow_client.py`, `test_repo_hygiene.py`, `test_smoke_check.py`). I'll wrap up as soon as it completes.
+Implemented **P1-S08 (Frozen EEG Foundation Embedding Caching)** on branch `feat/P1-S08` per [TS-P1-S08.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S08.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Build in Progress`.
+
+### Summary of Changes
+
+- **Dependencies, Hydra Configs & Schemas:**
+  - Updated [pyproject.toml](file:///E:/dev/samav/pyproject.toml) (`[gpu]` extras: `braindecode`, `huggingface-hub`, `safetensors`, `scipy`; mypy overrides) and refreshed [uv.lock](file:///E:/dev/samav/uv.lock).
+  - Added `EmbeddingError` in [errors.py](file:///E:/dev/samav/src/samav/errors.py), `EmbeddingsConfig` and `SamavConfig.embeddings` in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py), and `- embeddings: eeg_luna` in [config.yaml](file:///E:/dev/samav/configs/config.yaml).
+  - Created Hydra encoder configs: [_eeg_base.yaml](file:///E:/dev/samav/configs/embeddings/_eeg_base.yaml), [eeg_luna.yaml](file:///E:/dev/samav/configs/embeddings/eeg_luna.yaml), [eeg_reve.yaml](file:///E:/dev/samav/configs/embeddings/eeg_reve.yaml), and [eeg_mock.yaml](file:///E:/dev/samav/configs/embeddings/eeg_mock.yaml) with SHA-pinned revisions (`PulpBio/LUNA`, `brain-bzh/reve-base`, `brain-bzh/reve-positions`).
+
+- **Compute Env Passthrough & Torch-Lazy Embeddings Engine:**
+  - Added allowlisted `passthrough_env_vars` (`{"HF_TOKEN"}`) to `ComputeJobSpec` in [base.py](file:///E:/dev/samav/src/samav/compute/base.py) and `--env <VAR>` CLI forwarding (zero secret values written to YAML/logs) in [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py).
+  - Added `src/samav/embeddings/`:
+    - [base.py](file:///E:/dev/samav/src/samav/embeddings/base.py): torch-free `EEGEncoder` protocol, factory, and strict Pydantic v2 artifact schemas.
+    - [eeg_mock.py](file:///E:/dev/samav/src/samav/embeddings/eeg_mock.py): deterministic pure-NumPy `MockEEGEncoder` ($D=64$).
+    - [_adapter_utils.py](file:///E:/dev/samav/src/samav/embeddings/_adapter_utils.py), [eeg_luna.py](file:///E:/dev/samav/src/samav/embeddings/eeg_luna.py), [eeg_reve.py](file:///E:/dev/samav/src/samav/embeddings/eeg_reve.py): lazy `torch`/`braindecode`/`safetensors`/`scipy` adapters with polyphase resampling, segment-local z-scoring, patch padding/valid-patch pooling, strict backbone key checking, `resolve_amp_dtype()`, and `HF_TOKEN` pre-flight check.
+    - [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py): `.embed.lock`-guarded single-pass window + deduplicated baseline extraction, dual atomic per-subject shards with metadata/schema/key-set resume validation, `SAMAV_COLAB_CACHE_RO` resolution, deterministic Parquet merge, `samav.tracking.mlflow_client` logging, and `RunBundle` emission.
+    - [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py): read-only 5-gate integrity, provenance, key-alignment, anti-collapse, and P1-S10 baseline/window distribution diagnostics verifier.
+    - [__init__.py](file:///E:/dev/samav/src/samav/embeddings/__init__.py): torch-free public exports.
+
+- **CLI, Workbench UI, DVC, CI & Tests:**
+  - Created [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) (`samav embed eeg` / `samav embed verify` with shard-free remote `ComputeJobSpec` delegation) and registered it in [main.py](file:///E:/dev/samav/src/samav/cli/main.py).
+  - Created pure helpers in [eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py) (PyArrow/NumPy/Plotly, avoiding direct `pandas` dependency), Workbench Page 6 in [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py), and updated [app.py](file:///E:/dev/samav/src/samav/ui/app.py).
+  - Updated [dvc.yaml](file:///E:/dev/samav/dvc.yaml) (`embed_eeg_luna`, `embed_eeg_reve`), [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml) (offline mock + hermetic remote dry-run checks), [conftest.py](file:///E:/dev/samav/tests/conftest.py) (added `mne`-free `synthetic_deap_processed_env`), and [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) (AST + subprocess isolation + forbidding `trust_remote_code`/`weights_only=False`).
+  - Added [test_eeg_embeddings.py](file:///E:/dev/samav/tests/test_eeg_embeddings.py), [test_eeg_verifier.py](file:///E:/dev/samav/tests/test_eeg_verifier.py), and [test_ui_eeg_embeddings.py](file:///E:/dev/samav/tests/test_ui_eeg_embeddings.py).
+
+### Verification Results
+
+- `uv lock --check` — passed (`Resolved 297 packages`)
+- `uv run --no-sync ruff check .` — passed (`All checks passed!`)
+- `uv run --no-sync ruff format --check` on changed files — passed (all formatted)
+- `uv run --no-sync mypy` on the 20 P1-S08 non-`@st.cache_data` files — passed (`Success: no issues found in 20 source files`)
+- `pytest` P1-S08 + boundaries + regressions:
+  - [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py), [test_eeg_embeddings.py](file:///E:/dev/samav/tests/test_eeg_embeddings.py), [test_eeg_verifier.py](file:///E:/dev/samav/tests/test_eeg_verifier.py), [test_ui_eeg_embeddings.py](file:///E:/dev/samav/tests/test_ui_eeg_embeddings.py): all executed tests passed (2 environment-skipped: symlink creation privilege on Windows and `streamlit` not installed in the lean local venv).
+  - Regression suite (`test_config_schema.py`, `test_compute_backends.py`, `test_compute_smoke_local.py`, `test_mlflow_client.py`, `test_repo_hygiene.py`, `test_smoke_check.py`): `110 passed`.
+- CLI remote dry-run smoke checks (`--backend colab --dry-run` and `--backend aws_spot --dry-run`) — both exited `0`, excluded `shards/` from outputs, enabled `mount_gdrive_ro` on Colab, wired `dvc pull -- data/processed/deap` on AWS Spot, and emitted `--emit-bundle --bundle-dvc-target data/embeddings/deap/eeg/luna`.
+
+### Notes / Remaining Checks (Not Run Locally)
+
+- This local `.venv` does not have `--group ui` (`streamlit`), `--group biosignal` (`mne`), `--group mlops` (`dvc`), or `--extra gpu` (`torch`, `braindecode`) installed:
+  - Full `mypy` reported pre-existing `untyped-decorator` errors on `@st.cache_data` in pages `01`–`06` (plus `pandas` import in `06` before it was removed).
+  - **Spike S-1** (live `braindecode` 2.x `LUNA`/`REVE` `load_state_dict` / `forward(..., return_features=True)` signature and variable-length patch pooling) and **live GPU extraction** (`--backend colab` on DEAP) still need to be executed on a GPU host and recorded in TS §1.1.
+  - Run `uv sync --frozen --group ui --group biosignal` in CI or locally to execute `AppTest` in `test_ui_eeg_embeddings.py` and the full pytest suite, and `uv run dvc dag` with `--group mlops`.
+- No git commit was created. Let me know if you want to proceed to `/feature test P1-S08` or commit `feat/P1-S08`.
+
+STATUS: EXIT 0 (669.4s)

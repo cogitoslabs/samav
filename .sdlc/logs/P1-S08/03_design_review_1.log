@@ -1,0 +1,17 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S08"
+
+--- OUTPUT ---
+I reviewed the design for P1-S08 and wrote the findings to [P1-S08.md](file:///E:/dev/samav/.sdlc/design_review/P1-S08.md). The verdict is **Needs changes**. There are no high-severity issues, but five medium ones need fixing or an explicit decision before build.
+
+The five medium issues:
+- **D-1:** The new CI smoke steps are not hermetic. Per §5.5, the non-synthetic `--backend colab --dry-run` step would error without `gdrive_cache_dir`, and none of the new steps pass `--data-dir`. Whether the `aws_spot --dry-run` step needs Terraform outputs or AWS credentials is also unspecified.
+- **D-2:** The MLflow logging in `eeg_pipeline.py` has no named path. `test_boundaries.py` allows MLflow only in `tracking/_mlflow_adapter.py`, so the spec needs to say which adapter it goes through.
+- **D-3:** `dvc.yaml` declares only the `luna` output, but `reve` and `mock` are also supported encoders. A remote `reve` run would have its DVC target rejected by the `dvc.yaml` outs check.
+- **D-4:** Windows (30 s) and baselines (3 s) are z-scored on their own statistics. That may make the later centroid subtraction in P1-S10 meaningless.
+- **D-5:** Spike S-1 leaves model loading underspecified. It doesn't say how to detect an incompletely loaded backbone, how the 32 DEAP channels are described to the model, or how REVE positions are used.
+
+D-6 to D-9 are low severity: config drift between the three YAMLs, per-subject collapse checks that cover windows but not baselines, resume validation that checks row counts only, and long extraction jobs triggered from the Streamlit page.
+
+The next step is `/feature design-rework P1-S08`.
+
+STATUS: EXIT 0 (87.7s)

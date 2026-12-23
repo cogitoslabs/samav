@@ -1,7 +1,8 @@
 profile_name: colab_gpu
 backend: colab
-gpu_type: L4
+gpu_type: T4
 gdrive_cache_dir: /content/drive/MyDrive/samav_cache
+gdrive_jobs_dir: /content/drive/MyDrive/samav_jobs
 mount_gdrive_ro: false
 auto_stop_on_exit: true
 spot_retry_until_up: false

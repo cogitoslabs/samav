@@ -404,6 +404,73 @@ def test_layer_dag_isolation_ast() -> None:
         ):
             assert not _has_prefix(mods, forbidden), f"{compute_file} must not import {forbidden}"
 
+    emb_base_mods = _extract_imported_modules(src_root / "embeddings" / "base.py")
+    for forbidden in (
+        "torch",
+        "braindecode",
+        "huggingface_hub",
+        "safetensors",
+        "scipy",
+        "pyarrow",
+        "pandas",
+        "sklearn",
+        "hydra",
+        "omegaconf",
+        "boto3",
+        "botocore",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "typer",
+    ):
+        assert not _has_prefix(emb_base_mods, forbidden), (
+            f"embeddings/base.py must not import {forbidden}"
+        )
+
+    for emb_file in sorted((src_root / "embeddings").glob("*.py")):
+        mods = _extract_imported_modules(emb_file)
+        for forbidden in (
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "s3fs",
+            "google.cloud",
+            "azure",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "samav.splits",
+            "samav.audit",
+            "samav.baselines",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{emb_file} must not import {forbidden}"
+        text = emb_file.read_text(encoding="utf-8")
+        assert "trust_remote_code" not in text, (
+            f"Forbidden trust_remote_code reference in {emb_file}"
+        )
+        assert "weights_only=False" not in text, (
+            f"Forbidden weights_only=False reference in {emb_file}"
+        )
+
+    for torch_free_emb in (
+        src_root / "embeddings" / "__init__.py",
+        src_root / "embeddings" / "base.py",
+        src_root / "embeddings" / "_shards.py",
+        src_root / "embeddings" / "job_spec.py",
+        src_root / "embeddings" / "eeg_mock.py",
+        src_root / "embeddings" / "eeg_pipeline.py",
+        src_root / "embeddings" / "verifier.py",
+    ):
+        mods = _extract_imported_modules(torch_free_emb)
+        for forbidden in ("torch", "braindecode", "huggingface_hub", "safetensors", "scipy"):
+            assert not _has_prefix(mods, forbidden), (
+                f"{torch_free_emb} must remain torch-free (found {forbidden})"
+            )
+
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
         for forbidden in (
@@ -576,3 +643,50 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert compute_schemas_probe.returncode == 0, compute_schemas_probe.stderr
+
+    embeddings_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.embeddings.base, samav.embeddings._shards, "
+                "samav.embeddings.job_spec, samav.embeddings.eeg_mock, "
+                "samav.embeddings.eeg_pipeline, samav.embeddings.verifier; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'braindecode' not in sys.modules; "
+                "assert 'huggingface_hub' not in sys.modules; "
+                "assert 'safetensors' not in sys.modules; "
+                "assert 'scipy' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert embeddings_probe.returncode == 0, embeddings_probe.stderr
+
+    cli_embeddings_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.cli.main; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'braindecode' not in sys.modules; "
+                "assert 'huggingface_hub' not in sys.modules; "
+                "assert 'safetensors' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert cli_embeddings_probe.returncode == 0, cli_embeddings_probe.stderr

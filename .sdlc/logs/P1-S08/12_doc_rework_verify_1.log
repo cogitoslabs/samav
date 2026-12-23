@@ -1,0 +1,23 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S08"
+
+--- OUTPUT ---
+Verified all 7 doc review fixes for **P1-S08** in commit `01e3ed8` ([Doc-P1-S08.md](file:///E:/dev/samav/docs/Doc-P1-S08.md)) against live source, config, and workflow files, and updated [P1-S08.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S08.md) with all existing table columns and `DOC-*` IDs preserved.
+
+*(Note: `git diff docs/Doc-P1-S08.md` was empty because the rework was already committed as `01e3ed8`; verified via `git show 01e3ed8 -- docs/Doc-P1-S08.md`.)*
+
+| ID | Status | Summary Verified |
+| :--- | :--- | :--- |
+| `DOC-1` | `closed` | Added `Plain-Language Glossary` before technical tables, opened `How to Use` with `Parameters That Cannot Be Set Automatically (Configure First)`, and promoted `Limitations & Known Issues` to a standalone final section. |
+| `DOC-2` | `closed` | Documented `uv sync --frozen` exact-sync behavior, combined groups in one command (`--group ui --group mlops`), and labeled single-group commands as mutually exclusive unless `--inexact` is passed. |
+| `DOC-3` | `closed` | Expanded and corrected env vars (`SAMAV_SKIP_CLOUD`, `SAMAV_COLAB_CACHE_RO` `/tmp/samav_cache_ro` `0o444`/`0o555` `4 GiB` cap matching `_MAX_GDRIVE_CACHE_COPY_BYTES` in [colab.py](file:///E:/dev/samav/src/samav/compute/colab.py#L69), `SAMAV_BUNDLE_ID`, `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_ENV`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_ROOT_DIR`/`SAMAV_DATA_DIR`, `SAMAV_GIT_SHA`). |
+| `DOC-4` | `closed` | Added MLflow tunnel / `--skip-cloud` (`.env` not auto-loaded), `managed_job` vs. `-o compute.skypilot_mode=ephemeral_cluster` ([spot_gpu.yaml](file:///E:/dev/samav/configs/compute/spot_gpu.yaml#L10)), Colab interactive `stdin` Drive OAuth requirement ([colab.py](file:///E:/dev/samav/src/samav/compute/colab.py#L567)), and Colab/AWS/MLflow entries in the manual prerequisites table. |
+| `DOC-5` | `closed` | Separated cross-platform `--dry-run` (Windows PowerShell supported) from live WSL2/POSIX AWS Spot runs, and noted CLI `validate_hf_token_if_required()` runs even on `--dry-run` ([embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L258)). |
+| `DOC-6` | `closed` | Fixed `data/compute/` download notes, MLflow replay params/tags/`resolved_config.yaml` (`config`), Gate 2 provenance/null/row checks ([verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py#L660-L680)), 4-file `StatToken` tuple ([eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py#L21-L43)), CLI-only flags (`--reported-backend`, `--reported-profile`, standalone `--skip-dvc`), exact UI `[gpu]`-installed message ([eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py#L113)), full changed-files list matching `git diff --name-only main..HEAD`, Spike S-1 loader/kwargs/`ALLOWED_HEAD_PREFIXES`, and pending DoD #2 / `B-1` note. |
+| `DOC-7` | `closed` | Documented `dvc.yaml` omitting `--extra gpu` and recommended `uv sync --frozen --extra gpu --group mlops` before `dvc repro` ([dvc.yaml](file:///E:/dev/samav/dvc.yaml#L35-L54)). |
+
+- **Counts:** `7 closed`, `0 open`
+- **Note:** Only [P1-S08.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S08.md) was updated (uncommitted). Build review item `B-1` (live GPU Spike S-1 / DoD #2) remains open separately in [build_review/P1-S08.md](file:///E:/dev/samav/.sdlc/build_review/P1-S08.md).
+
+Docs verified — ready to complete
+
+STATUS: EXIT 0 (115.9s)

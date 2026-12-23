@@ -1,0 +1,18 @@
+CMD: uv run ruff check . && uv run mypy && uv run pytest
+
+--- OUTPUT ---
+All checks passed!
+Success: no issues found in 114 source files
+........................................................................ [ 27%]
+........................................................................ [ 54%]
+..........................................s............................. [ 81%]
+....................................s............                        [100%]
+============================== warnings summary ===============================
+tests/test_mlflow_client.py::test_sqlite_mlflow_run_integration_and_readback
+  E:\dev\samav\.venv\Lib\site-packages\mlflow\store\tracking\sqlalchemy_store.py:357: SADeprecationWarning: The ``noload`` loader strategy is deprecated and will be removed in a future release.  This option produces incorrect results by returning ``None`` for related items. (deprecated since: 2.1)
+    sqlalchemy.orm.configure_mappers()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+263 passed, 2 skipped, 1 warning in 380.23s (0:06:20)
+
+STATUS: EXIT 0 (385.5s)

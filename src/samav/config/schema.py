@@ -40,6 +40,14 @@ ComputeBackendName = Literal["local", "colab", "aws_spot"]
 GpuType = Literal["CPU", "T4", "L4", "A10G", "A100", "L40S"]
 AmpDtype = Literal["bfloat16", "float16", "float32"]
 SkyPilotMode = Literal["managed_job", "ephemeral_cluster"]
+EncoderName = Literal["luna", "reve", "mock"]
+PoolingMode = Literal["mean"]
+ChannelNormMode = Literal["zscore", "none"]
+
+HF_COMMIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
+HF_REPO_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
+_HF_COMMIT_SHA_REGEX: Final[re.Pattern[str]] = re.compile(HF_COMMIT_SHA_PATTERN)
+_HF_REPO_ID_REGEX: Final[re.Pattern[str]] = re.compile(HF_REPO_ID_PATTERN)
 
 AWS_REGION_PATTERN: Final[str] = r"^[a-z]{2}-[a-z]+-[0-9]$"
 INSTANCE_TYPE_PATTERN: Final[str] = r"^[a-z][a-z0-9]{1,15}\.[a-z0-9]{1,16}$"
@@ -664,6 +672,7 @@ class ComputeConfig(BaseModel):
     backend: ComputeBackendName
     gpu_type: GpuType
     gdrive_cache_dir: str | None = None
+    gdrive_jobs_dir: str | None = None
     mount_gdrive_ro: bool = False
     auto_stop_on_exit: Literal[True] = True
     spot_retry_until_up: bool = False
@@ -734,20 +743,24 @@ class ComputeConfig(BaseModel):
                 msg = f"Invalid fallback_regions entry {reg!r}: expected format like 'us-east-1'"
                 raise ValueError(msg)
 
-        if self.gdrive_cache_dir is not None:
-            raw_dir = self.gdrive_cache_dir
+        for field_label, raw_dir in (
+            ("gdrive_cache_dir", self.gdrive_cache_dir),
+            ("gdrive_jobs_dir", self.gdrive_jobs_dir),
+        ):
+            if raw_dir is None:
+                continue
             if len(raw_dir) > 256:
-                msg = "gdrive_cache_dir must be <= 256 characters"
+                msg = f"{field_label} must be <= 256 characters"
                 raise ValueError(msg)
             if "\x00" in raw_dir or any(ord(ch) < 32 for ch in raw_dir) or "\\" in raw_dir:
-                msg = "gdrive_cache_dir must not contain control characters or backslashes"
+                msg = f"{field_label} must not contain control characters or backslashes"
                 raise ValueError(msg)
             if not raw_dir.startswith("/content/drive/"):
-                msg = "gdrive_cache_dir must start with '/content/drive/'"
+                msg = f"{field_label} must start with '/content/drive/'"
                 raise ValueError(msg)
             parts = PurePosixPath(raw_dir).parts
             if any(part == ".." for part in parts):
-                msg = "gdrive_cache_dir must not contain '..' traversal segments"
+                msg = f"{field_label} must not contain '..' traversal segments"
                 raise ValueError(msg)
 
         if self.backend == "colab":
@@ -814,8 +827,15 @@ class ComputeConfig(BaseModel):
             if not (0.0 < self.max_hourly_cost_usd <= 2.0):
                 msg = "aws_spot backend requires 0.0 < max_hourly_cost_usd <= 2.0"
                 raise ValueError(msg)
-            if self.mount_gdrive_ro or self.gdrive_cache_dir is not None:
-                msg = "aws_spot backend forbids mount_gdrive_ro and requires gdrive_cache_dir=None"
+            if (
+                self.mount_gdrive_ro
+                or self.gdrive_cache_dir is not None
+                or self.gdrive_jobs_dir is not None
+            ):
+                msg = (
+                    "aws_spot backend forbids mount_gdrive_ro and requires "
+                    "gdrive_cache_dir/gdrive_jobs_dir=None"
+                )
                 raise ValueError(msg)
             return self
 
@@ -829,8 +849,15 @@ class ComputeConfig(BaseModel):
         if self.skypilot_mode is not None:
             msg = "local backend requires skypilot_mode=None"
             raise ValueError(msg)
-        if self.mount_gdrive_ro or self.gdrive_cache_dir is not None:
-            msg = "local backend forbids mount_gdrive_ro and requires gdrive_cache_dir=None"
+        if (
+            self.mount_gdrive_ro
+            or self.gdrive_cache_dir is not None
+            or self.gdrive_jobs_dir is not None
+        ):
+            msg = (
+                "local backend forbids mount_gdrive_ro and requires "
+                "gdrive_cache_dir/gdrive_jobs_dir=None"
+            )
             raise ValueError(msg)
         if self.use_spot:
             msg = "local backend requires use_spot=False"
@@ -838,6 +865,152 @@ class ComputeConfig(BaseModel):
         if self.max_hourly_cost_usd != 0.0:
             msg = "local backend requires max_hourly_cost_usd == 0.0"
             raise ValueError(msg)
+        return self
+
+
+class EmbeddingsConfig(BaseModel):
+    """Frozen EEG foundation embedding extraction, verification, and security bounds config."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    modality: Literal["eeg"] = "eeg"
+    encoder_name: EncoderName
+    repo_id: str | None = None
+    checkpoint_revision: str | None = None
+    checkpoint_filename: str | None = None
+    positions_repo_id: str | None = None
+    positions_revision: str | None = None
+    requires_hf_token: bool = False
+    embedding_dim: int = Field(ge=1, le=4096)
+    target_sample_rate_hz: int = Field(ge=1, le=4096)
+    patch_size: int = Field(ge=1, le=4096)
+    model_embed_dim: int | None = Field(default=None, ge=1, le=4096)
+    model_num_queries: int | None = Field(default=None, ge=1, le=64)
+    model_depth: int | None = Field(default=None, ge=1, le=64)
+    batch_size: int = Field(ge=1, le=512)
+    pooling_mode: PoolingMode
+    channel_norm: ChannelNormMode
+    zscore_eps: float = Field(gt=0.0, le=1.0)
+    expected_eeg_channels: int | None = Field(default=32, ge=1, le=512)
+    embeddings_subdir: str
+    synthetic_embeddings_subdir: str
+    mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    min_median_dim_std: float = Field(gt=0.0, le=1.0)
+    subject_collapse_std_eps: float = Field(gt=0.0, le=1.0)
+    min_l2_norm_eps: float = Field(gt=0.0, le=1.0)
+    max_parquet_bytes: int = Field(ge=1024)
+    max_manifest_bytes: int = Field(ge=1024)
+    max_audit_json_bytes: int = Field(ge=1024)
+    max_npz_bytes: int = Field(ge=1024)
+    max_windows: int = Field(ge=1)
+    lock_timeout_seconds: int = Field(ge=1)
+    stale_lock_ttl_seconds: int = Field(ge=1)
+    dvc_status_timeout_seconds: int = Field(ge=1)
+    ui_cache_entries: int = Field(ge=1, le=256)
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "EmbeddingsConfig":
+        """Enforce lock TTL, distinct safe paths, SHA pinning, and encoder architecture bounds."""
+        if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
+            msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
+            raise ValueError(msg)
+
+        emb_norm = _validate_safe_rel_posix_path(
+            self.embeddings_subdir,
+            field_name="embeddings_subdir",
+        )
+        synth_norm = _validate_safe_rel_posix_path(
+            self.synthetic_embeddings_subdir,
+            field_name="synthetic_embeddings_subdir",
+        )
+        if emb_norm == synth_norm:
+            msg = "synthetic_embeddings_subdir must differ from embeddings_subdir"
+            raise ValueError(msg)
+
+        if self.encoder_name == "mock":
+            if any(
+                val is not None
+                for val in (
+                    self.repo_id,
+                    self.checkpoint_revision,
+                    self.checkpoint_filename,
+                    self.positions_repo_id,
+                    self.positions_revision,
+                )
+            ):
+                msg = (
+                    "mock encoder requires repo_id, checkpoint_revision, checkpoint_filename, "
+                    "positions_repo_id, and positions_revision to be None"
+                )
+                raise ValueError(msg)
+            if self.requires_hf_token:
+                msg = "mock encoder requires requires_hf_token=False"
+                raise ValueError(msg)
+            return self
+
+        if self.repo_id is None or not _HF_REPO_ID_REGEX.fullmatch(self.repo_id):
+            msg = (
+                f"Encoder {self.encoder_name!r} requires repo_id matching "
+                f"{HF_REPO_ID_PATTERN}, got {self.repo_id!r}"
+            )
+            raise ValueError(msg)
+        if self.checkpoint_revision is None or not _HF_COMMIT_SHA_REGEX.fullmatch(
+            self.checkpoint_revision
+        ):
+            msg = (
+                f"Encoder {self.encoder_name!r} requires checkpoint_revision pinned to a "
+                f"40-char lowercase hex SHA, got {self.checkpoint_revision!r}"
+            )
+            raise ValueError(msg)
+        if (
+            self.checkpoint_filename is None
+            or not _SAFE_IDENTIFIER_REGEX.fullmatch(self.checkpoint_filename)
+            or not self.checkpoint_filename.endswith(".safetensors")
+        ):
+            msg = (
+                f"Encoder {self.encoder_name!r} requires checkpoint_filename to be a safe "
+                f"'.safetensors' basename, got {self.checkpoint_filename!r}"
+            )
+            raise ValueError(msg)
+
+        if self.encoder_name == "reve":
+            if self.positions_repo_id is None or not _HF_REPO_ID_REGEX.fullmatch(
+                self.positions_repo_id
+            ):
+                msg = (
+                    "reve encoder requires positions_repo_id matching "
+                    f"{HF_REPO_ID_PATTERN}, got {self.positions_repo_id!r}"
+                )
+                raise ValueError(msg)
+            if self.positions_revision is None or not _HF_COMMIT_SHA_REGEX.fullmatch(
+                self.positions_revision
+            ):
+                msg = (
+                    "reve encoder requires positions_revision pinned to a 40-char "
+                    f"lowercase hex SHA, got {self.positions_revision!r}"
+                )
+                raise ValueError(msg)
+
+        if self.encoder_name == "luna":
+            if (
+                self.model_embed_dim is None
+                or self.model_num_queries is None
+                or self.model_depth is None
+            ):
+                msg = "luna encoder requires model_embed_dim, model_num_queries, and model_depth"
+                raise ValueError(msg)
+            if self.model_embed_dim * self.model_num_queries != self.embedding_dim:
+                msg = (
+                    f"luna encoder requires model_embed_dim ({self.model_embed_dim}) * "
+                    f"model_num_queries ({self.model_num_queries}) == "
+                    f"embedding_dim ({self.embedding_dim})"
+                )
+                raise ValueError(msg)
         return self
 
 
@@ -863,3 +1036,4 @@ class SamavConfig(BaseModel):
     audit: AuditConfig | None = None
     baselines: BaselinesConfig | None = None
     compute: ComputeConfig | None = None
+    embeddings: EmbeddingsConfig | None = None
