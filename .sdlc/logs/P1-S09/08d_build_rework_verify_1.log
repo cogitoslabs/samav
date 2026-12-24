@@ -1,0 +1,26 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-rework-verify P1-S09"
+
+--- OUTPUT ---
+Updated [P1-S09.md](file:///E:/dev/samav/.sdlc/build_review/P1-S09.md) after verifying rework commit `aa930b6` against `54e0391` and live `.venv` / `main..HEAD` state (existing columns and `B-*` IDs kept intact).
+
+### Verification Summary
+
+- **Closed (`7`):**
+  - **B-3 (`med`, accepted):** Mutable `_last_valid_patches` removed in [ppg_normwear2.py](file:///E:/dev/samav/src/samav/embeddings/ppg_normwear2.py#L128-L163); `pad_to_patch_boundary()` in [_adapter_utils.py](file:///E:/dev/samav/src/samav/embeddings/_adapter_utils.py#L102-L119) always outputs `valid_patches * patch_size`, so pooling across `n_patches` matches valid patches without cross-call state. *(Runtime execution of the added interleaved test on `[gpu]` is tracked under `B-1`.)*
+  - **B-4 (`med`, accepted):** `BANDPASS_SUPPORTED_ENCODERS = frozenset({"normwear2"})` enforced in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py#L49) and [schema.py](file:///E:/dev/samav/src/samav/config/schema.py#L971-L977); covered by schema rejection checks and `_FakeNormWear2Encoder` pipeline invalidation in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L101-L110) and [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L878-L959).
+  - **B-5 (`low`, accepted):** `format_ppg_empty_state_message()` in [ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py#L136-L173) emits `--backend local --synthetic --skip-cloud` for synthetic runs and appends `-o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache` for real Colab runs; covered in [test_ui_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ui_ppg_embeddings.py#L98-L106).
+  - **B-6 (`low`, accepted):** `_load_embed_config()` in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L118-L123) enforces `cfg.embeddings.modality == modality` after `load_config()`; covered by the `aws_spot --dry-run -o embeddings=eeg_luna` regression test in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L666-L680).
+  - **B-7 (`low`, accepted):** Shared `Annotated` Typer option aliases extracted in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L457-L575) (`876 -> 817` lines); `resolve_ui_repo_root()`, `build_norm_figure()`, `build_dim_std_figure()`, and `include_arousal`/`arousal_formatter` support in `load_window_embeddings_with_manifest()` extracted in [eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py#L159-L282) and reused across [ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py), [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py), and [07_ppg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/07_ppg_embeddings.py).
+  - **B-8 (`low`, accepted):** Explicit valid-patch mean-pooling parity, interleaved `preprocess`/`encode_batch`, and causal trailing-patch invariance assertions added to `test_normwear2_backbone_safetensors_offline` in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L301-L325). *(Runtime execution on `[gpu]` is tracked under `B-1`.)*
+  - **B-9 (`low`, accepted):** Page 7 local dry-run with `manifest_exists=False` now emits `st.error(...)` via `ppg_embed_last_error` in [07_ppg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/07_ppg_embeddings.py#L313-L323); line-1 docstrings generalized in [base.py](file:///E:/dev/samav/src/samav/embeddings/base.py#L1), [_shards.py](file:///E:/dev/samav/src/samav/embeddings/_shards.py#L1), and [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py#L1).
+
+- **Open / Flagged (`2`):**
+  - **B-1 (`high`, rejected — blocked on GPU host):** Live `.venv` check confirmed `{'torch': False, 'safetensors': False, 'huggingface_hub': False, 'scipy': True}`. The blocking reason is real for this CPU environment, but this `high` gap is not fixed or waived: [_normwear2_backbone.py](file:///E:/dev/samav/src/samav/embeddings/_normwear2_backbone.py) (310 lines) and [ppg_normwear2.py](file:///E:/dev/samav/src/samav/embeddings/ppg_normwear2.py) (173 lines) still have zero runtime executions, `test_normwear2_backbone_safetensors_offline` is skipped, and Spike S-1 / live DEAP extraction remain unverified.
+  - **B-2 (`med`, rejected — deferred for user confirmation):** Deferral properly respects the no-delete-without-clarification rule, but `.agents/skills/feature/actions/spec-review.md`, `.sdlc/logs/S1-P09/00_spec_review_1.log`, and `.sdlc/state/S1-P09/state.json` remain in `git diff main..HEAD`.
+
+- **Prior verification log noted (no code edits made this turn):** [08c_verify_fixes_1.log](file:///E:/dev/samav/.sdlc/logs/P1-S09/08c_verify_fixes_1.log) records `ruff check .`, `mypy` (`127` files), and `pytest` (`291 passed, 3 skipped, 1 warning`, exit `0`). No files committed.
+
+**Counts:** `7 closed`, `2 open`
+**Verdict:** `Open items remain`
+
+STATUS: EXIT 0 (123.2s)

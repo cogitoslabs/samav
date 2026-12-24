@@ -2,7 +2,7 @@
   "feature": "P1-S09",
   "dry_run": false,
   "log_dir": "E:/dev/samav/.sdlc/logs/P1-S09",
-  "current_step": "08c_verify_fixes",
+  "current_step": "09_doc",
   "status": "running",
   "visit_counts": {
     "00_spec_review": 1,
@@ -18,7 +18,9 @@
     "06b_verify_build": 1,
     "07_build_review": 1,
     "08a_build_rework": 1,
-    "08b_retest": 1
+    "08b_retest": 1,
+    "08c_verify_fixes": 1,
+    "08d_build_rework_verify": 1
   },
   "retry_counts": {
     "00_spec_review": 0,
@@ -29,7 +31,8 @@
     "06d_test_rework_verify": 0,
     "06b_verify_build": 0,
     "07_build_review": 1,
-    "08b_retest": 0
+    "08b_retest": 0,
+    "08c_verify_fixes": 0
   },
   "completed_steps": [
     "00_spec_review",
@@ -45,12 +48,21 @@
     "06b_verify_build",
     "07_build_review",
     "08a_build_rework",
-    "08b_retest"
+    "08b_retest",
+    "08c_verify_fixes",
+    "08d_build_rework_verify"
   ],
   "git_commits": [
-    "chore(P1-S09): green build before AI review"
+    "chore(P1-S09): green build before AI review",
+    "chore(P1-S09): applied review feedback"
   ],
-  "human_overrides": [],
+  "human_overrides": [
+    {
+      "step": "08d_build_rework_verify",
+      "reason": "2 unclosed review item(s) >= med (B-1, B-2)",
+      "action": "approved_override"
+    }
+  ],
   "spec_reviewed": true,
   "context_ready": true,
   "design_ready": true,
@@ -64,5 +76,7 @@
   "build_verified": true,
   "build_review_done": false,
   "feedback_applied": true,
-  "retest_done": true
+  "retest_done": true,
+  "fixes_verified": true,
+  "build_review_verified": true
 }
