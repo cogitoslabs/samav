@@ -112,3 +112,38 @@ stages:
       md5: a9d5d5448fb95fc7ecfcc9039145e7a8.dir
       size: 17011601
       nfiles: 3
+  embed_ppg_normwear2:
+    cmd: uv run samav embed ppg deap --encoder normwear2 --backend local 
+      --skip-cloud --skip-dvc
+    deps:
+    - path: configs/embeddings/_ppg_base.yaml
+      hash: md5
+      md5: bad4ebbe5c4a0137b7146bf8ab5820ee
+      size: 953
+      isexec: true
+    - path: configs/embeddings/ppg_normwear2.yaml
+      hash: md5
+      md5: e2f1603d19e83d429b771d5b8a478ddc
+      size: 556
+      isexec: true
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+      isexec: true
+    - path: data/processed/deap/signals
+      hash: md5
+      md5: 4a9a3f776c9d61815c9745cb667ab19e.dir
+      size: 1283095704
+      nfiles: 32
+    - path: src/samav/embeddings
+      hash: md5
+      md5: 9e5e17c039d5c5a33de68d20e42405d9.dir
+      size: 305343
+      nfiles: 27
+    outs:
+    - path: data/embeddings/deap/ppg/normwear2
+      hash: md5
+      md5: 76c565a9390e8cd184d56041269fddb6.dir
+      size: 24880132
+      nfiles: 3
