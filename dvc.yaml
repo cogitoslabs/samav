@@ -52,3 +52,13 @@ stages:
       - data/processed/deap/signals
     outs:
       - data/embeddings/deap/eeg/reve
+  embed_ppg_normwear2:
+    cmd: uv run samav embed ppg deap --encoder normwear2 --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/embeddings/_ppg_base.yaml
+      - configs/embeddings/ppg_normwear2.yaml
+      - src/samav/embeddings
+      - data/processed/deap/manifest.parquet
+      - data/processed/deap/signals
+    outs:
+      - data/embeddings/deap/ppg/normwear2

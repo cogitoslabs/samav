@@ -1,0 +1,18 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S09"
+
+--- OUTPUT ---
+TS is 47KB; read it, in two chunks.
+I reviewed the P1-S09 design and wrote the findings to [P1-S09.md](file:///E:/dev/samav/.sdlc/design_review/P1-S09.md). The verdict is **Needs changes**. There are no high issues, but three medium ones need fixing before build.
+
+- **D-1 (med):** The spec claims the NormWear-2 backbone is bit-accurate to upstream, but no test or spike checks outputs against the upstream model. The tests only check weight key names and shapes. A wrong layer placement would still load cleanly and give wrong embeddings.
+- **D-2 (med):** The synthetic-checkpoint test calls for all 246 encoder keys plus 31 decoder keys at full size. That is too heavy for offline CI. The test should use a reduced config and derive the expected key set from it, and the real 246/31 count should only be asserted in the GPU spike.
+- **D-3 (med):** The spec says `expected_eeg_channels` defaults to `None`, but the live default in `schema.py` is 32. A PPG config built in Python without that field could conflict with `expected_channels=1`.
+- **D-4 to D-7 (low):** These cover four smaller points:
+  - How the partial last patch is handled.
+  - Bandpass edge distortion on 3-second baselines.
+  - A few hardcoded architecture constants.
+  - The CLI not rejecting `samav embed eeg --encoder normwear2`.
+
+The next step would be `/feature design-rework P1-S09`.
+
+STATUS: EXIT 0 (74.2s)

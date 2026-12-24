@@ -40,7 +40,13 @@ ComputeBackendName = Literal["local", "colab", "aws_spot"]
 GpuType = Literal["CPU", "T4", "L4", "A10G", "A100", "L40S"]
 AmpDtype = Literal["bfloat16", "float16", "float32"]
 SkyPilotMode = Literal["managed_job", "ephemeral_cluster"]
-EncoderName = Literal["luna", "reve", "mock"]
+EncoderName = Literal["luna", "reve", "normwear2", "mock"]
+EmbeddingModality = Literal["eeg", "ppg"]
+MODALITY_ALLOWED_ENCODERS: Final[dict[EmbeddingModality, frozenset[EncoderName]]] = {
+    "eeg": frozenset({"luna", "reve", "mock"}),
+    "ppg": frozenset({"normwear2", "mock"}),
+}
+BANDPASS_SUPPORTED_ENCODERS: Final[frozenset[EncoderName]] = frozenset({"normwear2"})
 PoolingMode = Literal["mean"]
 ChannelNormMode = Literal["zscore", "none"]
 
@@ -869,7 +875,7 @@ class ComputeConfig(BaseModel):
 
 
 class EmbeddingsConfig(BaseModel):
-    """Frozen EEG foundation embedding extraction, verification, and security bounds config."""
+    """Frozen foundation embedding extraction, verification, and security bounds config."""
 
     model_config = ConfigDict(
         strict=True,
@@ -878,7 +884,7 @@ class EmbeddingsConfig(BaseModel):
         validate_default=True,
     )
 
-    modality: Literal["eeg"] = "eeg"
+    modality: EmbeddingModality = "eeg"
     encoder_name: EncoderName
     repo_id: str | None = None
     checkpoint_revision: str | None = None
@@ -892,10 +898,22 @@ class EmbeddingsConfig(BaseModel):
     model_embed_dim: int | None = Field(default=None, ge=1, le=4096)
     model_num_queries: int | None = Field(default=None, ge=1, le=64)
     model_depth: int | None = Field(default=None, ge=1, le=64)
+    model_num_heads: int | None = Field(default=None, ge=1, le=64)
+    model_mlp_ratio: float | None = Field(default=None, gt=0.0, le=16.0)
+    model_fuse_freq: int | None = Field(default=None, ge=1, le=64)
+    model_max_in_length: int | None = Field(default=None, ge=1, le=4096)
+    model_trainable_pe: bool | None = None
+    model_token_level_fuse: bool | None = None
+    model_use_causal: bool | None = None
+    model_use_cls: bool | None = None
+    bandpass_low_hz: float | None = Field(default=None, gt=0.0)
+    bandpass_high_hz: float | None = Field(default=None, gt=0.0)
+    bandpass_order: int = Field(default=2, ge=1, le=8)
     batch_size: int = Field(ge=1, le=512)
     pooling_mode: PoolingMode
     channel_norm: ChannelNormMode
     zscore_eps: float = Field(gt=0.0, le=1.0)
+    expected_channels: int | None = Field(default=None, ge=1, le=512)
     expected_eeg_channels: int | None = Field(default=32, ge=1, le=512)
     embeddings_subdir: str
     synthetic_embeddings_subdir: str
@@ -913,9 +931,59 @@ class EmbeddingsConfig(BaseModel):
     dvc_status_timeout_seconds: int = Field(ge=1)
     ui_cache_entries: int = Field(ge=1, le=256)
 
+    @property
+    def resolved_expected_channels(self) -> int | None:
+        """Return expected channel count without leaking legacy EEG default into PPG configs."""
+        if self.modality == "ppg":
+            return self.expected_channels
+        return (
+            self.expected_channels
+            if self.expected_channels is not None
+            else self.expected_eeg_channels
+        )
+
     @model_validator(mode="after")
     def _validate_invariants(self) -> "EmbeddingsConfig":
-        """Enforce lock TTL, distinct safe paths, SHA pinning, and encoder architecture bounds."""
+        """Enforce modality pairs, bandpass Nyquist bounds, lock TTL, paths, and SHA pins."""
+        allowed_encoders = MODALITY_ALLOWED_ENCODERS[self.modality]
+        if self.encoder_name not in allowed_encoders:
+            msg = (
+                f"Encoder {self.encoder_name!r} is not allowed for modality {self.modality!r}; "
+                f"expected one of {sorted(allowed_encoders)}"
+            )
+            raise ValueError(msg)
+
+        if (
+            self.modality == "eeg"
+            and self.expected_channels is not None
+            and self.expected_eeg_channels is not None
+            and self.expected_channels != self.expected_eeg_channels
+        ):
+            msg = (
+                f"Conflicting EEG channel counts: expected_channels={self.expected_channels} "
+                f"!= expected_eeg_channels={self.expected_eeg_channels}"
+            )
+            raise ValueError(msg)
+
+        if (self.bandpass_low_hz is None) != (self.bandpass_high_hz is None):
+            msg = "bandpass_low_hz and bandpass_high_hz must either both be set or both be None"
+            raise ValueError(msg)
+        if self.bandpass_low_hz is not None and self.bandpass_high_hz is not None:
+            if self.encoder_name not in BANDPASS_SUPPORTED_ENCODERS:
+                msg = (
+                    f"Bandpass filtering is not supported for encoder {self.encoder_name!r}; "
+                    f"supported encoders: {sorted(BANDPASS_SUPPORTED_ENCODERS)}"
+                )
+                raise ValueError(msg)
+            nyquist_hz = 0.5 * float(self.target_sample_rate_hz)
+            if not (0.0 < self.bandpass_low_hz < self.bandpass_high_hz < nyquist_hz):
+                msg = (
+                    f"Invalid bandpass bounds ({self.bandpass_low_hz}, "
+                    f"{self.bandpass_high_hz}) Hz for "
+                    f"target_sample_rate_hz={self.target_sample_rate_hz} (Nyquist={nyquist_hz} Hz)"
+                )
+                raise ValueError(msg)
+
         if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
             msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
             raise ValueError(msg)
@@ -1009,6 +1077,40 @@ class EmbeddingsConfig(BaseModel):
                     f"luna encoder requires model_embed_dim ({self.model_embed_dim}) * "
                     f"model_num_queries ({self.model_num_queries}) == "
                     f"embedding_dim ({self.embedding_dim})"
+                )
+                raise ValueError(msg)
+
+        if self.encoder_name == "normwear2":
+            required_nw2 = (
+                ("model_embed_dim", self.model_embed_dim),
+                ("model_depth", self.model_depth),
+                ("model_num_heads", self.model_num_heads),
+                ("model_mlp_ratio", self.model_mlp_ratio),
+                ("model_fuse_freq", self.model_fuse_freq),
+                ("model_max_in_length", self.model_max_in_length),
+                ("model_trainable_pe", self.model_trainable_pe),
+                ("model_token_level_fuse", self.model_token_level_fuse),
+                ("model_use_causal", self.model_use_causal),
+                ("model_use_cls", self.model_use_cls),
+            )
+            missing_nw2 = [name for name, val in required_nw2 if val is None]
+            if missing_nw2:
+                msg = f"normwear2 encoder requires non-None fields: {missing_nw2}"
+                raise ValueError(msg)
+            if self.model_embed_dim is None or self.model_num_heads is None:
+                msg = "normwear2 encoder requires model_embed_dim and model_num_heads"
+                raise ValueError(msg)
+            if self.model_embed_dim % self.model_num_heads != 0:
+                msg = (
+                    f"normwear2 encoder requires model_embed_dim ({self.model_embed_dim}) "
+                    f"divisible by model_num_heads ({self.model_num_heads})"
+                )
+                raise ValueError(msg)
+            exp_ch = self.resolved_expected_channels
+            if exp_ch is not None and self.model_embed_dim * exp_ch != self.embedding_dim:
+                msg = (
+                    f"normwear2 encoder requires model_embed_dim ({self.model_embed_dim}) * "
+                    f"expected_channels ({exp_ch}) == embedding_dim ({self.embedding_dim})"
                 )
                 raise ValueError(msg)
         return self

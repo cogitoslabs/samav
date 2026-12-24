@@ -1,0 +1,33 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build-rework P1-S09"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I have applied the build-rework fixes for `B-3` through `B-9` and updated [P1-S09.md](file:///E:/dev/samav/.sdlc/build_review/P1-S09.md) (with `action status` left `open` on all rows). Static checks (`ruff format --check .`, `ruff check .`, and `mypy`) are green across all 127 source files. Waiting for the affected embedding, UI, and boundary pytest run (`task-86`) to complete.
+The targeted embedding, UI, and boundary tests passed (`40 passed, 2 skipped` in `2m22s`; the 2 skips are `test_normwear2_backbone_safetensors_offline` without `[gpu]`/`torch` and the pre-existing Windows symlink test). Running the full `uv run pytest` suite (`task-90`) now.
+Build rework for **P1-S09** is complete and all offline quality gates are green. Updated [P1-S09.md](file:///E:/dev/samav/.sdlc/build_review/P1-S09.md) keeping `B-*` IDs/columns intact and leaving `action status` as `open` on all rows. There were no failing rows in [test_results/P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md).
+
+### Summary of Review Items
+
+- **Accepted & fixed (`B-3`–`B-9`):**
+  - **B-3:** Removed mutable `_last_valid_patches` state from `NormWear2Encoder` in [ppg_normwear2.py](file:///E:/dev/samav/src/samav/embeddings/ppg_normwear2.py) and pooled directly across `n_patches` (matching `LunaEncoder`).
+  - **B-4:** Added `BANDPASS_SUPPORTED_ENCODERS = frozenset({"normwear2"})` and rejected non-`None` bandpass bounds on unsupported encoders (`mock`, `luna`, `reve`) in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py). Updated `test_ppg_hydra_configs_and_schema_invariants` and switched `test_ppg_mlflow_bundle_bandpass_invalidation_and_npz_guards` in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py) to use a supported `ppg_normwear2` config with a pure-NumPy `_FakeNormWear2Encoder`.
+  - **B-5:** Updated `format_ppg_empty_state_message()` in [ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py) to suggest `--backend local --synthetic` (never `--backend colab --synthetic`) when `synthetic=True`, and to include `-o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache` for real Colab commands. Added assertions in [test_ui_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ui_ppg_embeddings.py).
+  - **B-6:** Enforced `cfg.embeddings.modality == modality` after `load_config()` inside `_load_embed_config()` in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) so `-o embeddings=...` overrides cannot bypass the subcommand modality guard. Added a CLI regression test in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py).
+  - **B-7:** Extracted shared `Annotated` Typer option aliases in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py); extracted `resolve_ui_repo_root()`, `build_norm_figure()`, `build_dim_std_figure()`, and optional `include_arousal` support in `load_window_embeddings_with_manifest()` in [eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py), and reused them in [ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py), [06_eeg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/06_eeg_embeddings.py), and [07_ppg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/07_ppg_embeddings.py).
+  - **B-8:** Added valid-patch mean-pooling parity, interleaved `preprocess`/`encode_batch` regression, and causal tail-padding invariance assertions to `test_normwear2_backbone_safetensors_offline` in [test_ppg_embeddings.py](file:///E:/dev/samav/tests/test_ppg_embeddings.py).
+  - **B-9:** Changed Page 7 local dry-run with `manifest_exists=False` in [07_ppg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/07_ppg_embeddings.py) to report `st.error(...)` instead of `st.success(...)`, and updated line-1 docstrings in [base.py](file:///E:/dev/samav/src/samav/embeddings/base.py), [_shards.py](file:///E:/dev/samav/src/samav/embeddings/_shards.py), and [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py).
+
+- **Rejected / deferred pending environment or user confirmation (`B-1`, `B-2`):**
+  - **B-1 (`high`):** Blocked in this offline CPU `.venv` because `torch`, `safetensors`, and `huggingface_hub` are not installed. Spike S-1 numerical parity, live `mosaic-laboratory/normwear2` extraction, and running `test_normwear2_backbone_safetensors_offline` require a `[gpu]` environment.
+  - **B-2 (`med`):** Left untouched pending your confirmation before deleting/reverting tracked files from commit `54e0391`: `.agents/skills/feature/actions/spec-review.md`, `.sdlc/logs/S1-P09/00_spec_review_1.log`, and `.sdlc/state/S1-P09/state.json`. Please confirm if you want those reverted/removed.
+
+### Verification
+
+- `uv run ruff format --check .` — `126 files already formatted` (exit `0`)
+- `uv run ruff check .` — `All checks passed!` (exit `0`)
+- `uv run mypy` — `Success: no issues found in 127 source files` (exit `0`)
+- `uv run pytest` (full suite) — `291 passed, 3 skipped, 1 warning in 465.23s` (exit `0`; skips are `test_normwear2_backbone_safetensors_offline` without `torch` and 2 pre-existing Windows symlink tests; warning is pre-existing SQLAlchemy deprecation inside `mlflow`)
+
+No files were committed. Let me know if you want to clean up the `B-2` files or proceed to verify/commit.
+
+STATUS: EXIT 0 (831.4s)

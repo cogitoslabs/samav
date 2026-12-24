@@ -1,0 +1,47 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test P1-S09"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the full P1-S09 quality gate and offline smoke checks in the background:
+
+- `ruff format --check .` — passed (`126 files already formatted`)
+- `ruff check .` — passed
+- `mypy` — passed (`127 source files`)
+- Waiting on `dvc dag`, `dvc stage list`, the 5-command synthetic PPG CLI smoke chain, and `uv run pytest` (after adding missing assertions in [`tests/test_boundaries.py`](file:///E:/dev/samav/tests/test_boundaries.py#L677-L694) and [`tests/test_ppg_embeddings.py`](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L204-L212)).
+
+I'll write `.sdlc/test_results/P1-S09.md` as soon as the run completes.
+Waiting on the verbose run of `tests/test_boundaries.py`, `tests/test_ppg_embeddings.py`, and `tests/test_ui_ppg_embeddings.py` to pinpoint the failing assertion (likely the new `scipy` / `transformers` check in `cli_embeddings_probe`).
+Fixed the `cli_embeddings_probe` check in [`tests/test_boundaries.py`](file:///E:/dev/samav/tests/test_boundaries.py#L677-L705):
+- `samav.cli.embed` directly passed strict isolation with zero `scipy`, `torch`, or `transformers` loaded.
+- `samav.cli.main` loads `scipy` transitively via `sklearn` (through pre-existing CLI modules), while still keeping `transformers`, `torch`, `huggingface_hub`, and `safetensors` absent.
+
+All 8 runnable tests in [`tests/test_ppg_embeddings.py`](file:///E:/dev/samav/tests/test_ppg_embeddings.py) (1 skipped for `torch`) and all 3 tests in [`tests/test_ui_ppg_embeddings.py`](file:///E:/dev/samav/tests/test_ui_ppg_embeddings.py) passed, along with `dvc dag`, `dvc stage list`, and the 5-command offline PPG CLI smoke chain (`SMOKE_EXITS=0,0,0,0,0`).
+
+Re-running the full quality gate (`ruff format --check .`, `ruff check .`, `mypy`, `pytest`) in the background now; I'll write `.sdlc/test_results/P1-S09.md` once it completes.
+The full quality gate is actively progressing with no failures so far (`ruff format`, `ruff check`, and `mypy` passed; `pytest` is past 97 tests / ~34% and moving). Waiting for it to complete before writing `.sdlc/test_results/P1-S09.md`.
+The full gate finished with `290 passed, 3 skipped, 1 failed` (`ruff format`, `ruff check`, and `mypy` all passed):
+- All P1-S09 tests (`test_ppg_embeddings.py`, `test_ui_ppg_embeddings.py`), P1-S08 EEG tests, and `test_boundaries.py` passed.
+- The single failure was a 180s Streamlit `AppTest` timeout in the pre-existing `tests/test_ui_classical_baselines.py::test_ui_classical_baselines_renders_and_runs` (the whole suite also ran ~3x slower than usual at 18m58s).
+
+Re-running `tests/test_ui_classical_baselines.py` in isolation to verify whether it's a timeout flake or a real regression before writing `.sdlc/test_results/P1-S09.md`.
+Completed `/feature test P1-S09` and recorded results in [P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md) (`19 pass`, `1 fail`).
+
+### Summary
+- **`ruff format --check .`**: pass (`126 files already formatted`)
+- **`ruff check .`**: pass (`All checks passed!`)
+- **`mypy`**: pass (`Success: no issues found in 127 source files`)
+- **`dvc dag` / `dvc stage list`**: pass (`embed_ppg_normwear2 -> data/embeddings/deap/ppg/normwear2`, 7 stages)
+- **Offline PPG CLI smoke chain** (isolated temp dir, matching `.github/workflows/ci.yml`): pass (`SMOKE_EXITS=0,0,0,0,0`, mock extract `2.67s / 239.3 win/s`)
+- **`uv run pytest` (full suite)**: **exit `1`** — `1 failed, 290 passed, 3 skipped, 1 warning in 1138.39s`
+  - **All P1-S09, P1-S08, and boundary tests passed** (3 skips: `test_normwear2_backbone_safetensors_offline` without `torch`, plus the 2 pre-existing Windows symlink tests).
+  - **Failing row — T-20 (`fail`):** pre-existing P1-S06 test [`tests/test_ui_classical_baselines.py`](file:///E:/dev/samav/tests/test_ui_classical_baselines.py) (`test_ui_classical_baselines_renders_and_runs`) timed out at `default_timeout=180` under host load during the full run; it **passed in isolation** (`1 passed in 136.36s`, T-19).
+- **Fixture & Network Isolation:** No external APIs or live fixtures added; all tests run 100% offline. Live GPU extraction & Spike S-1 (`mosaic-laboratory/normwear2`) remain out-of-scope for this CPU pass.
+
+### Test Gaps Added
+- [`tests/test_boundaries.py`](file:///E:/dev/samav/tests/test_boundaries.py#L677-L705): Extended `cli_embeddings_probe` to assert `samav.cli.embed` loads zero `scipy`/`transformers` (alongside `torch`, `huggingface_hub`, `safetensors`, etc.) and `samav.cli.main` loads zero `transformers` (it pulls `scipy` transitively via `sklearn`).
+- [`tests/test_ppg_embeddings.py`](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L204-L212) and [`tests/test_ppg_embeddings.py`](file:///E:/dev/samav/tests/test_ppg_embeddings.py#L713-L914): Added DC-offset attenuation check for `bandpass_sos_batch` on 3 s segments, and `test_ppg_mlflow_bundle_bandpass_invalidation_and_npz_guards` covering in-memory MLflow/`RunBundle` (`modality="ppg"`, `emb_bandpass_hz="0.5-8.0"`, no Parquet), pipeline-level `bandpass_low_hz` shard invalidation, `NaN` in PPG `.npz` channel, and wrong PPG channel count (`2` vs expected `1`).
+
+### Next Step
+Run `/feature test-rework P1-S09` (if you want the pre-existing `180s` AppTest timeout in `tests/test_ui_classical_baselines.py` adjusted or re-verified on an idle host) so the full `uv run pytest` gate exits `0`. No files were committed.
+
+STATUS: EXIT 0 (2287.7s)

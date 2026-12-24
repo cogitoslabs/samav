@@ -1,4 +1,4 @@
-"""Torch-free public exports for SAMAV frozen EEG foundation embedding caching."""
+"""Torch-free public exports for SAMAV frozen EEG & PPG foundation embedding caching."""
 
 from samav.embeddings.base import (
     BASELINE_EMBEDDINGS_FILENAME,
@@ -10,10 +10,14 @@ from samav.embeddings.base import (
     EmbeddingAuditReport,
     EmbeddingVerificationResult,
     EncoderMetadata,
+    PPGEncoder,
     ShardCheckpointMeta,
+    SignalEncoder,
     SubjectNormSummary,
     build_encoder_metadata,
     create_eeg_encoder,
+    create_encoder,
+    create_ppg_encoder,
 )
 from samav.embeddings.eeg_mock import MockEEGEncoder
 from samav.embeddings.eeg_pipeline import (
@@ -23,7 +27,16 @@ from samav.embeddings.eeg_pipeline import (
     resolve_processed_dir,
     run_eeg_embedding_pipeline,
 )
-from samav.embeddings.verifier import verify_eeg_embeddings
+from samav.embeddings.ppg_mock import MockPPGEncoder
+from samav.embeddings.ppg_pipeline import (
+    PpgEmbeddingRequest,
+    run_ppg_embedding_pipeline,
+)
+from samav.embeddings.verifier import (
+    evaluate_embeddings,
+    verify_eeg_embeddings,
+    verify_embeddings,
+)
 
 __all__ = [
     "BASELINE_EMBEDDINGS_FILENAME",
@@ -37,13 +50,22 @@ __all__ = [
     "EmbeddingVerificationResult",
     "EncoderMetadata",
     "MockEEGEncoder",
+    "MockPPGEncoder",
+    "PPGEncoder",
+    "PpgEmbeddingRequest",
     "ShardCheckpointMeta",
+    "SignalEncoder",
     "SubjectNormSummary",
     "build_encoder_metadata",
     "compute_encoder_config_hash",
     "create_eeg_encoder",
+    "create_encoder",
+    "create_ppg_encoder",
+    "evaluate_embeddings",
     "resolve_embeddings_dir",
     "resolve_processed_dir",
     "run_eeg_embedding_pipeline",
+    "run_ppg_embedding_pipeline",
     "verify_eeg_embeddings",
+    "verify_embeddings",
 ]

@@ -44,7 +44,8 @@ from samav.embeddings.base import (
     EEGEncoder,
     EmbeddingAuditReport,
     ShardCheckpointMeta,
-    create_eeg_encoder,
+    SignalEncoder,
+    create_encoder,
 )
 from samav.embeddings.base import compute_encoder_config_hash as compute_encoder_config_hash
 from samav.embeddings.verifier import (
@@ -136,13 +137,15 @@ def resolve_embeddings_dir(
     ).resolve()
 
 
-def _load_subject_eeg_npz(
+def _load_subject_signal_npz(
     *,
     processed_dir: Path,
     signal_relpath: str,
     embeddings_cfg: EmbeddingsConfig,
 ) -> tuple[NDArray[np.float32], tuple[str, ...], int]:
-    """Load and validate canonical .npz archive, returning (eeg_signals, channel_names, sr)."""
+    """Load canonical .npz archive and slice channels matching embeddings_cfg.modality."""
+    modality = embeddings_cfg.modality
+    modality_label = modality.upper()
     resolved_root = processed_dir.resolve()
     candidate = processed_dir / signal_relpath
     if candidate.is_symlink() or candidate.parent.is_symlink():
@@ -182,32 +185,30 @@ def _load_subject_eeg_npz(
         msg = f"Channel metadata length mismatch in {resolved_file}"
         raise EmbeddingError(msg)
 
-    eeg_indices = [idx for idx, mod in enumerate(ch_mods) if mod == "eeg"]
-    if not eeg_indices:
-        msg = f"No channels with modality='eeg' found in {resolved_file}"
+    selected_indices = [idx for idx, mod in enumerate(ch_mods) if mod == modality]
+    if not selected_indices:
+        msg = f"No channels with modality={modality!r} found in {resolved_file}"
         raise EmbeddingError(msg)
-    if (
-        embeddings_cfg.expected_eeg_channels is not None
-        and len(eeg_indices) != embeddings_cfg.expected_eeg_channels
-    ):
+    expected_ch = embeddings_cfg.resolved_expected_channels
+    if expected_ch is not None and len(selected_indices) != expected_ch:
         msg = (
-            f"Expected {embeddings_cfg.expected_eeg_channels} EEG channels in {resolved_file}, "
-            f"got {len(eeg_indices)}"
+            f"Expected {expected_ch} {modality_label} channels in {resolved_file}, "
+            f"got {len(selected_indices)}"
         )
         raise EmbeddingError(msg)
 
-    eeg_signals = np.ascontiguousarray(signals[:, eeg_indices, :], dtype=np.float32)
-    if not np.all(np.isfinite(eeg_signals)):
-        msg = f"EEG waveforms in {resolved_file} contain NaN or Inf values"
+    selected_signals = np.ascontiguousarray(signals[:, selected_indices, :], dtype=np.float32)
+    if not np.all(np.isfinite(selected_signals)):
+        msg = f"{modality_label} waveforms in {resolved_file} contain NaN or Inf values"
         raise EmbeddingError(msg)
-    eeg_names = tuple(ch_names[idx] for idx in eeg_indices)
-    return eeg_signals, eeg_names, sample_rate_hz
+    selected_names = tuple(ch_names[idx] for idx in selected_indices)
+    return selected_signals, selected_names, sample_rate_hz
 
 
 def _encode_segments_in_batches(
     segments: NDArray[np.float32],
     *,
-    encoder: EEGEncoder,
+    encoder: SignalEncoder,
     sample_rate_hz: int,
     channel_names: tuple[str, ...],
     batch_size: int,
@@ -273,7 +274,7 @@ def _extract_subject_shards(
     shards_dir: Path,
     dataset_cfg: DatasetConfig,
     embeddings_cfg: EmbeddingsConfig,
-    encoder: EEGEncoder,
+    encoder: SignalEncoder,
     encoder_config_hash: str,
     manifest_sha256: str,
 ) -> tuple[pa.Table, pa.Table]:
@@ -282,12 +283,12 @@ def _extract_subject_shards(
         msg = f"Expected single signal_path for subject {subject_id}, got {sorted(rel_paths)}"
         raise EmbeddingError(msg)
     signal_relpath = next(iter(rel_paths))
-    eeg_signals, channel_names, npz_sr = _load_subject_eeg_npz(
+    signal_arr, channel_names, npz_sr = _load_subject_signal_npz(
         processed_dir=processed_dir,
         signal_relpath=signal_relpath,
         embeddings_cfg=embeddings_cfg,
     )
-    n_trials, _n_ch, n_samples = eeg_signals.shape
+    n_trials, _n_ch, n_samples = signal_arr.shape
 
     ordered_rows = sorted(subj_rows, key=lambda r: int(r["window_id"]))
     window_slices: list[NDArray[np.float32]] = []
@@ -313,7 +314,7 @@ def _extract_subject_shards(
             msg = f"baseline_end_sample {base_end} out of bounds [2, {n_samples}]"
             raise EmbeddingError(msg)
 
-        window_slices.append(eeg_signals[trial_idx, :, start_s:end_s])
+        window_slices.append(signal_arr[trial_idx, :, start_s:end_s])
         win_lengths.add(end_s - start_s)
         prev_base = baseline_by_trial.get(trial_idx)
         if prev_base is not None and prev_base != base_end:
@@ -340,7 +341,7 @@ def _extract_subject_shards(
 
     sorted_trials = sorted(baseline_by_trial)
     baseline_slices = [
-        eeg_signals[t_idx, :, 0 : baseline_by_trial[t_idx]] for t_idx in sorted_trials
+        signal_arr[t_idx, :, 0 : baseline_by_trial[t_idx]] for t_idx in sorted_trials
     ]
     baseline_batch = np.ascontiguousarray(np.stack(baseline_slices, axis=0), dtype=np.float32)
     base_emb = _encode_segments_in_batches(
@@ -389,7 +390,7 @@ def _emit_mlflow_tracking(
         update={"experiment_name": embeddings_cfg.mlflow_experiment_name}
     )
     eff_cfg = config.model_copy(update={"tracking": updated_tracking})
-    run_name = f"embed-eeg-{report.dataset}-{report.encoder_name}"
+    run_name = f"embed-{report.modality}-{report.dataset}-{report.encoder_name}"
     tags = {
         "modality": report.modality,
         "encoder_name": report.encoder_name,
@@ -410,6 +411,14 @@ def _emit_mlflow_tracking(
             backend=tracking_backend,
         ) as handle:
             handle.log_param("emb_manifest_sha256", report.manifest_sha256)
+            if (
+                embeddings_cfg.bandpass_low_hz is not None
+                and embeddings_cfg.bandpass_high_hz is not None
+            ):
+                handle.log_param(
+                    "emb_bandpass_hz",
+                    f"{embeddings_cfg.bandpass_low_hz}-{embeddings_cfg.bandpass_high_hz}",
+                )
             handle.log_metrics(
                 {
                     "actual_windows": float(report.actual_windows),
@@ -448,13 +457,23 @@ def _emit_run_bundle_file(
     emb_cfg = request.config.embeddings
     bundle_id = os.environ.get("SAMAV_BUNDLE_ID", "").strip()
     if not bundle_id:
-        bundle_id = f"embed-eeg-{report.encoder_name}-{uuid.uuid4().hex[:8]}"
+        bundle_id = f"embed-{report.modality}-{report.encoder_name}-{uuid.uuid4().hex[:8]}"
 
     effective_profile = request.reported_profile or compute_cfg.profile_name
     rel_audit = audit_path.resolve().relative_to(data_dir.resolve()).as_posix()
+    bundle_params = {
+        "emb_encoder": report.encoder_name,
+        "emb_dim": str(report.embedding_dim),
+        "emb_target_sr_hz": str(report.target_sample_rate_hz),
+        "emb_pooling": report.pooling_mode,
+        "emb_manifest_sha256": report.manifest_sha256,
+    }
+    if emb_cfg.bandpass_low_hz is not None and emb_cfg.bandpass_high_hz is not None:
+        bundle_params["emb_bandpass_hz"] = f"{emb_cfg.bandpass_low_hz}-{emb_cfg.bandpass_high_hz}"
+    run_name = f"embed-{report.modality}-{report.dataset}-{report.encoder_name}"
     bundle = RunBundle(
         bundle_id=bundle_id,
-        job_name=f"embed-eeg-{report.dataset}-{report.encoder_name}",
+        job_name=run_name,
         backend=report.backend,
         profile_name=effective_profile,
         created_at_utc=utc_now_iso(),
@@ -462,20 +481,14 @@ def _emit_run_bundle_file(
         git_dirty=is_git_dirty(repo_root),
         config_hash=report.config_hash,
         mlflow_experiment_name=emb_cfg.mlflow_experiment_name,
-        run_name=f"embed-eeg-{report.dataset}-{report.encoder_name}",
+        run_name=run_name,
         tags={
             "modality": report.modality,
             "encoder_name": report.encoder_name,
             "dataset": report.dataset,
             "synthetic": str(report.is_synthetic).lower(),
         },
-        params={
-            "emb_encoder": report.encoder_name,
-            "emb_dim": str(report.embedding_dim),
-            "emb_target_sr_hz": str(report.target_sample_rate_hz),
-            "emb_pooling": report.pooling_mode,
-            "emb_manifest_sha256": report.manifest_sha256,
-        },
+        params=bundle_params,
         metrics={
             "actual_windows": float(report.actual_windows),
             "actual_baselines": float(report.actual_baselines),
@@ -496,23 +509,24 @@ def _emit_run_bundle_file(
     return write_run_bundle(bundle_path, bundle)
 
 
-def run_eeg_embedding_pipeline(
+def _run_embedding_pipeline(
     request: EegEmbeddingRequest,
     *,
-    encoder: EEGEncoder | None = None,
+    encoder: SignalEncoder | None = None,
     tracking_backend: TrackingBackend | None = None,
 ) -> EmbeddingAuditReport:
-    """Extract, checkpoint per subject, stage-verify, merge, and track frozen EEG embeddings."""
+    """Shared modality-parameterized extraction, dual-shard checkpointing, and tracking."""
     cfg = request.config
     if cfg.dataset is None:
-        msg = "SamavConfig.dataset is required for EEG embedding extraction"
+        msg = "SamavConfig.dataset is required for embedding extraction"
         raise EmbeddingError(msg)
     if cfg.embeddings is None:
-        msg = "SamavConfig.embeddings is required for EEG embedding extraction"
+        msg = "SamavConfig.embeddings is required for embedding extraction"
         raise EmbeddingError(msg)
 
     dataset_cfg = cfg.dataset
     emb_cfg = cfg.embeddings
+    modality_label = emb_cfg.modality.upper()
     effective_backend = request.reported_backend or request.backend
     data_dir = (request.data_dir if request.data_dir is not None else cfg.paths.data_dir).resolve()
     repo_root = (
@@ -568,7 +582,7 @@ def run_eeg_embedding_pipeline(
             msg = f"Refusing symlink shards directory: {shards_dir}"
             raise EmbeddingError(msg)
         shards_dir.mkdir(parents=True, exist_ok=True)
-        active_encoder: EEGEncoder | None = encoder
+        active_encoder: SignalEncoder | None = encoder
         weights_loaded = False
         computed_subjects = 0
         skipped_subjects = 0
@@ -598,7 +612,7 @@ def run_eeg_embedding_pipeline(
                     continue
 
             if active_encoder is None:
-                active_encoder = create_eeg_encoder(emb_cfg)
+                active_encoder = create_encoder(emb_cfg)
             if not weights_loaded:
                 active_encoder.load_weights()
                 weights_loaded = True
@@ -665,7 +679,7 @@ def run_eeg_embedding_pipeline(
             )
 
             if not report.passed:
-                msg = f"EEG embedding verification failed: {'; '.join(report.errors)}"
+                msg = f"{modality_label} embedding verification failed: {'; '.join(report.errors)}"
                 raise EmbeddingError(msg)
 
             if live_win.is_symlink() or live_base.is_symlink():
@@ -701,3 +715,23 @@ def run_eeg_embedding_pipeline(
             )
 
         return report
+
+
+def run_eeg_embedding_pipeline(
+    request: EegEmbeddingRequest,
+    *,
+    encoder: EEGEncoder | None = None,
+    tracking_backend: TrackingBackend | None = None,
+) -> EmbeddingAuditReport:
+    """Extract, checkpoint per subject, stage-verify, merge, and track frozen EEG embeddings."""
+    if request.config.embeddings is not None and request.config.embeddings.modality != "eeg":
+        msg = (
+            "run_eeg_embedding_pipeline requires modality='eeg', "
+            f"got {request.config.embeddings.modality!r}"
+        )
+        raise EmbeddingError(msg)
+    return _run_embedding_pipeline(
+        request,
+        encoder=encoder,
+        tracking_backend=tracking_backend,
+    )

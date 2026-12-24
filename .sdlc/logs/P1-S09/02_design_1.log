@@ -1,0 +1,21 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S09"
+
+--- OUTPUT ---
+Completed the technical design specification for **P1-S09 (Frozen PPG Foundation Embedding Caching)**:
+
+- **Technical Spec:** [TS-P1-S09.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S09.md)
+- **Change Log Updated:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L13) (`Status` set to `Design Completed`, `2026-12-23`)
+
+### Key Verified Findings & Design Highlights
+1. **Live `mosaic-laboratory/normwear2` Contract Verified (`3d1281c9994140056edfbbdedab57f2e6493dfaa`):**
+   - Verified `config.json`, `normwear2.py`, `layers.py`, and `model.safetensors` header (`277` tensors = `246` encoder tensors + `31` MAE pretraining decoder/mask tensors).
+   - Caught an important upstream detail: `variate_encoder` uses `nn.RMSNorm(dim, eps=1e-6)` (`.weight` only), whereas `cls_fusion` on blocks `(0, 2, 4, 6, 8, 10, 11)` defaults to `nn.LayerNorm(dim, eps=1e-6)` (`.weight` + `.bias`). Mirroring both guarantees exact 246-tensor state-dict parity with zero `trust_remote_code` and zero `transformers`.
+2. **100% Backward Compatibility with Live `P1-S08`:**
+   - `compute_encoder_config_hash()` preserves the exact 16-key payload for existing `eeg_{luna,reve,mock}` configs (appending bandpass and NormWear-2 architecture keys only when set) so cached `P1-S08` EEG artifacts remain valid.
+   - `EmbeddingsConfig` adds `expected_channels: int | None` alongside `expected_eeg_channels` with a `resolved_expected_channels` property, and verified flattened `SamavConfig` + `RunBundle` params stay at `~199 <= 256` (`MAX_RUN_PARAMS`).
+3. **Shared Modality Engine, CLI, UI, DVC & CI:**
+   - Parameterizes `eeg_pipeline.py`, `job_spec.py`, and `verifier.py` by `modality` (`"eeg" | "ppg"`) with thin `ppg_pipeline.py` and pure-NumPy `ppg_mock.py` facades, torch/scipy-lazy boundary isolation (`tests/test_boundaries.py`), `samav embed ppg` + modality-aware `samav embed verify`, `embed_ppg_normwear2` in `dvc.yaml`, and Workbench Page 7 (`07_ppg_embeddings.py`) with `arousal_bin`-colored 2D PCA.
+
+Ready for `/feature design-review P1-S09` or `/feature build P1-S09`.
+
+STATUS: EXIT 0 (272.6s)

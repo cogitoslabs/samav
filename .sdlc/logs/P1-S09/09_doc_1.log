@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S09"
+
+--- OUTPUT ---
+Created [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L13) (`P1-S09` → `Docs Completed`, `2026-12-24`).
+
+### What Was Verified & Documented
+- Verified all CLI flags, defaults, error messages, exit codes, config profiles, environment variables, DVC stage, and UI labels directly against:
+  - [configs/embeddings/_ppg_base.yaml](file:///E:/dev/samav/configs/embeddings/_ppg_base.yaml), [ppg_normwear2.yaml](file:///E:/dev/samav/configs/embeddings/ppg_normwear2.yaml), [ppg_mock.yaml](file:///E:/dev/samav/configs/embeddings/ppg_mock.yaml)
+  - [src/samav/config/schema.py](file:///E:/dev/samav/src/samav/config/schema.py) (`BANDPASS_SUPPORTED_ENCODERS`, `resolved_expected_channels`)
+  - [src/samav/cli/embed.py](file:///E:/dev/samav/src/samav/cli/embed.py) (`samav embed ppg`, modality-aware `samav embed verify`, `-o embeddings=...` mismatch check) and verified `compute`/`control-plane` subcommands exist
+  - [src/samav/embeddings/base.py](file:///E:/dev/samav/src/samav/embeddings/base.py), [_adapter_utils.py](file:///E:/dev/samav/src/samav/embeddings/_adapter_utils.py), [_normwear2_backbone.py](file:///E:/dev/samav/src/samav/embeddings/_normwear2_backbone.py), [ppg_normwear2.py](file:///E:/dev/samav/src/samav/embeddings/ppg_normwear2.py), [ppg_mock.py](file:///E:/dev/samav/src/samav/embeddings/ppg_mock.py), [ppg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/ppg_pipeline.py), [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py), [job_spec.py](file:///E:/dev/samav/src/samav/embeddings/job_spec.py)
+  - [src/samav/ui/pages/07_ppg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/07_ppg_embeddings.py), [ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py), [app.py](file:///E:/dev/samav/src/samav/ui/app.py)
+  - [dvc.yaml](file:///E:/dev/samav/dvc.yaml), [.github/workflows/ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml), and [.sdlc/test_results/P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md)
+- Structured task-first with encoder/backend comparison tables, manual one-time settings, offline mock quick path, Colab (Web UI `rclone` & CLI) and AWS Spot (`ephemeral_cluster` & `managed_job`) runbooks, local `[gpu]` / DVC repro steps, dedicated Page 7 UI guide, troubleshooting table, and compact appendix.
+- Noted open limitations explicitly (live GPU Spike S-1 pending, 3 s baseline bandpass edge transients, Colab `HF_TOKEN` passthrough, manual `dvc commit`/`push`, and deferred stories).
+
+STATUS: EXIT 0 (105.5s)

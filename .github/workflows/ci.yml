@@ -94,6 +94,15 @@ jobs:
           uv run samav embed eeg deap --encoder luna --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
           rm -rf "${SMOKE_TMP_DIR}"
 
+      - name: Run synthetic PPG embedding & remote dry-run smoke checks
+        run: |
+          uv run samav embed ppg deap --encoder mock --synthetic --backend local --skip-cloud --skip-dvc
+          uv run samav embed verify deap --modality ppg --encoder mock --synthetic --skip-dvc
+          SMOKE_TMP_DIR="$(mktemp -d)"
+          uv run samav embed ppg deap --encoder normwear2 --backend colab --dry-run --data-dir "${SMOKE_TMP_DIR}" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav embed ppg deap --encoder normwear2 --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          rm -rf "${SMOKE_TMP_DIR}"
+
   terraform-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10

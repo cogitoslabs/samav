@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S09"
+
+--- OUTPUT ---
+Verified [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md) (commit `89a4508`) against [P1-S09.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S09.md) and live source files (`git diff docs/Doc-P1-S09.md` was clean because the rework was already committed in `89a4508`).
+
+### Verification Summary
+- **`DOC-1` (`med`, `accepted` → `closed`):** `Parameters That Cannot Be Set Automatically (Configure First)` opens `## How to Use` ([Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md#L50-L52)), and `## Limitations & Known Issues` is now a standalone final top-level section ([Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md#L434-L440)).
+- **`DOC-2` (`med`, `accepted` → `closed`):** `scipy`-free claim narrowed to core pipeline, verifier, `mock` encoder, and `samav.cli.embed`; UI and `samav.cli.main` note transitive `scipy` via `scikit-learn` while staying free of `torch`, `safetensors`, `huggingface_hub`, `braindecode`, and `transformers`.
+- **`DOC-3` (`med`, `accepted` → `closed`):** Documents `sync_run_bundle()` Phase B automatic `dvc push` and exact-sync caveat ([sync.py](file:///E:/dev/samav/src/samav/compute/sync.py#L418-L460)), MLflow artifact path split (`embeddings` at [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py#L439) vs. `compute` at [sync.py](file:///E:/dev/samav/src/samav/compute/sync.py#L385-L396)), `--skip-dvc` guidance, and committing `dvc.lock`.
+- **`DOC-4` (`low`, `accepted` → `closed`):** Adds `pytorch-lightning` and `braindecode` to `[gpu]` ([pyproject.toml](file:///E:/dev/samav/pyproject.toml#L30-L38)), clarifies `HF_TOKEN` validation on `--dry-run` ([embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L257)) / Page 7 ([07_ppg_embeddings.py](file:///E:/dev/samav/src/samav/ui/pages/07_ppg_embeddings.py#L271)) and Colab block ([job_spec.py](file:///E:/dev/samav/src/samav/embeddings/job_spec.py#L60) vs. [colab_notebook.py](file:///E:/dev/samav/src/samav/compute/colab_notebook.py#L267)), documents `SAMAV_BUNDLE_ID` sources, and adds the optional env vars. *(Non-blocking note: [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md#L409) cites `aws_spot.py:322-324`; those three exports are actually at [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L319-L321).)*
+- **`DOC-5` (`low`, `accepted` → `closed`):** DEAP size reconciled to `~1.20 GiB (1.28 GB)`, bandpass error messages split accurately ([schema.py](file:///E:/dev/samav/src/samav/config/schema.py#L981) vs. [_adapter_utils.py](file:///E:/dev/samav/src/samav/embeddings/_adapter_utils.py#L136)), Page 7 error messages separated ([ppg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/ppg_embeddings_helpers.py#L123-L130)), mock seed updated to `0x5A4D5050 + input_dim` ([ppg_mock.py](file:///E:/dev/samav/src/samav/embeddings/ppg_mock.py#L42)), and `fallback_regions` noted ([spot_gpu.yaml](file:///E:/dev/samav/configs/compute/spot_gpu.yaml#L12)).
+- **`DOC-6` (`low`, `accepted` → `closed`):** All 27 changed code/config/CI/DVC/test files match `git diff 35bb39c..HEAD --name-only`, missing CLI-only flags added, zero `file:///` links remain, `subject_id` added to expander columns ([eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py#L285-L299)), and `uv run ruff format --check .` confirmed `127 files already formatted`.
+
+Updated [P1-S09.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S09.md) table statuses in place (`6` `closed`, `0` `open`).
+
+Docs verified — ready to complete
+
+STATUS: EXIT 0 (111.0s)

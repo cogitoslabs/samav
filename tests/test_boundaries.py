@@ -455,6 +455,7 @@ def test_layer_dag_isolation_ast() -> None:
         assert "weights_only=False" not in text, (
             f"Forbidden weights_only=False reference in {emb_file}"
         )
+        assert not _has_prefix(mods, "transformers"), f"{emb_file} must not import transformers"
 
     for torch_free_emb in (
         src_root / "embeddings" / "__init__.py",
@@ -463,6 +464,8 @@ def test_layer_dag_isolation_ast() -> None:
         src_root / "embeddings" / "job_spec.py",
         src_root / "embeddings" / "eeg_mock.py",
         src_root / "embeddings" / "eeg_pipeline.py",
+        src_root / "embeddings" / "ppg_mock.py",
+        src_root / "embeddings" / "ppg_pipeline.py",
         src_root / "embeddings" / "verifier.py",
     ):
         mods = _extract_imported_modules(torch_free_emb)
@@ -651,12 +654,14 @@ def test_runtime_import_isolation_subprocesses() -> None:
             (
                 "import sys, samav.embeddings.base, samav.embeddings._shards, "
                 "samav.embeddings.job_spec, samav.embeddings.eeg_mock, "
-                "samav.embeddings.eeg_pipeline, samav.embeddings.verifier; "
+                "samav.embeddings.eeg_pipeline, samav.embeddings.ppg_mock, "
+                "samav.embeddings.ppg_pipeline, samav.embeddings.verifier; "
                 "assert 'torch' not in sys.modules; "
                 "assert 'braindecode' not in sys.modules; "
                 "assert 'huggingface_hub' not in sys.modules; "
                 "assert 'safetensors' not in sys.modules; "
                 "assert 'scipy' not in sys.modules; "
+                "assert 'transformers' not in sys.modules; "
                 "assert 'mlflow' not in sys.modules; "
                 "assert 'boto3' not in sys.modules; "
                 "assert 'streamlit' not in sys.modules; "
@@ -674,11 +679,23 @@ def test_runtime_import_isolation_subprocesses() -> None:
             sys.executable,
             "-c",
             (
-                "import sys, samav.cli.main; "
+                "import sys, samav.cli.embed; "
+                "assert 'scipy' not in sys.modules; "
                 "assert 'torch' not in sys.modules; "
                 "assert 'braindecode' not in sys.modules; "
                 "assert 'huggingface_hub' not in sys.modules; "
                 "assert 'safetensors' not in sys.modules; "
+                "assert 'transformers' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules; "
+                "import samav.cli.main; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'braindecode' not in sys.modules; "
+                "assert 'huggingface_hub' not in sys.modules; "
+                "assert 'safetensors' not in sys.modules; "
+                "assert 'transformers' not in sys.modules; "
                 "assert 'mlflow' not in sys.modules; "
                 "assert 'boto3' not in sys.modules; "
                 "assert 'streamlit' not in sys.modules; "

@@ -1,0 +1,12 @@
+defaults:
+  - _ppg_base
+  - _self_
+
+encoder_name: mock
+repo_id: null
+checkpoint_revision: null
+checkpoint_filename: null
+embedding_dim: 64
+target_sample_rate_hz: 128
+patch_size: 32
+batch_size: 64

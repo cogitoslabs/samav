@@ -1,0 +1,25 @@
+defaults:
+  - _ppg_base
+  - _self_
+
+encoder_name: normwear2
+repo_id: mosaic-laboratory/normwear2
+checkpoint_revision: "3d1281c9994140056edfbbdedab57f2e6493dfaa"
+checkpoint_filename: model.safetensors
+embedding_dim: 768
+target_sample_rate_hz: 64
+patch_size: 16
+bandpass_low_hz: 0.5
+bandpass_high_hz: 8.0
+bandpass_order: 2
+model_embed_dim: 768
+model_depth: 12
+model_num_heads: 12
+model_mlp_ratio: 4.0
+model_fuse_freq: 2
+model_max_in_length: 256
+model_trainable_pe: true
+model_token_level_fuse: true
+model_use_causal: true
+model_use_cls: false
+batch_size: 32

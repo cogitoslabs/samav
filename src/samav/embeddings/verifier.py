@@ -1,4 +1,4 @@
-"""Read-only 5-gate integrity, provenance, key-alignment, and anti-collapse EEG verifier."""
+"""Read-only 5-gate integrity, provenance, key-alignment, and anti-collapse verifier."""
 
 import hashlib
 import re
@@ -748,3 +748,7 @@ def verify_eeg_embeddings(
         errors=all_errors,
         warnings=final_report.warnings,
     )
+
+
+evaluate_embeddings = evaluate_eeg_embeddings
+verify_embeddings = verify_eeg_embeddings

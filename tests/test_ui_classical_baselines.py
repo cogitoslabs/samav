@@ -32,7 +32,8 @@ def test_ui_classical_baselines_renders_and_runs(
 
     try:
         monkeypatch.setenv("SAMAV_DATA_DIR", synthetic_deap_classical_env.as_posix())
-        at = st_testing.AppTest.from_file(str(PAGE_PATH), default_timeout=180)
+        # 27 baseline runs take ~136s isolated; allow headroom under full-suite load.
+        at = st_testing.AppTest.from_file(str(PAGE_PATH), default_timeout=300)
         at.run()
         assert not at.exception
         assert any("No classical baseline artifacts found" in el.value for el in at.info)
