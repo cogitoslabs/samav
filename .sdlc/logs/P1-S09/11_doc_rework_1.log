@@ -1,0 +1,25 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S09"
+
+--- OUTPUT ---
+Completed `doc-rework` for **P1-S09** across [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md) and [P1-S09.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S09.md). All 6 review rows (`DOC-1`–`DOC-6`) were verified against the live codebase, fixed minimally, marked `acceptance status: accepted`, and left `action status: open` (preserving all table columns and IDs).
+
+### Summary of Changes
+
+| ID | Fix Applied in [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md) |
+| :--- | :--- |
+| **DOC-1** (`med`) | Replaced `## 1. Initial Setup` with `## How to Use` opened immediately by `### Parameters That Cannot Be Set Automatically (Configure First)`, and promoted `### Limitations & Deferred Scope` to standalone final top-level `## Limitations & Known Issues`. |
+| **DOC-2** (`med`) | Narrowed the `scipy`-free claim to the core embedding pipeline, verifier, `mock` encoder, and `samav.cli.embed` (verified via isolated import probes: `embed_scipy: False`, `ui_scipy: True`); documented that the UI and `samav.cli.main` transitively import `scipy` via `scikit-learn` while staying free of `torch`, `safetensors`, `huggingface_hub`, `braindecode`, and `transformers`. |
+| **DOC-3** (`med`) | Documented `sync_run_bundle()` Phase B automatic `uv run --frozen --group mlops dvc push` (and its exact-sync removal risk for `ui`/`[gpu]`), recommended `--skip-dvc` on `import-bundle` / remote `samav embed ppg` when locking manually (plus committing `dvc.lock` in git), and noted the MLflow artifact path split (`embeddings/` for direct local runs vs. `compute/` for `sync_run_bundle()`). |
+| **DOC-4** (`low`) | Added `pytorch-lightning>=2.6.6,<3.0` and `braindecode>=1.4.0,<3.0` to the `[gpu]` list; clarified `validate_hf_token_if_required()` runs during `--dry-run` and Page 7 remote triggers (and noted `colab_notebook.py` Colab Secrets vs. `job_spec.py` blocking `requires_hf_token=true`); detailed `SAMAV_BUNDLE_ID` sources; added `SAMAV_MLOPS_BUCKET`, `SAMAV_KMS_KEY_ARN`, `SAMAV_AWS_REGION`, `SAMAV_OUTPUT_DIR`, `SAMAV_MODEL_ALIAS`, and `SAMAV_MLFLOW_TIMEOUT_SEC`. |
+| **DOC-5** (`low`) | Reconciled DEAP size to `~1.20 GiB (1.28 GB)` (measured `1,283,150,164` bytes); distinguished `target_sample_rate_hz=...` (`schema.py:981`) vs. `sample_rate_hz=...` (`_adapter_utils.py:136`); split the two Page 7 error messages (`disabled` vs. `restricted`); corrected `ppg_mock.py` seed to `0x5A4D5050 + input_dim`; noted `spot_gpu.yaml` `fallback_regions: [ap-south-1, us-east-1, eu-west-1]` for the EC2 Spot request check. |
+| **DOC-6** (`low`) | Added missing changed files (`__init__.py`, `_shards.py`, `eeg_embeddings_helpers.py`, `06_eeg_embeddings.py`, `test_ui_classical_baselines.py`); listed omitted Page 7 CLI-only flags (`--gpu`, `--out-dir`, `--gdrive-root`, `--sync-mode`, `--output-mode`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`); replaced all `file:///E:/dev/samav/...` links with repo-relative paths; added `subject_id` to the expander columns; noted `ruff format --check .` passes on `127` files post-doc (vs. `126` pre-doc). |
+
+### Checks Run
+- Isolated Python import probes: `embed_scipy: False`, `ui_scipy: True`.
+- No remaining `file:///` links in [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md).
+- `uv run ruff format --check .` -> `127 files already formatted` (exit `0`).
+- Review table verified: `DOC-1`–`DOC-6` are `accepted | open`.
+
+Next step: run `/feature doc-rework-verify P1-S09` when ready to verify and close the review items.
+
+STATUS: EXIT 0 (116.6s)

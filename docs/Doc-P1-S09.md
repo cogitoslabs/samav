@@ -12,7 +12,7 @@ Key guarantees:
 - **Zero pipeline duplication & P1-S08 backward compatibility:** Shares the subject-idempotent shard engine, `.embed.lock`, remote `ComputeJobSpec` builder, and 5-gate verifier while keeping all `P1-S08` APIs, CLI commands, and EEG `encoder_config_hash` values unchanged.
 - **No `transformers` / zero `trust_remote_code`:** Loads SHA-pinned `model.safetensors` weights into an audited, Apache-2.0-attributed pure-PyTorch encoder backbone (`src/samav/embeddings/_normwear2_backbone.py`) and rejects any missing or unexpected encoder key (ignoring only pretraining MAE decoder/mask tensors).
 - **Segment-local cardiac preprocessing:** Applies polyphase resampling (`128 Hz -> 64 Hz`), zero-phase Butterworth SOS bandpass filtering (`0.5–8.0 Hz`, order `2`, with short-segment `padlen` clamping), `zscore_eps`-guarded z-scoring, right-padding to `patch_size=16`, and causal valid-patch `mean` pooling strictly within each segment.
-- **Torch/SciPy-lazy isolation:** Core pipeline, verifier, `mock` encoder, `samav.cli.embed`, and UI run without `torch`, `safetensors`, `huggingface_hub`, or `scipy` (and `samav.cli.main` loads zero `torch`/`transformers`/`huggingface_hub`/`safetensors`).
+- **Torch-lazy isolation (and SciPy-free core/CLI):** Core embedding pipeline, verifier, `mock` encoder, and `samav.cli.embed` run without `torch`, `safetensors`, `huggingface_hub`, or `scipy`. The UI (`samav.ui.ppg_embeddings_helpers`) and `samav.cli.main` transitively import `scipy` via `scikit-learn` (used for PCA), while remaining free of `torch`, `safetensors`, `huggingface_hub`, `braindecode`, and `transformers`.
 
 ### Plain-Language Glossary
 
@@ -40,17 +40,15 @@ Key guarantees:
 
 | Backend | OS Support | Input Resolution (Non-Synthetic) | Remote `--synthetic` | `HF_TOKEN` Forwarding | Output Sync |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`colab`** | Windows, WSL2, Linux, macOS | Auto-mounts Drive RO (`mount_gdrive_ro=true`, staged read-only copy capped at `4 GiB` in `/tmp/samav_cache_ro`); resolves `$SAMAV_COLAB_CACHE_RO/processed/<dataset>` then `$SAMAV_COLAB_CACHE_RO/<dataset>` | Rejected (run locally) | Blocked if `requires_hf_token=true` (use `aws_spot` or `local`) | Downloads merged files only (no `shards/`) plus `data/compute/`; replays `RunBundle` to MLflow + DVC |
-| **`aws_spot`** | WSL2, Linux, macOS (live runs; `--dry-run` works on Windows PowerShell) | `dvc pull -- data/processed/<dataset>` on worker | Rejected (run locally) | Passed via `sky ... --secret HF_TOKEN` (`task.yaml` `secrets:`) — value never persisted | Downloads merged files from S3 plus `data/compute/`; replays `RunBundle` to MLflow + DVC |
+| **`colab`** | Windows, WSL2, Linux, macOS | Auto-mounts Drive RO (`mount_gdrive_ro=true`, staged read-only copy capped at `4 GiB` in `/tmp/samav_cache_ro`); resolves `$SAMAV_COLAB_CACHE_RO/processed/<dataset>` then `$SAMAV_COLAB_CACHE_RO/<dataset>` | Rejected (run locally) | Blocked if `requires_hf_token=true` (use `aws_spot` or `local`) | Downloads merged files only (no `shards/`) plus `data/compute/`; replays `RunBundle` to MLflow (`compute/` artifact path). Unless `--skip-dvc` is passed, Phase B runs `uv run --frozen --group mlops dvc push` automatically before `dvc.lock` is updated (exact sync may drop `ui`/`[gpu]`). |
+| **`aws_spot`** | WSL2, Linux, macOS (live runs; `--dry-run` works on Windows PowerShell) | `dvc pull -- data/processed/<dataset>` on worker | Rejected (run locally) | Passed via `sky ... --secret HF_TOKEN` (`task.yaml` `secrets:`) — value never persisted | Downloads merged files from S3 plus `data/compute/`; replays `RunBundle` to MLflow (`compute/` artifact path). Unless `--skip-dvc` is passed, Phase B runs `uv run --frozen --group mlops dvc push` automatically before `dvc.lock` is updated (exact sync may drop `ui`/`[gpu]`). |
 | **`local`** | All OSes | `data/processed/<dataset>` (or `--processed-dir` / `$SAMAV_COLAB_CACHE_RO`) | Allowed | Reads `HF_TOKEN` directly from shell env | Direct MLflow logging (unless `--skip-cloud`); `RunBundle` optional via `--emit-bundle` |
 
 ---
 
-## 1. Initial Setup
+## How to Use
 
-> **Offline quick path:** You can extract, verify, and inspect PPG embeddings in Page 7 right away using `--encoder mock --synthetic` with zero `[gpu]` packages, cloud credentials, or HuggingFace downloads.
-
-### Manual One-Time Settings
+### Parameters That Cannot Be Set Automatically (Configure First)
 
 No manual lookup or copy-paste of dynamic cloud IDs, ARNs, buckets, or endpoints is required. Only these external prerequisites cannot be set automatically:
 
@@ -61,8 +59,10 @@ No manual lookup or copy-paste of dynamic cloud IDs, ARNs, buckets, or endpoints
 | **AWS CLI / SSO credentials** *(AWS Spot only)* | User/account IAM identity cannot be stored in the repo. | `aws configure` or `aws sso login` inside WSL2 Ubuntu / POSIX shell. |
 | **`skypilot-v1` `iam:PassRole` policy** *(AWS Spot `managed_job` only)* | External controller role created by SkyPilot on first managed-job launch. | Attach Terraform output `spot_worker_passrole_policy_arn`, **or** pass `-o compute.skypilot_mode=ephemeral_cluster`. |
 | **`SAMAV_MLFLOW_TRACKING_URI` / MLflow tunnel** *(Optional live sync)* | Depends on whether the `dev` MLflow tunnel is open on port `5000`; `.env` is not auto-loaded. | Open `uv run samav control-plane tunnel --env dev` (default `http://127.0.0.1:5000`), export `SAMAV_MLFLOW_TRACKING_URI`, or pass `--skip-cloud`. |
-| **`HF_TOKEN`** *(Only if overriding to a gated checkpoint)* | Requires accepting the model license on HuggingFace Hub. Default `mosaic-laboratory/normwear2` is `gated: false`. | Export `HF_TOKEN` in your local shell (`aws_spot` forwards it in memory via `--secret HF_TOKEN`; never store in YAML, `.env`, or logs). |
+| **`HF_TOKEN`** *(Only if overriding to a gated checkpoint)* | Requires accepting the model license on HuggingFace Hub. Default `mosaic-laboratory/normwear2` is `gated: false`. Validated even during `--dry-run` (`src/samav/cli/embed.py:257`) and on Page 7 remote triggers (`src/samav/ui/pages/07_ppg_embeddings.py:271`). | Export `HF_TOKEN` in your local shell (`aws_spot` forwards it in memory via `--secret HF_TOKEN`; never store in YAML, `.env`, or logs). Note: `--backend colab` (including `--export-notebook`) blocks `requires_hf_token=true` at `src/samav/embeddings/job_spec.py:60`. |
 | **`compute.gdrive_cache_dir`** *(Colab, only if non-default)* | Google Drive folder layout is user-specific (defaults to `/content/drive/MyDrive/samav_cache`). | Pass `-o compute.gdrive_cache_dir=/content/drive/MyDrive/<dir>` if your Drive cache lives elsewhere. |
+
+> **Offline quick path:** You can extract, verify, and inspect PPG embeddings in Page 7 right away using `--encoder mock --synthetic` with zero `[gpu]` packages, cloud credentials, or HuggingFace downloads.
 
 ### Core / Offline Setup (All OSes)
 
@@ -83,17 +83,17 @@ uv sync --frozen --group ui --group mlops
 uv sync --frozen --extra gpu --group ui --group mlops
 ```
 
-> `[gpu]` installs `torch>=2.15.0,<3.0`, `huggingface-hub>=0.28,<3.0`, `safetensors>=0.5,<1.0`, `scipy>=1.14,<2.0`, and (non-Windows only) `skypilot[aws]>=0.15.0,<1.0`.
+> `[gpu]` installs `torch>=2.15.0,<3.0`, `pytorch-lightning>=2.6.6,<3.0`, `braindecode>=1.4.0,<3.0`, `huggingface-hub>=0.28,<3.0`, `safetensors>=0.5,<1.0`, `scipy>=1.14,<2.0`, and (non-Windows only) `skypilot[aws]>=0.15.0,<1.0`.
 
 ### Remote GPU Prerequisites (Colab Pro / AWS Spot)
 
-Complete **Section 1** of [Doc-P1-S07.md](file:///E:/dev/samav/docs/Doc-P1-S07.md) once for your chosen backend:
-- **Colab Pro:** `google-colab-cli` authenticated (`colab usage`) and canonical DEAP data synced to Google Drive using [sync_gdrive_cache.py](file:///E:/dev/samav/scripts/sync_gdrive_cache.py):
+Complete **Section 1** of [Doc-P1-S07.md](Doc-P1-S07.md) once for your chosen backend:
+- **Colab Pro:** `google-colab-cli` authenticated (`colab usage`) and canonical DEAP data synced to Google Drive using [sync_gdrive_cache.py](../scripts/sync_gdrive_cache.py):
   ```powershell
   # Preview source, destination, file count, and size (no writes)
   uv run python scripts/sync_gdrive_cache.py --dry-run
 
-  # Upload canonical DEAP (~1.22 GiB) to MyDrive/samav_cache/processed/deap/
+  # Upload canonical DEAP (~1.20 GiB / 1.28 GB) to MyDrive/samav_cache/processed/deap/
   uv run python scripts/sync_gdrive_cache.py
   ```
   *(If Drive for Desktop is unmounted or signed into a different Google account than Colab, pass `--mode rclone --rclone-remote colab_gdrive:`. See [Doc-P1-S07.md](Doc-P1-S07.md#web-ui-fallback-no-colab-cli) for one-time `rclone` setup.)*
@@ -148,11 +148,11 @@ uv run samav embed ppg deap --encoder normwear2 --backend colab --dry-run
    ```
    Uploads `run_<job_id>.ipynb`, `samav_bootstrap.py`, `samav_src.tar.gz`, and `export_manifest.json` to `colab_gdrive:samav_jobs/<job_id>/` (implies `--sync-mode rclone`, `--output-mode drive`, `--no-embed-source`, and `AUTO_DISCONNECT=True`).
 3. **Run on `colab.google.com`:** Open `run_<job_id>.ipynb` from Google Drive (under your Colab account), set **Runtime → Change runtime type → L4 GPU**, and click **Run All**. It reads `processed/deap/` read-only from `MyDrive/samav_cache/`, writes `samav_out.tar.gz`, flushes Drive, and disconnects automatically.
-4. **Terminal 2 — pull, extract, and replay into MLflow** *(omit `--job-id` for latest export, or pass an 8-char suffix)*:
+4. **Terminal 2 — pull, extract, and replay into MLflow** *(omit `--job-id` for latest export, or pass an 8-char suffix; pass `--skip-dvc` when locking manually in step 5)*:
    ```powershell
-   uv run samav compute import-bundle --rclone-remote colab_gdrive:
+   uv run samav compute import-bundle --rclone-remote colab_gdrive: --skip-dvc
    ```
-   *(If the MLflow tunnel was closed, the bundle stays queued locally — open the tunnel and run `uv run samav compute sync`.)*
+   *(Omitting `--skip-dvc` triggers Phase B `uv run --frozen --group mlops dvc push` automatically before `dvc.lock` is updated, which risks a failed push / `sync_state="pending"` warning and exact-sync removal of `ui` / `[gpu]` from `.venv`. If the MLflow tunnel was closed, the bundle stays queued locally — open the tunnel and run `uv run samav compute sync --skip-dvc`.)*
 5. **Terminal 2 — verify full DEAP counts, commit to `dvc.lock`, and push to S3:**
    ```powershell
    uv run samav embed verify deap --modality ppg --encoder normwear2 --strict-full
@@ -160,6 +160,7 @@ uv run samav embed ppg deap --encoder normwear2 --backend colab --dry-run
    uv run --no-sync dvc commit -f embed_ppg_normwear2
    uv run --no-sync dvc push -- data/embeddings/deap/ppg/normwear2
    ```
+   *(Remember to commit the updated `dvc.lock` in git.)*
 
 *(No-`rclone` fallback: omit `--rclone-remote`, upload the `.ipynb` manually, download `/content/samav_out.tar.gz`, press Enter to disconnect, and run `uv run samav compute import-bundle <path-to-samav_out.tar.gz> --manifest data/compute/exports/<job_id>/export_manifest.json`.)*
 
@@ -173,7 +174,8 @@ uv run samav embed ppg deap --encoder normwear2 --backend colab --dry-run
    ```powershell
    uv run samav compute check --backend colab
    uv run samav embed ppg deap --encoder normwear2 --backend colab --dry-run
-   uv run samav embed ppg deap --encoder normwear2 --backend colab
+   uv run samav embed ppg deap --encoder normwear2 --backend colab --skip-dvc
+   # Pass --skip-dvc when locking manually below so Phase B does not run `dvc push` before `dvc.lock` is updated.
    # Add --gpu T4 if L4 returns HTTP 503
    ```
 3. **Terminal 2 — verify, commit to `dvc.lock`, and push to S3:**
@@ -182,6 +184,7 @@ uv run samav embed ppg deap --encoder normwear2 --backend colab --dry-run
    uv run --no-sync dvc commit -f embed_ppg_normwear2
    uv run --no-sync dvc push -- data/embeddings/deap/ppg/normwear2
    ```
+   *(Remember to commit the updated `dvc.lock` in git.)*
 
 ---
 
@@ -205,13 +208,15 @@ uv run samav embed ppg deap --encoder normwear2 --backend aws_spot --dry-run
    ```bash
    aws sts get-caller-identity
    uv run samav compute check --backend aws_spot --env dev
-   uv run samav embed ppg deap --encoder normwear2 --backend aws_spot -o compute.skypilot_mode=ephemeral_cluster
+   uv run samav embed ppg deap --encoder normwear2 --backend aws_spot -o compute.skypilot_mode=ephemeral_cluster --skip-dvc
    uv run samav embed verify deap --modality ppg --encoder normwear2 --strict-full
    uv run --no-sync dvc commit -f embed_ppg_normwear2
    uv run --no-sync dvc push -- data/embeddings/deap/ppg/normwear2
+   # Commit the updated dvc.lock in git.
    uv run sky status
    aws ec2 describe-spot-instance-requests --region us-east-1 --filters Name=state,Values=open,active --output table
    ```
+   *(Note: `--region us-east-1` checks only the primary region; `configs/compute/spot_gpu.yaml` also configures `fallback_regions: [ap-south-1, us-east-1, eu-west-1]`.)*
 
 ### Runbook (c): `managed_job` *(Multi-hour runs with preemption recovery)*
 
@@ -227,7 +232,8 @@ uv run samav embed ppg deap --encoder normwear2 --backend aws_spot --dry-run
    ```
 3. **Terminal 2 (WSL2 Ubuntu — launch default `managed_job` profile):**
    ```bash
-   uv run samav embed ppg deap --encoder normwear2 --backend aws_spot
+   # Pass --skip-dvc when locking manually in step 5 (prevents premature Phase B `dvc push`)
+   uv run samav embed ppg deap --encoder normwear2 --backend aws_spot --skip-dvc
    ```
 4. **Terminal 3 (WSL2 Ubuntu — monitor if needed):**
    ```bash
@@ -241,6 +247,7 @@ uv run samav embed ppg deap --encoder normwear2 --backend aws_spot --dry-run
    uv run samav embed verify deap --modality ppg --encoder normwear2 --strict-full
    uv run --no-sync dvc commit -f embed_ppg_normwear2
    uv run --no-sync dvc push -- data/embeddings/deap/ppg/normwear2
+   # Commit the updated dvc.lock in git.
    uv run sky jobs queue
    uv run sky status
    ```
@@ -333,11 +340,11 @@ All session keys are namespaced under `ppg_embed_*` so Page 7 never collides wit
   - **PPG window L2 norm distribution by subject:** Box plot grouped by `subject_id` to spot anomalous or flat finger-PPG recordings.
   - **Per-dimension standard deviation vs. anti-collapse threshold:** Histogram with threshold marker at `min_median_dim_std`.
 - **Interactive 2D PCA projection (Plotly):** Deterministic `PCA(n_components=2, random_state=seed)` joined with `manifest.parquet` on `window_id`, with radio toggle **`Color points by`**: `subject_id`, `arousal_bin` (formatted as `High Arousal (1)` / `Low Arousal (0)` / `Unknown`), or `quadrant` (`HAHV`, `HALV`, `LAHV`, `LALV`). Cached via `@st.cache_data` (TTL `60s`, invalidated by `lstat` `StatToken` across `window_embeddings.parquet`, `baseline_embeddings.parquet`, `embedding_audit.json`, and `manifest.parquet`).
-- **Per-subject norm & baseline/window diagnostics (expander):** Table of `window_count`, `baseline_count`, `window_l2_norm_mean`, `window_l2_norm_std`, `baseline_l2_norm_mean`, `baseline_window_centroid_cosine`, and `baseline_window_norm_ratio`.
+- **Per-subject norm & baseline/window diagnostics (expander):** Table of `subject_id`, `window_count`, `baseline_count`, `window_l2_norm_mean`, `window_l2_norm_std`, `baseline_l2_norm_mean`, `baseline_window_centroid_cosine`, and `baseline_window_norm_ratio`.
 
 ### CLI-Only Capabilities
 
-Page 7 does not expose `--strict-full`, `--format json`, `--emit-bundle` / `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--export-notebook` / `--rclone-remote`, standalone `--skip-dvc` (Page 7 sets `skip_dvc = skip_cloud or synthetic`), path overrides (`--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`), or Hydra `-o` overrides — use `samav embed ppg` / `samav embed verify` for those workflows.
+Page 7 does not expose `--gpu`, `--out-dir`, `--gdrive-root`, `--sync-mode`, `--output-mode`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`, `--strict-full`, `--format json`, `--emit-bundle` / `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--export-notebook` / `--rclone-remote`, standalone `--skip-dvc` (Page 7 sets `skip_dvc = skip_cloud or synthetic`), path overrides (`--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`), or Hydra `-o` overrides — use `samav embed ppg` / `samav embed verify` for those workflows.
 
 ---
 
@@ -360,13 +367,13 @@ Page 7 does not expose `--strict-full`, `--format json`, `--emit-bundle` / `--bu
 | `Encoder 'luna' is not supported for modality 'ppg'` (or `'normwear2'` for `'eeg'`) | Cross-modality `--encoder` passed (exit `1`). | Use `--encoder normwear2\|mock` with `embed ppg`, or `--encoder luna\|reve\|mock` with `embed eeg`. |
 | `Loaded embeddings config modality 'eeg' does not match command modality 'ppg'` | `-o embeddings=...` overrode to the wrong modality config. | Remove or correct the `-o embeddings=` override to `ppg_normwear2` or `ppg_mock`. |
 | `Bandpass filtering is not supported for encoder ...` | `bandpass_low_hz`/`bandpass_high_hz` set on `mock`, `luna`, or `reve`. | Only `normwear2` is in `BANDPASS_SUPPORTED_ENCODERS`; keep bandpass `null` on other encoders. |
-| `Invalid bandpass bounds (...) Hz for sample_rate_hz=...` | Violated `0 < bandpass_low_hz < bandpass_high_hz < 0.5 * target_sample_rate_hz`. | Set bounds strictly below Nyquist (`32 Hz` at `target_sample_rate_hz: 64`). |
+| `Invalid bandpass bounds (...) Hz for target_sample_rate_hz=...` / `sample_rate_hz=...` | Violated `0 < bandpass_low_hz < bandpass_high_hz < 0.5 * target_sample_rate_hz`. Config validation (`src/samav/config/schema.py:981`) emits `target_sample_rate_hz=...`; `bandpass_sos_batch()` (`src/samav/embeddings/_adapter_utils.py:136`) emits `sample_rate_hz=...`. | Set bounds strictly below Nyquist (`32 Hz` at `target_sample_rate_hz: 64`). |
 | `normwear2 checkpoint backbone mismatch: missing=..., unexpected=...` | Downloaded `.safetensors` keys disagree with the audited encoder graph (outside ignored MAE `decoder_*` / `mask_token` and head prefixes). | Verify pinned `checkpoint_revision` (`3d1281c9994140056edfbbdedab57f2e6493dfaa`). |
 | `Segment patch count (...) exceeds model_max_in_length (256)` | Input segment exceeds `256` patches (`4,096` samples = `64 s` @ `64 Hz`). | Split longer windows upstream before running `NormWear2Encoder`. |
 | `Synthetic PPG embedding extraction is not staged on remote '...' workers` | `--synthetic` combined with `--backend colab` or `aws_spot`. | Run `--backend local --synthetic` (no GPU needed). |
-| `In-process local extraction is disabled/restricted` (Page 7) | Streamlit blocks in-process local `normwear2` extraction (whether or not `[gpu]` is installed). | Run the printed `uv run --frozen --extra gpu samav embed ppg ...` command in a terminal, or switch Backend to `colab` / `aws_spot`. |
+| `In-process local extraction is disabled for encoder 'normwear2' ...` *(no `[gpu]`)* / `In-process local extraction is restricted to 'mock' in the Workbench UI.` *(`[gpu]` installed)* | Streamlit blocks in-process local `normwear2` extraction (`src/samav/ui/ppg_embeddings_helpers.py:123-130`). | Run the printed `uv run --frozen --extra gpu samav embed ppg ...` command in a terminal, or switch Backend to `colab` / `aws_spot`. |
 | `Can't remove the following unsaved files` (`dvc pull`) | Local embeddings exist on disk but are not yet committed to `dvc.lock`. | **Do NOT run `dvc pull --force`.** Run `uv run --no-sync dvc commit -f embed_ppg_normwear2` then `uv run --no-sync dvc push -- data/embeddings/deap/ppg/normwear2`. |
-| `dvc commit` appears quiet/hung for 1–2 min | Hashing `1.28 GiB` `data/processed/deap/signals/` deps (expected on Windows). | Wait for hashing to finish; pass `-f` to avoid interactive confirmation prompts. |
+| `dvc commit` appears quiet/hung for 1–2 min | Hashing `~1.20 GiB (1.28 GB)` `data/processed/deap/signals/` deps (expected on Windows). | Wait for hashing to finish; pass `-f` to avoid interactive confirmation prompts. |
 | Active `.embed.lock` error | Another extraction process is running in the same output directory. | Wait for the active job to finish; stale locks expire after `stale_lock_ttl_seconds` (`3600s`). |
 | `Recomputing invalid shard for sXX` (warning log) | Corrupted or mismatched subject shard detected. | Expected self-healing behavior — only that subject is recomputed atomically. |
 | `test_normwear2_backbone_safetensors_offline` skipped | `torch` / `safetensors` are not installed in CPU CI env. | Expected on CPU environments; run with `--extra gpu` (or during live GPU Spike S-1) to execute it. |
@@ -390,14 +397,17 @@ Page 7 does not expose `--strict-full`, `--format json`, `--emit-bundle` / `--bu
 | `data/synthetic/embeddings/<dataset>/ppg/<encoder>/` | Isolated synthetic PPG embedding cache (same file layout). |
 | `data/compute/runs/<bundle_id>/run_bundle.json` | Remote replay bundle emitted with `--emit-bundle` (logs `emb_bandpass_hz` when configured; references only `embedding_audit.json`, never bulk Parquet). |
 | `SAMAV_COLAB_CACHE_RO` | Read-only Colab staging directory (`/tmp/samav_cache_ro`, `4 GiB` cap) checked by `resolve_processed_dir()` for non-synthetic runs. |
-| `SAMAV_BUNDLE_ID` | Correlates `export_manifest.json` and `run_bundle.json` 1:1 on remote Colab / AWS Spot runs. |
+| `SAMAV_BUNDLE_ID` | Correlates `export_manifest.json` and `run_bundle.json` 1:1 on remote runs. Set by `AwsSpotBackend` in `task.yaml` `envs:` (`src/samav/compute/aws_spot.py:373`), by `ColabBackend` in the bootstrap environment (`src/samav/compute/colab.py:383`), and auto-generated as `embed-{modality}-{encoder}-{hex8}` for local `--emit-bundle` runs when unset (`src/samav/embeddings/eeg_pipeline.py:458`). |
 | `SAMAV_SKIP_CLOUD` | When truthy (`1`, `true`, `yes`), disables MLflow logging and cloud sync via `resolve_skip_cloud()`. |
 | `SAMAV_MLFLOW_TRACKING_URI` | MLflow tracking URI (default `http://127.0.0.1:5000`; `.env` is not auto-loaded). |
 | `SAMAV_ENV` | Active environment name (default `dev`). |
 | `SAMAV_MLFLOW_EXPERIMENT` | Default MLflow experiment (overridden to `samav-embeddings` by embedding runs). |
-| `SAMAV_ROOT_DIR` / `SAMAV_DATA_DIR` | Optional root and data directory overrides (defaults `.` and `${paths.root_dir}/data`). |
+| `SAMAV_MODEL_ALIAS` | MLflow model registry alias (default `candidate`; `configs/tracking/mlflow.yaml`). |
+| `SAMAV_MLFLOW_TIMEOUT_SEC` | MLflow HTTP request timeout in seconds (default `30`; `configs/tracking/mlflow.yaml`). |
+| `SAMAV_ROOT_DIR` / `SAMAV_DATA_DIR` / `SAMAV_OUTPUT_DIR` | Optional root, data, and output directory overrides (defaults `.`, `${paths.root_dir}/data`, and `${paths.root_dir}/outputs`; `configs/paths/local.yaml`). |
 | `SAMAV_GIT_SHA` | Optional Git commit SHA override (`GITHUB_SHA` fallback). |
-| `HF_TOKEN` | Only allowlisted secret in `ALLOWED_PASSTHROUGH_ENV_VARS`; validated when `requires_hf_token=true` and forwarded via SkyPilot `--secret HF_TOKEN`. |
+| `SAMAV_MLOPS_BUCKET` / `SAMAV_KMS_KEY_ARN` / `SAMAV_AWS_REGION` | Exported onto `AwsSpotBackend` workers (`src/samav/compute/aws_spot.py:322-324`) for KMS-encrypted S3 artifact uploads. |
+| `HF_TOKEN` | Only allowlisted secret in `ALLOWED_PASSTHROUGH_ENV_VARS`; validated even during `--dry-run` when `requires_hf_token=true` (`src/samav/cli/embed.py:257`) and on Page 7 remote triggers (`src/samav/ui/pages/07_ppg_embeddings.py:271`), and forwarded on `aws_spot` via SkyPilot `--secret HF_TOKEN`. |
 
 ### Parquet Output Schemas
 
@@ -413,16 +423,18 @@ Page 7 does not expose `--strict-full`, `--format json`, `--emit-bundle` / `--bu
 | `uv run samav embed ppg <dataset>` | `--encoder normwear2\|mock`, `--backend local\|colab\|aws_spot`, `--gpu T4\|L4\|A100\|L40S`, `--export-notebook`, `--out-dir`, `--gdrive-root`, `--sync-mode`, `--rclone-remote`, `--output-mode`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`, `--synthetic`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, `--strict-full`, `--emit-bundle`, `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`, `-o/--override` | `0`: pass / dry-run OK; `1`: validation, config, lock, extraction, or remote job error |
 | `uv run samav embed verify <dataset>` | `--modality eeg\|ppg`, `--encoder` (defaults to `luna` for `eeg`, `normwear2` for `ppg`), `--synthetic`, `--strict-full`, `--skip-dvc`, `--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`, `--format text\|json` | `0`: all 5 gates passed; `1`: missing/invalid cache, gate failure, or error |
 
-### Module Pointers & Test Evidence
+### Module Pointers, Changed Files & Test Evidence
 
-- **Core engine (`src/samav/embeddings/`):** `base.py` (`PPGEncoder`, `SignalEncoder`, `create_ppg_encoder`, `create_encoder`, backward-compatible `compute_encoder_config_hash`), `_adapter_utils.py` (`validate_signal_batch`, `bandpass_sos_batch`, `expected_normwear2_encoder_keys`, `load_safetensors_backbone`), `_normwear2_backbone.py` (audited pure-PyTorch NormWear-2 encoder graph: `RMSNorm` variate encoder + `LayerNorm` `cls_fusion` on blocks `(0, 2, 4, 6, 8, 10, 11)`), `ppg_normwear2.py` (lazy frozen adapter), `ppg_mock.py` (pure-NumPy mock, seed `0x5A4D5050`), `eeg_pipeline.py` (shared modality-parameterized engine), `ppg_pipeline.py` (`PpgEmbeddingRequest`, `run_ppg_embedding_pipeline`), `job_spec.py` (`build_remote_embedding_job_spec`, `DVC_REGISTERED_MODALITY_ENCODERS`), `verifier.py` (`verify_embeddings` / `evaluate_embeddings` + `P1-S08` aliases).
-- **Config, CLI, UI, DVC, CI:** `src/samav/config/schema.py` (`MODALITY_ALLOWED_ENCODERS`, `BANDPASS_SUPPORTED_ENCODERS`, `resolved_expected_channels`), `src/samav/cli/embed.py`, `src/samav/ui/ppg_embeddings_helpers.py`, `src/samav/ui/pages/07_ppg_embeddings.py`, `src/samav/ui/app.py`, `configs/embeddings/{_ppg_base,ppg_normwear2,ppg_mock}.yaml`, `dvc.yaml` (`embed_ppg_normwear2`), `.github/workflows/ci.yml`.
-- **Tests & results:** `tests/test_ppg_embeddings.py`, `tests/test_ui_ppg_embeddings.py`, `tests/test_boundaries.py`. Latest offline test results: [P1-S09.md](file:///E:/dev/samav/.sdlc/test_results/P1-S09.md) (`291 passed, 3 skipped`, `mypy` clean across `127` files, `ruff check .` clean, all 5 CI smoke commands exit `0`).
+- **Core engine (`src/samav/embeddings/`):** `__init__.py`, `base.py` (`PPGEncoder`, `SignalEncoder`, `create_ppg_encoder`, `create_encoder`, backward-compatible `compute_encoder_config_hash`), `_adapter_utils.py` (`validate_signal_batch`, `bandpass_sos_batch`, `expected_normwear2_encoder_keys`, `load_safetensors_backbone`), `_normwear2_backbone.py` (audited pure-PyTorch NormWear-2 encoder graph: `RMSNorm` variate encoder + `LayerNorm` `cls_fusion` on blocks `(0, 2, 4, 6, 8, 10, 11)`), `_shards.py`, `ppg_normwear2.py` (lazy frozen adapter), `ppg_mock.py` (pure-NumPy mock, seed `0x5A4D5050 + input_dim`), `eeg_pipeline.py` (shared modality-parameterized engine), `ppg_pipeline.py` (`PpgEmbeddingRequest`, `run_ppg_embedding_pipeline`), `job_spec.py` (`build_remote_embedding_job_spec`, `DVC_REGISTERED_MODALITY_ENCODERS`), `verifier.py` (`verify_embeddings` / `evaluate_embeddings` + `P1-S08` aliases).
+- **Config, CLI, UI, DVC, CI:** `src/samav/config/schema.py` (`MODALITY_ALLOWED_ENCODERS`, `BANDPASS_SUPPORTED_ENCODERS`, `resolved_expected_channels`), `src/samav/cli/embed.py`, `src/samav/ui/eeg_embeddings_helpers.py`, `src/samav/ui/ppg_embeddings_helpers.py`, `src/samav/ui/pages/06_eeg_embeddings.py`, `src/samav/ui/pages/07_ppg_embeddings.py`, `src/samav/ui/app.py`, `configs/embeddings/{_ppg_base,ppg_normwear2,ppg_mock}.yaml`, `dvc.yaml` (`embed_ppg_normwear2`), `.github/workflows/ci.yml`.
+- **Tests & results:** `tests/test_ppg_embeddings.py`, `tests/test_ui_ppg_embeddings.py`, `tests/test_ui_classical_baselines.py` (`default_timeout=300`), `tests/test_boundaries.py`. Latest offline test results: [P1-S09.md](../.sdlc/test_results/P1-S09.md) (`291 passed, 3 skipped`, `mypy` clean across `127` files, `ruff check .` clean, `ruff format --check .` clean on `127` files post-doc vs. `126` pre-doc in test results, all 5 CI smoke commands exit `0`).
 
-### Limitations & Deferred Scope
+---
+
+## Limitations & Known Issues
 
 - **Live GPU Spike S-1 pending:** Full live GPU extraction and numerical parity (`max_abs_diff <= 1e-5` in `float32` vs. upstream `mosaic-laboratory/normwear2` @ `3d1281c9...`) were not executed in the offline CPU test pass; run Section 3 or Section 4 once to populate `data/embeddings/deap/ppg/normwear2` and verify `--strict-full`.
 - **3 s baseline bandpass edge transients:** Both `3 s` baselines (`192` samples @ `64 Hz`) and `30 s` windows (`1,920` samples) use the identical `0.5–8.0 Hz` order-2 `sosfiltfilt` filter to preserve distribution consistency for **P1-S10** subtraction; `padlen` guards prevent crashes, not edge transients on short segments.
-- **Colab gated token passthrough:** Forwarding `HF_TOKEN` into Colab workers without writing it to disk is not implemented; use `--backend aws_spot` or `--backend local` if overriding to a gated checkpoint.
-- **Manual DVC locking after remote extraction:** `sync_run_bundle()` replays MLflow metrics and `embedding_audit.json` automatically, while locking new embedding hashes requires explicit `uv run --no-sync dvc commit -f embed_ppg_normwear2` and `uv run --no-sync dvc push -- data/embeddings/deap/ppg/normwear2`.
+- **Colab gated token passthrough:** While Web notebooks generated by `src/samav/compute/colab_notebook.py:267` include logic to read `HF_TOKEN` from Colab Secrets into memory, `src/samav/embeddings/job_spec.py:60` blocks `--backend colab` (including `--export-notebook`) whenever `requires_hf_token=true`. Use `--backend aws_spot` or `--backend local` if overriding to a gated checkpoint.
+- **Automatic `dvc push` in `sync_run_bundle()` & MLflow artifact path split:** When `bundle.dvc_targets` is non-empty and `skip_dvc=False` (the default for `import-bundle` and remote `submit()`), `sync_run_bundle()` Phase B (`src/samav/compute/sync.py:421-460`) automatically executes `uv run --frozen --group mlops dvc push -- data/embeddings/deap/ppg/normwear2`. This runs before `dvc commit -f embed_ppg_normwear2` updates `dvc.lock` (risking a failed push / `sync_state="pending"` warning) and performs an exact sync that can uninstall `ui` or `[gpu]` from `.venv`. Pass `--skip-dvc` on `import-bundle` / remote `samav embed ppg` when locking manually, then run `uv run --no-sync dvc commit -f embed_ppg_normwear2`, `uv run --no-sync dvc push -- data/embeddings/deap/ppg/normwear2`, and commit `dvc.lock` in git. Also note the MLflow artifact path split: direct local runs log `embedding_audit.json` under `embeddings` (`src/samav/embeddings/eeg_pipeline.py:439`), whereas `sync_run_bundle()` logs `embedding_audit.json` and `run_bundle.json` under `compute` (`src/samav/compute/sync.py:385, 396`).
 - **Deferred stories:** Frozen EDA (**EDAMAME**) embedding caching (`P1-S13`), per-subject resting-state centroid subtraction (`P1-S10`), Multimodal Teacher training (`P1-S11`), **MAHNOB-HCI** cardiac cache (`P1-S14`), and **WESAD** wrist motion gating (`Phase 4 / R4.1`).

@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S09"
+
+--- OUTPUT ---
+Completed the documentation review for **P1-S09** and saved the review table to [P1-S09.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S09.md).
+
+**Final Verdict:** **Needs changes** (`0` `high`, `3` `med`, `3` `low` — all `open`).
+
+### Key Findings
+- **`DOC-1` (`med`):** Required section ordering is not met in [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md#L53) / [L422](file:///E:/dev/samav/docs/Doc-P1-S09.md#L422) — move/rename `### Manual One-Time Settings` to `Parameters That Cannot Be Set Automatically (Configure First)` opening `How to Use`, and promote `### Limitations & Deferred Scope` to a standalone final `Limitations & Known Issues` section.
+- **`DOC-2` (`med`):** [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md#L15) claims the UI runs without `scipy`, whereas isolated import probes confirm `samav.ui.ppg_embeddings_helpers` loads `scipy` transitively via `sklearn.decomposition.PCA` in [eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py#L10) (`embed_scipy: False`, `ui_scipy: True`, `main_scipy: True`).
+- **`DOC-3` (`med`):** [Doc-P1-S09.md](file:///E:/dev/samav/docs/Doc-P1-S09.md#L427) omits that `sync_run_bundle()` Phase B ([sync.py](file:///E:/dev/samav/src/samav/compute/sync.py#L421-L460)) automatically runs `uv run --frozen --group mlops dvc push -- ...` whenever `skip_dvc=False` (default in `import-bundle` and remote `submit()`), which can fail before `dvc commit -f embed_ppg_normwear2` and exact-sync remove `ui`/`[gpu]`, and omits that local runs log `embedding_audit.json` under `embeddings` while replay logs under `compute`.
+- **`DOC-4`–`DOC-6` (`low`):** Minor completeness/accuracy updates covering omitted `[gpu]` packages (`pytorch-lightning`, `braindecode`), `HF_TOKEN` dry-run/Colab Secrets vs. `job_spec.py` blocking, `SAMAV_BUNDLE_ID`/env table details, DEAP size mismatch (`~1.22 GiB` vs. `1.28 GiB`; actual `1,283,150,164` bytes = `1.20 GiB` / `1.28 GB`), exact error strings, `ppg_mock.py` seed (`0x5A4D5050 + input_dim`), `spot_gpu.yaml` fallback regions, 4 omitted modified files from `git diff 35bb39c..HEAD`, omitted Page 7 CLI-only flags, `subject_id` in the expander table, and machine-local `file:///` links.
+
+Zero-manual-lookup checks, YAML config values, `dvc.yaml`, `.github/workflows/ci.yml`, Parquet schemas, CLI subcommands/flags, Page 7 controls/KPI labels/charts, and offline test counts (`291 passed, 3 skipped`, `mypy` across `127` files, `ruff check .` clean, `ruff format --check .`: `127 files already formatted`) all passed verification.
+
+Run `/feature doc-rework P1-S09` when you are ready to apply the review feedback.
+
+STATUS: EXIT 0 (207.7s)
