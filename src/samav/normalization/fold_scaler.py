@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping, Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Final
 
 import numpy as np
 import pyarrow as pa
@@ -17,11 +18,17 @@ from samav.normalization.schemas import CalibrationFallbackFold, FoldScaleSummar
 if TYPE_CHECKING:
     import pandas as pd
 
+_VALID_SPLIT_ROLES: Final[frozenset[str]] = frozenset({"train", "val", "test", "excluded"})
+
+
+def _is_strict_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
 
 def build_fold_stats_arrow_schema(embedding_dim: int) -> pa.Schema:
     """Build explicit non-nullable PyArrow schema for fold_stats.parquet."""
-    if embedding_dim < 1:
-        msg = f"embedding_dim must be >= 1, got {embedding_dim}"
+    if not _is_strict_int(embedding_dim) or embedding_dim < 1:
+        msg = f"embedding_dim must be a positive integer, got {embedding_dim!r}"
         raise NormalizationError(msg)
     fields = [
         pa.field("protocol", pa.string(), nullable=False),
@@ -101,12 +108,16 @@ def _infer_embedding_dim(col_names: Sequence[str], *, prefix: str, label: str) -
     return len(matched_sorted)
 
 
-def _extract_calm_window_id_set(manifest_table: pa.Table) -> frozenset[int]:
-    """Build valence-agnostic calm/neutral window_id set without touching audit_* columns."""
+def _assert_no_audit_columns(manifest_table: pa.Table) -> None:
     for col_name in manifest_table.column_names:
         if col_name.startswith("audit_"):
             msg = f"Normalization is forbidden from reading audit column {col_name!r}"
             raise NormalizationError(msg)
+
+
+def _extract_calm_window_id_set(manifest_table: pa.Table) -> frozenset[int]:
+    """Build valence-agnostic calm/neutral window_id set without touching audit_* columns."""
+    _assert_no_audit_columns(manifest_table)
 
     required = ("window_id", "arousal_bin", "is_neutral_arousal")
     missing = [col for col in required if col not in manifest_table.column_names]
@@ -150,8 +161,20 @@ def select_fold_calibration_window_ids(
     fold_id: int,
 ) -> tuple[tuple[int, ...], CalibrationFallbackFold | None]:
     """Select calibration train window IDs for a fold, tracking calm-subset fallback."""
-    if isinstance(fold_id, bool) or fold_id < 0:
+    if not _is_strict_int(fold_id) or fold_id < 0:
         msg = f"fold_id must be a non-negative integer, got {fold_id!r}"
+        raise NormalizationError(msg)
+    if not _is_strict_int(min_train_windows_per_fold) or min_train_windows_per_fold < 2:
+        msg = f"min_train_windows_per_fold must be >= 2, got {min_train_windows_per_fold!r}"
+        raise NormalizationError(msg)
+    if (
+        not _is_strict_int(min_calibration_windows)
+        or min_calibration_windows < min_train_windows_per_fold
+    ):
+        msg = (
+            f"min_calibration_windows ({min_calibration_windows!r}) must be an integer >= "
+            f"min_train_windows_per_fold ({min_train_windows_per_fold!r})"
+        )
         raise NormalizationError(msg)
     if len(train_window_ids) < min_train_windows_per_fold:
         msg = (
@@ -191,21 +214,34 @@ def compute_fold_stats(
     zscore_eps: float,
 ) -> tuple[pa.Table, tuple[CalibrationFallbackFold, ...], tuple[FoldScaleSummary, ...]]:
     """Compute strictly train-only population mean/std (ddof=0) across all (protocol, fold_id)."""
-    if min_train_windows_per_fold < 2:
-        msg = f"min_train_windows_per_fold must be >= 2, got {min_train_windows_per_fold}"
+    if not _is_strict_int(embedding_dim) or embedding_dim < 1:
+        msg = f"embedding_dim must be a positive integer, got {embedding_dim!r}"
         raise NormalizationError(msg)
-    if min_calibration_windows < min_train_windows_per_fold:
+    if not _is_strict_int(min_train_windows_per_fold) or min_train_windows_per_fold < 2:
+        msg = f"min_train_windows_per_fold must be >= 2, got {min_train_windows_per_fold!r}"
+        raise NormalizationError(msg)
+    if (
+        not _is_strict_int(min_calibration_windows)
+        or min_calibration_windows < min_train_windows_per_fold
+    ):
         msg = (
-            f"min_calibration_windows ({min_calibration_windows}) must be >= "
-            f"min_train_windows_per_fold ({min_train_windows_per_fold})"
+            f"min_calibration_windows ({min_calibration_windows!r}) must be an integer >= "
+            f"min_train_windows_per_fold ({min_train_windows_per_fold!r})"
         )
         raise NormalizationError(msg)
-    if not (0.0 < zscore_eps <= 1.0):
-        msg = f"zscore_eps must be in (0, 1], got {zscore_eps}"
+    if (
+        isinstance(zscore_eps, bool)
+        or not isinstance(zscore_eps, (int, float))
+        or not math.isfinite(zscore_eps)
+        or not (0.0 < zscore_eps <= 1.0)
+    ):
+        msg = f"zscore_eps must be finite and in (0, 1], got {zscore_eps!r}"
         raise NormalizationError(msg)
     if not split_tables_by_protocol:
         msg = "split_tables_by_protocol must be non-empty"
         raise NormalizationError(msg)
+
+    _assert_no_audit_columns(manifest_table)
 
     emb_errs = validate_embedding_table_schema(
         target_embeddings,
@@ -254,22 +290,34 @@ def compute_fold_stats(
         s_roles = split_tbl.column("role").to_pylist()
 
         train_by_fold: dict[int, list[int]] = {}
+        seen_train_by_fold: dict[int, set[int]] = {}
         seen_folds: set[int] = set()
         for row_proto, fid, wid, role in zip(s_protos, s_folds, s_wids, s_roles, strict=True):
             if row_proto != protocol:
                 msg = f"Split table protocol mismatch: expected {protocol!r}, got {row_proto!r}"
                 raise NormalizationError(msg)
-            if isinstance(fid, bool) or not isinstance(fid, int) or fid < 0:
+            if not _is_strict_int(fid) or fid < 0:
                 msg = f"Invalid fold_id {fid!r} in protocol={protocol}"
+                raise NormalizationError(msg)
+            if not isinstance(role, str) or role not in _VALID_SPLIT_ROLES:
+                msg = f"Invalid split role {role!r} in protocol={protocol} fold_id={fid}"
                 raise NormalizationError(msg)
             seen_folds.add(fid)
             if role == "train":
-                if isinstance(wid, bool) or not isinstance(wid, int) or wid not in wid_to_row:
+                if not _is_strict_int(wid) or wid not in wid_to_row:
                     msg = (
                         f"protocol={protocol} fold_id={fid} references unknown train "
                         f"window_id={wid!r}"
                     )
                     raise NormalizationError(msg)
+                fold_seen = seen_train_by_fold.setdefault(fid, set())
+                if wid in fold_seen:
+                    msg = (
+                        f"protocol={protocol} fold_id={fid} contains duplicate train "
+                        f"window_id={wid}"
+                    )
+                    raise NormalizationError(msg)
+                fold_seen.add(wid)
                 train_by_fold.setdefault(fid, []).append(wid)
 
         if not seen_folds:
@@ -294,11 +342,11 @@ def compute_fold_stats(
             x64 = emb_mat[row_idxs].astype(np.float64, copy=False)
             mean64 = np.mean(x64, axis=0)
             std64 = np.std(x64, axis=0, ddof=0)
-            clamped_count = int(np.count_nonzero(std64 < zscore_eps))
             clamped_std64 = np.maximum(std64, zscore_eps)
 
             mean32 = mean64.astype(np.float32)
             std32 = clamped_std64.astype(np.float32)
+            clamped_count = int(np.count_nonzero(std32 <= np.float32(zscore_eps)))
             if not (bool(np.all(np.isfinite(mean32))) and bool(np.all(np.isfinite(std32)))):
                 msg = f"Non-finite fold_stats computed for protocol={protocol} fold_id={fid}"
                 raise NormalizationError(msg)
@@ -348,8 +396,11 @@ def extract_fold_zscore_params(
     embedding_dim: int | None = None,
 ) -> tuple[NDArray[np.float32], NDArray[np.float32]]:
     """Extract contiguous float32 (mean, std) vectors for one (protocol, fold_id)."""
-    if isinstance(fold_id, bool) or not isinstance(fold_id, int) or fold_id < 0:
+    if not _is_strict_int(fold_id) or fold_id < 0:
         msg = f"fold_id must be a non-negative integer, got {fold_id!r}"
+        raise NormalizationError(msg)
+    if embedding_dim is not None and (not _is_strict_int(embedding_dim) or embedding_dim < 1):
+        msg = f"embedding_dim must be a positive integer, got {embedding_dim!r}"
         raise NormalizationError(msg)
 
     stats_tbl = _to_arrow_table(fold_stats, label="fold_stats")
@@ -372,7 +423,7 @@ def extract_fold_zscore_params(
     match_idxs = [
         idx
         for idx, (p, f) in enumerate(zip(protos, fids, strict=True))
-        if p == protocol and not isinstance(f, bool) and f == fold_id
+        if p == protocol and _is_strict_int(f) and f == fold_id
     ]
     if not match_idxs:
         msg = f"fold_stats entry not found for protocol={protocol!r}, fold_id={fold_id}"

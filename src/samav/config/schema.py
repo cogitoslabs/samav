@@ -1148,11 +1148,11 @@ class NormalizationConfig(BaseModel):
     min_calibration_windows: int = Field(ge=2)
     min_train_windows_per_fold: int = Field(ge=2)
     min_baselines_per_subject: int = Field(ge=1)
-    zscore_eps: float = Field(gt=0.0, le=1.0)
-    max_abs_zscore_output: float = Field(gt=0.0)
-    fold_verify_atol: float = Field(gt=0.0, le=1.0)
-    min_median_dim_std: float = Field(gt=0.0, le=1.0)
-    subject_collapse_std_eps: float = Field(gt=0.0, le=1.0)
+    zscore_eps: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    max_abs_zscore_output: float = Field(gt=0.0, allow_inf_nan=False)
+    fold_verify_atol: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    min_median_dim_std: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    subject_collapse_std_eps: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
     normalized_subdir: str
     synthetic_normalized_subdir: str
     mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)

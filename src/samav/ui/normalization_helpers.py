@@ -200,10 +200,20 @@ def load_before_after_pca_bundle(
         msg = f"manifest.parquet exceeds max_manifest_bytes ({max_manifest_bytes})"
         raise NormalizationError(msg)
 
-    manifest_tbl = pq.read_table(
-        manifest_path,
-        columns=["window_id", "subject_id", "trial_idx", "quadrant", "arousal_bin", "valence_bin"],
+    manifest_cols = (
+        "window_id",
+        "subject_id",
+        "trial_idx",
+        "quadrant",
+        "arousal_bin",
+        "valence_bin",
     )
+    manifest_tbl = pq.read_table(manifest_path, columns=list(manifest_cols))
+    for col_name in manifest_cols:
+        null_count = int(manifest_tbl.column(col_name).null_count)
+        if null_count > 0:
+            msg = f"manifest.parquet column {col_name!r} contains {null_count} null value(s)"
+            raise NormalizationError(msg)
     manifest_by_wid: dict[int, dict[str, Any]] = {
         int(wid): {
             "window_id": int(wid),

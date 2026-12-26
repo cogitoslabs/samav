@@ -25,13 +25,12 @@ from samav.config.schema import (
     SamavConfig,
     SplitsConfig,
 )
-from samav.embeddings.eeg_pipeline import resolve_embeddings_dir, resolve_processed_dir
 from samav.errors import NormalizationError, SamavError
 from samav.normalization.pipeline import (
     NormalizationDryRunPlan,
     NormalizationPipelineRequest,
     plan_normalization_dry_run,
-    resolve_normalized_dir,
+    resolve_normalization_dirs,
     run_normalization_pipeline,
 )
 from samav.normalization.schemas import (
@@ -40,7 +39,6 @@ from samav.normalization.schemas import (
     NormalizationVerificationResult,
 )
 from samav.normalization.verifier import verify_normalization
-from samav.splits.pipeline import resolve_split_roots
 
 norm_app = typer.Typer(
     help="Per-subject baseline normalization and fold-local standardization commands.",
@@ -57,6 +55,11 @@ def _resolve_repo_root() -> Path:
     if (cwd / "pyproject.toml").is_file() and (cwd / "src" / "samav").is_dir():
         return cwd
     return Path(__file__).resolve().parents[3]
+
+
+def _is_embeddings_group_override(override_expr: str) -> bool:
+    key = override_expr.lstrip("+~ ").split("=", 1)[0].strip()
+    return key == "embeddings"
 
 
 def _resolve_targets(
@@ -81,9 +84,7 @@ def _resolve_targets(
         if normalized_dir is not None:
             msg = "--normalized-dir cannot be used with --modality all; select eeg or ppg."
             raise NormalizationError(msg)
-        if any(
-            ov.startswith("embeddings=") or ov.startswith("+embeddings=") for ov in extra_overrides
-        ):
+        if any(_is_embeddings_group_override(ov) for ov in extra_overrides):
             msg = (
                 "-o embeddings=... override cannot be used with --modality all; select eeg or ppg."
             )
@@ -126,11 +127,99 @@ def _load_target_config(
     return cfg, cfg.dataset, cfg.splits, cfg.normalization
 
 
-def _render_run_table(
-    reports: list[NormalizationAuditReport],
+def _build_pipeline_request(
     *,
-    title: str,
-) -> None:
+    cfg: SamavConfig,
+    dataset: str,
+    modality: EmbeddingModality,
+    encoder: EncoderName,
+    synthetic: bool,
+    strict_full: bool,
+    force: bool,
+    dry_run: bool,
+    skip_cloud: bool,
+    skip_dvc: bool,
+    data_dir: Path | None,
+    processed_dir: Path | None,
+    splits_dir: Path | None,
+    embeddings_dir: Path | None,
+    normalized_dir: Path | None,
+    repo_root: Path,
+) -> NormalizationPipelineRequest:
+    return NormalizationPipelineRequest(
+        config=cfg,
+        dataset=dataset,
+        modality=modality,
+        encoder_name=encoder,
+        synthetic=synthetic,
+        strict_full=strict_full,
+        force=force,
+        dry_run=dry_run,
+        skip_cloud=skip_cloud,
+        skip_dvc=skip_dvc,
+        data_dir=data_dir,
+        processed_dir=processed_dir,
+        splits_dir=splits_dir,
+        embeddings_dir=embeddings_dir,
+        normalized_dir=normalized_dir,
+        repo_root=repo_root,
+    )
+
+
+def _verify_single_target(
+    *,
+    dataset: str,
+    modality: EmbeddingModality,
+    encoder: EncoderName,
+    synthetic: bool,
+    strict_full: bool,
+    data_dir: Path | None,
+    processed_dir: Path | None,
+    splits_dir: Path | None,
+    embeddings_dir: Path | None,
+    normalized_dir: Path | None,
+    config_dir: Path | None,
+    overrides: list[str] | None,
+) -> NormalizationVerificationResult:
+    cfg, dataset_cfg, splits_cfg, norm_cfg = _load_target_config(
+        dataset=dataset,
+        modality=modality,
+        encoder=encoder,
+        config_dir=config_dir,
+        overrides=overrides,
+    )
+    resolved_proc, resolved_splits, resolved_emb, resolved_norm = resolve_normalization_dirs(
+        config=cfg,
+        dataset_cfg=dataset_cfg,
+        splits_cfg=splits_cfg,
+        norm_cfg=norm_cfg,
+        dataset=dataset,
+        modality=modality,
+        encoder_name=encoder,
+        synthetic=synthetic,
+        data_dir=data_dir,
+        processed_dir=processed_dir,
+        splits_dir=splits_dir,
+        embeddings_dir=embeddings_dir,
+        normalized_dir=normalized_dir,
+    )
+    return verify_normalization(
+        normalized_dir=resolved_norm,
+        processed_dir=resolved_proc,
+        splits_dir=resolved_splits,
+        embeddings_dir=resolved_emb,
+        dataset_cfg=dataset_cfg,
+        splits_cfg=splits_cfg,
+        norm_cfg=norm_cfg,
+        embeddings_cfg=cfg.embeddings,
+        modality=modality,
+        encoder_name=encoder,
+        is_synthetic=synthetic,
+        strict_full=strict_full,
+    )
+
+
+def _render_run_table(reports: list[NormalizationAuditReport], *, title: str) -> None:
     table = Table(title=title)
     table.add_column("Modality", style="cyan")
     table.add_column("Encoder")
@@ -312,6 +401,7 @@ def norm_run_cmd(
     ] = None,
 ) -> None:
     """Run per-subject baseline normalization and fold-local scaling."""
+    promoted: list[str] = []
     try:
         targets = _resolve_targets(
             dataset=dataset,
@@ -335,11 +425,11 @@ def norm_run_cmd(
                     config_dir=config_dir,
                     overrides=override,
                 )
-                req = NormalizationPipelineRequest(
-                    config=cfg,
+                req = _build_pipeline_request(
+                    cfg=cfg,
                     dataset=dataset,
                     modality=mod,
-                    encoder_name=enc,
+                    encoder=enc,
                     synthetic=synthetic,
                     strict_full=strict_full,
                     force=force,
@@ -366,11 +456,11 @@ def norm_run_cmd(
                 config_dir=config_dir,
                 overrides=override,
             )
-            req = NormalizationPipelineRequest(
-                config=cfg,
+            req = _build_pipeline_request(
+                cfg=cfg,
                 dataset=dataset,
                 modality=mod,
-                encoder_name=enc,
+                encoder=enc,
                 synthetic=synthetic,
                 strict_full=strict_full,
                 force=force,
@@ -384,8 +474,14 @@ def norm_run_cmd(
                 normalized_dir=normalized_dir,
                 repo_root=repo_root,
             )
-            reports.append(run_normalization_pipeline(req))
+            rep = run_normalization_pipeline(req)
+            reports.append(rep)
+            promoted.append(f"{mod}/{enc}")
     except SamavError as exc:
+        if promoted:
+            _console.print(
+                f"[yellow]NOTE:[/yellow] Already promoted target(s): {', '.join(promoted)}"
+            )
         _console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from None
 
@@ -469,72 +565,27 @@ def norm_verify_cmd(
             normalized_dir=normalized_dir,
             overrides=override,
         )
-        results: list[tuple[EmbeddingModality, EncoderName, NormalizationVerificationResult]] = []
-        for mod, enc in targets:
-            cfg, dataset_cfg, splits_cfg, norm_cfg = _load_target_config(
-                dataset=dataset,
-                modality=mod,
-                encoder=enc,
-                config_dir=config_dir,
-                overrides=override,
-            )
-            base_data = data_dir if data_dir is not None else cfg.paths.data_dir
-            resolved_proc = resolve_processed_dir(
-                data_dir=base_data,
-                dataset_cfg=dataset_cfg,
-                synthetic=synthetic,
-                override_dir=processed_dir,
-            )
-            _, resolved_splits = resolve_split_roots(
-                config=cfg,
-                splits_cfg=splits_cfg,
-                dataset=dataset,
-                synthetic=synthetic,
-                data_dir=base_data,
-                processed_dir=resolved_proc,
-                splits_dir=splits_dir,
-            )
-            if embeddings_dir is not None:
-                resolved_emb = embeddings_dir.resolve()
-            elif (
-                cfg.embeddings is not None
-                and cfg.embeddings.modality == mod
-                and cfg.embeddings.encoder_name == enc
-            ):
-                resolved_emb = resolve_embeddings_dir(
-                    data_dir=base_data,
-                    dataset_cfg=dataset_cfg,
-                    embeddings_cfg=cfg.embeddings,
+        results = [
+            (
+                mod,
+                enc,
+                _verify_single_target(
+                    dataset=dataset,
+                    modality=mod,
+                    encoder=enc,
                     synthetic=synthetic,
-                    override_dir=None,
-                )
-            else:
-                sub = "synthetic/embeddings" if synthetic else "embeddings"
-                resolved_emb = (base_data / sub / dataset / mod / enc).resolve()
-            resolved_norm = resolve_normalized_dir(
-                data_dir=base_data,
-                dataset=dataset,
-                modality=mod,
-                encoder_name=enc,
-                norm_cfg=norm_cfg,
-                synthetic=synthetic,
-                override_dir=normalized_dir,
+                    strict_full=strict_full,
+                    data_dir=data_dir,
+                    processed_dir=processed_dir,
+                    splits_dir=splits_dir,
+                    embeddings_dir=embeddings_dir,
+                    normalized_dir=normalized_dir,
+                    config_dir=config_dir,
+                    overrides=override,
+                ),
             )
-            res = verify_normalization(
-                normalized_dir=resolved_norm,
-                processed_dir=resolved_proc,
-                splits_dir=resolved_splits.resolve(),
-                embeddings_dir=resolved_emb,
-                dataset_cfg=dataset_cfg,
-                splits_cfg=splits_cfg,
-                norm_cfg=norm_cfg,
-                embeddings_cfg=cfg.embeddings,
-                modality=mod,
-                encoder_name=enc,
-                is_synthetic=synthetic,
-                strict_full=strict_full,
-            )
-            results.append((mod, enc, res))
+            for mod, enc in targets
+        ]
     except SamavError as exc:
         _console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from None

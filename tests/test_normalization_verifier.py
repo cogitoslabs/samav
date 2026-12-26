@@ -695,3 +695,104 @@ def test_gate4_high_arousal_train_contamination_and_gate5_tampered_centered(
     )
     assert res_cw.passed is False
     assert any("Gate 5" in e for e in res_cw.errors)
+
+
+def test_rework_tampered_counts_summaries_suppression_and_zero_std(
+    tmp_path: Path,
+    norm_workspace_factory: _WorkspaceFactory,
+) -> None:
+    """Verify B-1 (tampered audit metadata caught) and B-5 (zero std emits no RuntimeWarning)."""
+    import warnings
+
+    cfg, data_dir, processed_dir, splits_dir, emb_dir, norm_dir = norm_workspace_factory(
+        tmp_path,
+        modality="ppg",
+        encoder_name="mock",
+    )
+    assert cfg.dataset is not None and cfg.splits is not None and cfg.normalization is not None
+    run_normalization_pipeline(
+        NormalizationPipelineRequest(
+            config=cfg,
+            dataset="deap",
+            modality="ppg",
+            encoder_name="mock",
+            synthetic=True,
+            skip_cloud=True,
+            skip_dvc=True,
+            data_dir=data_dir,
+            processed_dir=processed_dir,
+            splits_dir=splits_dir,
+            embeddings_dir=emb_dir,
+            normalized_dir=norm_dir,
+        )
+    )
+    dataset_cfg, splits_cfg, norm_cfg = cfg.dataset, cfg.splits, cfg.normalization
+
+    def _verify() -> tuple[bool, tuple[str, ...]]:
+        res = verify_normalization(
+            normalized_dir=norm_dir,
+            processed_dir=processed_dir,
+            splits_dir=splits_dir,
+            embeddings_dir=emb_dir,
+            dataset_cfg=dataset_cfg,
+            splits_cfg=splits_cfg,
+            norm_cfg=norm_cfg,
+            embeddings_cfg=cfg.embeddings,
+            modality="ppg",
+            encoder_name="mock",
+            is_synthetic=True,
+        )
+        return res.passed, res.errors
+
+    audit_path = norm_dir / NORMALIZATION_AUDIT_FILENAME
+    orig_audit = audit_path.read_text("utf-8")
+
+    # Tampered n_subjects
+    d_cnt = json.loads(orig_audit)
+    d_cnt["n_subjects"] = 999
+    audit_path.write_text(json.dumps(d_cnt), encoding="utf-8")
+    passed, errs = _verify()
+    assert passed is False
+    assert any("n_subjects mismatch" in e for e in errs)
+
+    # Tampered fold_scale_summaries clamped_dim_count & std_max
+    d_sum = json.loads(orig_audit)
+    d_sum["fold_scale_summaries"][0]["clamped_dim_count"] = 7
+    audit_path.write_text(json.dumps(d_sum), encoding="utf-8")
+    passed, errs = _verify()
+    assert passed is False
+    assert any("fold_scale_summaries metadata mismatch" in e for e in errs)
+
+    d_std = json.loads(orig_audit)
+    d_std["fold_scale_summaries"][0]["std_max"] += 1.0
+    audit_path.write_text(json.dumps(d_std), encoding="utf-8")
+    passed, errs = _verify()
+    assert passed is False
+    assert any("fold_scale_summaries std_max mismatch" in e for e in errs)
+
+    # Tampered suppression metrics
+    d_sup = json.loads(orig_audit)
+    d_sup["suppression"]["isvr_reduction_pct"] = 42.0
+    audit_path.write_text(json.dumps(d_sup), encoding="utf-8")
+    passed, errs = _verify()
+    assert passed is False
+    assert any("suppression.isvr_reduction_pct mismatch" in e for e in errs)
+    audit_path.write_text(orig_audit, encoding="utf-8")
+
+    # Finite std_0 == 0.0 must fail Gate 2 cleanly with zero RuntimeWarning
+    fs_path = norm_dir / FOLD_STATS_FILENAME
+    fs_tbl = pq.read_table(fs_path)
+    zero_std = fs_tbl.column("std_0").to_numpy().copy()
+    zero_std[0] = np.float32(0.0)
+    zero_tbl = fs_tbl.set_column(
+        fs_tbl.schema.get_field_index("std_0"),
+        pa.field("std_0", pa.float32(), nullable=False),
+        pa.array(zero_std, type=pa.float32()),
+    )
+    atomic_write_parquet(zero_tbl, fs_path)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        passed, errs = _verify()
+    assert passed is False
+    assert any("zscore_eps" in e for e in errs)
+    assert not [w for w in caught if issubclass(w.category, RuntimeWarning)]

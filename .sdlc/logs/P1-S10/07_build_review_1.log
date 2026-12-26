@@ -1,0 +1,15 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-review P1-S10"
+
+--- OUTPUT ---
+Build review for **P1-S10** is complete and saved to [P1-S10.md](file:///E:/dev/samav/.sdlc/build_review/P1-S10.md).
+
+**Summary (`0 high`, `4 med`, `6 low`):**
+- **B-1 (`med`)**: [verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py#L749-L804) discards `_recomp_summaries` and does not verify `fold_scale_summaries`, counts (`n_subjects`, `n_windows`, `n_baselines`, `n_fold_stats_rows`), or `suppression`, while Gate 2 and Page 8 trust `report.fold_scale_summaries` directly.
+- **B-2 (`med`)**: [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L399-L408) renders the empty-state banner and drops `verification.errors` whenever `audit_report is None`, masking corrupt/oversized/symlinked audits.
+- **B-3 (`med`)**: [pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py#L419-L466) returns a synthetic passing `NormalizationAuditReport` with `"0" * 64` hashes and dummy counts when `dry_run=True` is passed directly.
+- **B-4 (`med`)**: Oversized modules/functions (`verifier.py` 967 lines / `evaluate_normalization` 498 lines; `pipeline.py` 736 lines / `run_normalization_pipeline` 331 lines; `cli/norm.py` 564 lines) plus duplicated directory resolution and drifted upstream `embedding_audit.json` validation.
+- **B-5 – B-10 (`low`)**: Gate 2 zero-std division guard / repeated `float64` casts / `<` vs `<=` clamp mismatch, late symlink & `max_windows` checks in `pipeline.py`, direct-API `bool`/float/`audit_*`/duplicate-train guards, CLI `~embeddings=`/`++embeddings=` override guard & partial-failure reporting, Page 8 UI/test polish (`norm_skip_cloud` reset, Gate 4 KPI label, table skipped on failure, manifest null guard, populated `AppTest`), and `max_abs_zscore_output` `allow_inf_nan=False` plus pending `dvc.lock` / MLflow sync before completion.
+
+**Final Verdict:** **Needs changes**
+
+STATUS: EXIT 0 (221.8s)

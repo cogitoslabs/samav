@@ -5,10 +5,16 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
 from streamlit.testing.v1 import AppTest
 
+from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import SamavConfig
+from samav.errors import NormalizationError
 from samav.normalization.pipeline import NormalizationPipelineRequest, run_normalization_pipeline
+from samav.normalization.schemas import NORMALIZATION_AUDIT_FILENAME
 from samav.ui.normalization_helpers import (
     build_fold_scale_rows,
     cache_tokens_for_normalization,
@@ -183,3 +189,113 @@ def test_page8_apptest_renders_cleanly_with_norm_keys() -> None:
     assert "norm_last_context" in at.session_state
     assert "norm_last_error" in at.session_state
     assert "norm_last_banner" in at.session_state
+
+
+def test_page8_apptest_populated_corrupt_and_context_switch(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    norm_workspace_factory: _WorkspaceFactory,
+) -> None:
+    """Verify populated render, corrupt-audit error display (B-2), and context switch (B-9)."""
+    cfg, data_dir, proc_dir, splits_dir, emb_dir, norm_dir = norm_workspace_factory(
+        tmp_path / "ui_pop",
+        modality="eeg",
+        encoder_name="mock",
+    )
+    run_normalization_pipeline(
+        NormalizationPipelineRequest(
+            config=cfg,
+            dataset="deap",
+            modality="eeg",
+            encoder_name="mock",
+            synthetic=True,
+            skip_cloud=True,
+            skip_dvc=True,
+            data_dir=data_dir,
+            processed_dir=proc_dir,
+            splits_dir=splits_dir,
+            embeddings_dir=emb_dir,
+            normalized_dir=norm_dir,
+        )
+    )
+    real_load = load_config
+
+    def _patched_load(req: ConfigLoadRequest) -> SamavConfig:
+        base = real_load(
+            ConfigLoadRequest(
+                config_dir=resolve_default_config_dir(),
+                overrides=(
+                    *req.overrides,
+                    "embeddings.embedding_dim=8",
+                    "splits.k_folds=3",
+                    "splits.loso_folds=3",
+                    "splits.lso_folds=3",
+                    "splits.bi_disjoint_folds=3",
+                    "splits.require_both_classes=false",
+                ),
+            )
+        )
+        return base.model_copy(
+            update={"paths": base.paths.model_copy(update={"data_dir": data_dir})}
+        )
+
+    monkeypatch.setattr("samav.config.loader.load_config", _patched_load)
+
+    page_path = (
+        Path(__file__).resolve().parents[1]
+        / "src"
+        / "samav"
+        / "ui"
+        / "pages"
+        / "08_baseline_normalization.py"
+    )
+    at = AppTest.from_file(str(page_path), default_timeout=20)
+    at.run()
+    assert not at.exception
+    assert len(at.metric) == 5
+    assert len(at.dataframe) == 1
+
+    # Switch encoder while skip_cloud manually toggled: must clear banner/error, preserve flag
+    at.session_state["norm_last_error"] = "stale error"
+    at.session_state["norm_last_banner"] = "stale banner"
+    at.session_state["norm_skip_cloud"] = False
+    at.selectbox(key="norm_eeg_encoder").set_value("luna").run()
+    assert not at.exception
+    assert at.session_state["norm_last_error"] is None
+    assert at.session_state["norm_last_banner"] is None
+    assert at.session_state["norm_skip_cloud"] is False
+
+    # Corrupt audit must render st.error rather than empty-state st.info
+    audit_path = norm_dir / NORMALIZATION_AUDIT_FILENAME
+    audit_path.write_text("{corrupt-json", encoding="utf-8")
+    at_bad = AppTest.from_file(str(page_path), default_timeout=20)
+    at_bad.run()
+    assert not at_bad.exception
+    assert len(at_bad.error) >= 1
+    assert "corrupt" not in " ".join(i.value for i in at_bad.info).lower()
+
+    # Null manifest column raises NormalizationError instead of TypeError
+    manifest_path = proc_dir / "manifest.parquet"
+    m_tbl = pq.read_table(manifest_path)
+    null_quad = pa.array([None] * m_tbl.num_rows, type=pa.string())
+    m_bad = m_tbl.set_column(
+        m_tbl.schema.get_field_index("quadrant"),
+        pa.field("quadrant", pa.string(), nullable=True),
+        null_quad,
+    )
+    pq.write_table(m_bad, manifest_path)
+    with pytest.raises(NormalizationError, match="null value"):
+        load_before_after_pca_bundle(
+            embeddings_dir=emb_dir,
+            normalized_dir=norm_dir,
+            processed_dir=proc_dir,
+            splits_dir=splits_dir,
+            embedding_dim=8,
+            centered_artifacts_emitted=True,
+            apply_zscore_view=False,
+            protocol="loso",
+            fold_id=0,
+            seed=42,
+            max_parquet_bytes=10_000_000,
+            max_manifest_bytes=10_000_000,
+        )

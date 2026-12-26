@@ -905,3 +905,249 @@ def test_cli_dry_run_and_verify_text_output(
     )
     assert ver_res.exit_code == 0, ver_res.output
     assert "PASS" in ver_res.output
+
+
+def test_rework_config_inf_dry_run_max_windows_and_dim_drift(
+    tmp_path: Path,
+    norm_workspace_factory: _WorkspaceFactory,
+) -> None:
+    """Verify B-3 (dry_run raises), B-4 (dim drift), B-6 (max_windows), and B-10 (inf)."""
+    cfg, data_dir, processed_dir, splits_dir, emb_dir, norm_dir = norm_workspace_factory(
+        tmp_path,
+        modality="eeg",
+        encoder_name="mock",
+    )
+    assert cfg.normalization is not None
+    with pytest.raises(ValidationError):
+        NormalizationConfig.model_validate(
+            {**cfg.normalization.model_dump(), "max_abs_zscore_output": float("inf")}
+        )
+
+    with pytest.raises(NormalizationError, match="plan_normalization_dry_run"):
+        run_normalization_pipeline(
+            NormalizationPipelineRequest(
+                config=cfg,
+                dataset="deap",
+                modality="eeg",
+                encoder_name="mock",
+                synthetic=True,
+                dry_run=True,
+                data_dir=data_dir,
+                processed_dir=processed_dir,
+                splits_dir=splits_dir,
+                embeddings_dir=emb_dir,
+                normalized_dir=norm_dir,
+            )
+        )
+
+    tiny_max_cfg = cfg.model_copy(
+        update={"normalization": cfg.normalization.model_copy(update={"max_windows": 4})}
+    )
+    with pytest.raises(NormalizationError, match="exceeds max_windows"):
+        run_normalization_pipeline(
+            NormalizationPipelineRequest(
+                config=tiny_max_cfg,
+                dataset="deap",
+                modality="eeg",
+                encoder_name="mock",
+                synthetic=True,
+                skip_cloud=True,
+                skip_dvc=True,
+                data_dir=data_dir,
+                processed_dir=processed_dir,
+                splits_dir=splits_dir,
+                embeddings_dir=emb_dir,
+                normalized_dir=norm_dir,
+            )
+        )
+    assert not list(norm_dir.iterdir())
+
+    assert cfg.embeddings is not None
+    bad_emb_cfg = cfg.embeddings.model_copy(update={"embedding_dim": 16})
+    bad_dim_cfg = cfg.model_copy(update={"embeddings": bad_emb_cfg})
+    emb_audit_path = emb_dir / EMBEDDING_AUDIT_FILENAME
+    emb_audit = EmbeddingAuditReport.model_validate_json(emb_audit_path.read_text("utf-8"))
+    emb_audit_path.write_text(
+        emb_audit.model_copy(
+            update={"encoder_config_hash": compute_encoder_config_hash(bad_emb_cfg)}
+        ).model_dump_json(),
+        encoding="utf-8",
+    )
+    with pytest.raises(NormalizationError, match="embedding_dim mismatch"):
+        run_normalization_pipeline(
+            NormalizationPipelineRequest(
+                config=bad_dim_cfg,
+                dataset="deap",
+                modality="eeg",
+                encoder_name="mock",
+                synthetic=True,
+                skip_cloud=True,
+                skip_dvc=True,
+                data_dir=data_dir,
+                processed_dir=processed_dir,
+                splits_dir=splits_dir,
+                embeddings_dir=emb_dir,
+                normalized_dir=norm_dir,
+            )
+        )
+
+
+def test_rework_direct_api_guards_and_cli_prefix_and_partial_promotion(
+    tmp_path: Path,
+    norm_workspace_factory: _WorkspaceFactory,
+) -> None:
+    """Verify B-7 direct-API guards and B-8 CLI override prefixes & partial promotion note."""
+    from samav.normalization.centroid import build_subject_centroids_arrow_schema
+    from samav.normalization.fold_scaler import (
+        build_fold_stats_arrow_schema,
+        select_fold_calibration_window_ids,
+    )
+
+    with pytest.raises(NormalizationError):
+        build_subject_centroids_arrow_schema(True)
+    with pytest.raises(NormalizationError):
+        build_fold_stats_arrow_schema(True)
+    with pytest.raises(NormalizationError):
+        select_fold_calibration_window_ids(
+            train_window_ids=[0, 1],
+            calm_window_id_set=frozenset(),
+            subset="all_train",
+            min_calibration_windows=2,
+            min_train_windows_per_fold=4,
+            protocol="loso",
+            fold_id=0,
+        )
+
+    cfg, data_dir, processed_dir, splits_dir, emb_dir, _ = norm_workspace_factory(
+        tmp_path,
+        modality="eeg",
+        encoder_name="mock",
+    )
+    assert cfg.splits is not None
+    win_tbl = pq.read_table(emb_dir / WINDOW_EMBEDDINGS_FILENAME)
+    manifest_tbl = pq.read_table(processed_dir / "manifest.parquet")
+    split_tbls: dict[SplitProtocol, pa.Table] = {
+        p: pq.read_table(splits_dir / f"{p}.parquet") for p in cfg.splits.protocols
+    }
+
+    audit_manifest = manifest_tbl.append_column(
+        "audit_is_concordant", pa.array([True] * manifest_tbl.num_rows, type=pa.bool_())
+    )
+    with pytest.raises(NormalizationError, match="forbidden from reading audit column"):
+        compute_fold_stats(
+            target_embeddings=win_tbl,
+            split_tables_by_protocol=split_tbls,
+            manifest_table=audit_manifest,
+            embedding_dim=8,
+            subset="all_train",
+            min_calibration_windows=2,
+            min_train_windows_per_fold=2,
+            zscore_eps=1e-6,
+        )
+
+    bad_role_sp = split_tbls["loso"].set_column(
+        split_tbls["loso"].schema.get_field_index("role"),
+        pa.field("role", pa.string(), nullable=False),
+        pa.array(["bogus"] * split_tbls["loso"].num_rows, type=pa.string()),
+    )
+    with pytest.raises(NormalizationError, match="Invalid split role"):
+        compute_fold_stats(
+            target_embeddings=win_tbl,
+            split_tables_by_protocol={**split_tbls, "loso": bad_role_sp},
+            manifest_table=manifest_tbl,
+            embedding_dim=8,
+            subset="all_train",
+            min_calibration_windows=2,
+            min_train_windows_per_fold=2,
+            zscore_eps=1e-6,
+        )
+
+    first_train_row = next(
+        i for i, r in enumerate(split_tbls["loso"].column("role").to_pylist()) if r == "train"
+    )
+    dup_sp = pa.concat_tables([split_tbls["loso"], split_tbls["loso"].slice(first_train_row, 1)])
+    with pytest.raises(NormalizationError, match="duplicate train window_id"):
+        compute_fold_stats(
+            target_embeddings=win_tbl,
+            split_tables_by_protocol={**split_tbls, "loso": dup_sp},
+            manifest_table=manifest_tbl,
+            embedding_dim=8,
+            subset="all_train",
+            min_calibration_windows=2,
+            min_train_windows_per_fold=2,
+            zscore_eps=1e-6,
+        )
+
+    fs_tbl, _, _ = compute_fold_stats(
+        target_embeddings=win_tbl,
+        split_tables_by_protocol=split_tbls,
+        manifest_table=manifest_tbl,
+        embedding_dim=8,
+        subset="all_train",
+        min_calibration_windows=2,
+        min_train_windows_per_fold=2,
+        zscore_eps=1e-6,
+    )
+    with pytest.raises(NormalizationError, match="not found"):
+        extract_fold_zscore_params(
+            fs_tbl.set_column(
+                fs_tbl.schema.get_field_index("fold_id"),
+                pa.field("fold_id", pa.float64(), nullable=False),
+                pa.array([float(v) for v in fs_tbl.column("fold_id").to_pylist()]),
+            ),
+            "loso",
+            0,
+        )
+
+    for bad_ov in ("~embeddings=eeg_mock", "++embeddings=eeg_mock", " embeddings =eeg_mock"):
+        res_bad = _RUNNER.invoke(
+            app,
+            [
+                "norm",
+                "run",
+                "deap",
+                "--modality",
+                "all",
+                "-o",
+                bad_ov,
+                "--synthetic",
+                "--skip-cloud",
+                "--skip-dvc",
+            ],
+        )
+        assert res_bad.exit_code == 1, f"Expected rejection for {bad_ov!r}"
+
+    # eeg succeeds, ppg cache is absent -> CLI must report eeg/mock was already promoted
+    res_partial = _RUNNER.invoke(
+        app,
+        [
+            "norm",
+            "run",
+            "deap",
+            "--modality",
+            "all",
+            "--eeg-encoder",
+            "mock",
+            "--ppg-encoder",
+            "mock",
+            "--synthetic",
+            "--skip-cloud",
+            "--skip-dvc",
+            "--data-dir",
+            str(data_dir),
+            "-o",
+            "embeddings.embedding_dim=8",
+            "-o",
+            "splits.k_folds=3",
+            "-o",
+            "splits.loso_folds=3",
+            "-o",
+            "splits.lso_folds=3",
+            "-o",
+            "splits.bi_disjoint_folds=3",
+            "-o",
+            "splits.require_both_classes=false",
+        ],
+    )
+    assert res_partial.exit_code == 1
+    assert "Already promoted target(s): eeg/mock" in res_partial.output

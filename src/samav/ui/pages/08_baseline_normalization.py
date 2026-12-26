@@ -153,6 +153,7 @@ def _cached_pca_bundle(
 def _init_session_state() -> None:
     for key, default in (
         ("norm_last_context", None),
+        ("norm_last_mode", None),
         ("norm_last_error", None),
         ("norm_last_banner", None),
     ):
@@ -237,6 +238,8 @@ with st.sidebar:
         st.session_state["norm_last_context"] = context_key
         st.session_state["norm_last_error"] = None
         st.session_state["norm_last_banner"] = None
+    if st.session_state["norm_last_mode"] != synthetic:
+        st.session_state["norm_last_mode"] = synthetic
         st.session_state["norm_skip_cloud"] = synthetic
 
     force = st.checkbox("Force recompute", value=False, key="norm_force")
@@ -264,8 +267,8 @@ targets_to_run: list[tuple[EmbeddingModality, EncoderName]] = (
 if trigger:
     st.session_state["norm_last_error"] = None
     st.session_state["norm_last_banner"] = None
+    completed: list[str] = []
     try:
-        completed: list[str] = []
         for mod, enc in targets_to_run:
             run_cfg, _ds_cfg, _sp_cfg, _n_cfg = _load_target_config(dataset, mod, enc)
             rep = run_normalization_pipeline(
@@ -289,7 +292,8 @@ if trigger:
         _cached_verify.clear()
         _cached_pca_bundle.clear()
     except SamavError as exc:
-        st.session_state["norm_last_error"] = str(exc)
+        prefix = f"Already promoted: {', '.join(completed)}. " if completed else ""
+        st.session_state["norm_last_error"] = f"{prefix}{exc}"
 
 if st.session_state["norm_last_error"]:
     st.error(str(st.session_state["norm_last_error"]))
@@ -354,6 +358,12 @@ normalized_dir = resolve_normalized_dir(
 )
 
 audit_file = normalized_dir / NORMALIZATION_AUDIT_FILENAME
+if normalized_dir.is_symlink():
+    st.error(f"Refusing symlink normalized directory: {normalized_dir}")
+    st.stop()
+if audit_file.is_symlink():
+    st.error(f"Refusing symlink {NORMALIZATION_AUDIT_FILENAME}: {audit_file}")
+    st.stop()
 if not audit_file.is_file():
     st.info(
         format_norm_empty_state_message(
@@ -397,17 +407,22 @@ verification = _cached_verify(
 )
 report = verification.audit_report
 if report is None:
-    st.info(
-        format_norm_empty_state_message(
-            dataset=dataset,
-            modality=inspect_modality,
-            encoder=inspect_encoder,
-            synthetic=synthetic,
+    err_text = "; ".join(verification.errors)
+    if "not normalized" in err_text.lower() or "not found" in err_text.lower():
+        st.info(
+            format_norm_empty_state_message(
+                dataset=dataset,
+                modality=inspect_modality,
+                encoder=inspect_encoder,
+                synthetic=synthetic,
+            )
         )
-    )
+    else:
+        st.error(f"Verification failed before producing an audit report: {err_text}")
     st.stop()
 
 max_fold_diff = max(report.fold_max_abs_diff_mean, report.fold_max_abs_diff_std)
+gate4_passed = not any(err.startswith("Gate 4") for err in verification.errors)
 total_clamped = sum(s.clamped_dim_count for s in report.fold_scale_summaries)
 max_clamped = max((s.clamped_dim_count for s in report.fold_scale_summaries), default=0)
 
@@ -415,7 +430,7 @@ kpi_row = st.columns(5)
 kpi_row[0].metric("Overall gate", "PASS" if verification.passed else "FAIL")
 kpi_row[1].metric(
     "Zero fold leakage",
-    f"{'PASS' if verification.passed else 'FAIL'} ({max_fold_diff:.2e})",
+    f"{'PASS' if gate4_passed else 'FAIL'} ({max_fold_diff:.2e})",
     help=(
         f"Subset: {report.fold_calibration_subset} | "
         f"Fallback folds: {len(report.calibration_fallback_folds)}"
@@ -451,88 +466,92 @@ if verification.errors:
 for warn in verification.warnings:
     st.warning(warn)
 
-if not verification.passed:
-    st.warning("Before/after PCA plots are skipped until verification passes.")
-    st.stop()
-
 fold_rows = build_fold_scale_rows(report, protocol=selected_protocol)
 fold_ids = [int(r["fold_id"]) for r in fold_rows] or [0]
 
-st.subheader("Before vs. after 2D PCA projection")
-ctrl_cols = st.columns([2, 1, 2], vertical_alignment="bottom")
-with ctrl_cols[0]:
-    color_by: PcaColorOption = (
-        st.segmented_control(
-            "Color points by",
-            options=_PCA_COLOR_OPTIONS,
-            default="subject_id",
-            key="norm_pca_color_by",
-        )
-        or "subject_id"
-    )
-with ctrl_cols[1]:
-    selected_fold = st.selectbox(
-        "Fold ID",
-        options=fold_ids,
-        index=0,
-        key="norm_fold_id",
-    )
-with ctrl_cols[2]:
-    if report.centered_artifacts_emitted:
-        apply_zscore_view = st.checkbox(
-            "Apply selected fold post-centering z-score",
-            value=False,
-            key="norm_apply_fold_zscore_view",
-        )
-    else:
-        apply_zscore_view = True
-        st.caption("Showing raw vs. selected fold train-standardized view (centering disabled).")
-
-try:
-    before_rows, raw_ratios, after_rows, after_ratios, after_label = _cached_pca_bundle(
-        str(embeddings_dir),
-        str(normalized_dir),
-        str(processed_dir),
-        str(splits_dir),
-        report.embedding_dim,
-        report.centered_artifacts_emitted,
-        apply_zscore_view,
-        selected_protocol,
-        selected_fold,
-        cfg.seed,
-        norm_cfg.max_parquet_bytes,
-        norm_cfg.max_manifest_bytes,
-        tokens,
-    )
-except (OSError, ValueError, KeyError, SamavError, pa.ArrowException) as exc:
-    st.warning(f"Could not render before/after 2D PCA plots: {exc}")
+if not verification.passed:
+    st.warning("Before/after PCA plots are skipped until verification passes.")
 else:
-    col_before, col_after = st.columns(2)
-    with col_before:
-        st.plotly_chart(
-            _build_pca_scatter(
-                before_rows,
-                raw_ratios,
-                title=f"Raw embeddings ({inspect_modality}/{inspect_encoder})",
-                color_by=color_by,
-            ),
-            width="stretch",
-            alt=f"2D PCA scatter plot of raw {inspect_modality} embeddings colored by {color_by}",
+    st.subheader("Before vs. after 2D PCA projection")
+    ctrl_cols = st.columns([2, 1, 2], vertical_alignment="bottom")
+    with ctrl_cols[0]:
+        color_by: PcaColorOption = (
+            st.segmented_control(
+                "Color points by",
+                options=_PCA_COLOR_OPTIONS,
+                default="subject_id",
+                key="norm_pca_color_by",
+            )
+            or "subject_id"
         )
-    with col_after:
-        st.plotly_chart(
-            _build_pca_scatter(
-                after_rows,
-                after_ratios,
-                title=after_label,
-                color_by=color_by,
-            ),
-            width="stretch",
-            alt=(
-                f"2D PCA scatter plot of normalized {inspect_modality} embeddings "
-                f"({after_label}) colored by {color_by}"
-            ),
+    with ctrl_cols[1]:
+        selected_fold = st.selectbox(
+            "Fold ID",
+            options=fold_ids,
+            index=0,
+            key="norm_fold_id",
         )
+    with ctrl_cols[2]:
+        if report.centered_artifacts_emitted:
+            apply_zscore_view = st.checkbox(
+                "Apply selected fold post-centering z-score",
+                value=False,
+                key="norm_apply_fold_zscore_view",
+            )
+        else:
+            apply_zscore_view = True
+            st.caption(
+                "Showing raw vs. selected fold train-standardized view (centering disabled)."
+            )
+
+    try:
+        before_rows, raw_ratios, after_rows, after_ratios, after_label = _cached_pca_bundle(
+            str(embeddings_dir),
+            str(normalized_dir),
+            str(processed_dir),
+            str(splits_dir),
+            report.embedding_dim,
+            report.centered_artifacts_emitted,
+            apply_zscore_view,
+            selected_protocol,
+            selected_fold,
+            cfg.seed,
+            norm_cfg.max_parquet_bytes,
+            norm_cfg.max_manifest_bytes,
+            tokens,
+        )
+    except (OSError, ValueError, KeyError, SamavError, pa.ArrowException) as exc:
+        st.warning(f"Could not render before/after 2D PCA plots: {exc}")
+    else:
+        col_before, col_after = st.columns(2)
+        with col_before:
+            st.plotly_chart(
+                _build_pca_scatter(
+                    before_rows,
+                    raw_ratios,
+                    title=f"Raw embeddings ({inspect_modality}/{inspect_encoder})",
+                    color_by=color_by,
+                ),
+                width="stretch",
+                alt=(
+                    f"2D PCA scatter plot of raw {inspect_modality} embeddings "
+                    f"colored by {color_by}"
+                ),
+            )
+        with col_after:
+            st.plotly_chart(
+                _build_pca_scatter(
+                    after_rows,
+                    after_ratios,
+                    title=after_label,
+                    color_by=color_by,
+                ),
+                width="stretch",
+                alt=(
+                    f"2D PCA scatter plot of normalized {inspect_modality} embeddings "
+                    f"({after_label}) colored by {color_by}"
+                ),
+            )
 
 st.subheader("Fold-local scale audit table")
 st.dataframe(

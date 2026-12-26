@@ -17,10 +17,14 @@ from samav.errors import NormalizationError
 _SAFE_SUBJECT_RE: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 
 
+def _is_strict_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def build_subject_centroids_arrow_schema(embedding_dim: int) -> pa.Schema:
     """Build explicit non-nullable PyArrow schema for subject_centroids.parquet."""
-    if embedding_dim < 1:
-        msg = f"embedding_dim must be >= 1, got {embedding_dim}"
+    if not _is_strict_int(embedding_dim) or embedding_dim < 1:
+        msg = f"embedding_dim must be a positive integer, got {embedding_dim!r}"
         raise NormalizationError(msg)
     fields = [
         pa.field("subject_id", pa.string(), nullable=False),
@@ -80,11 +84,16 @@ def compute_subject_centroids(
     expected_baselines_per_subject: int | None = None,
 ) -> pa.Table:
     """Compute per-subject float64->float32 resting centroids strictly from baseline rows."""
-    if min_baselines_per_subject < 1:
-        msg = f"min_baselines_per_subject must be >= 1, got {min_baselines_per_subject}"
+    if not _is_strict_int(embedding_dim) or embedding_dim < 1:
+        msg = f"embedding_dim must be a positive integer, got {embedding_dim!r}"
         raise NormalizationError(msg)
-    if expected_baselines_per_subject is not None and expected_baselines_per_subject < 1:
-        msg = f"expected_baselines_per_subject must be >= 1, got {expected_baselines_per_subject}"
+    if not _is_strict_int(min_baselines_per_subject) or min_baselines_per_subject < 1:
+        msg = f"min_baselines_per_subject must be >= 1, got {min_baselines_per_subject!r}"
+        raise NormalizationError(msg)
+    if expected_baselines_per_subject is not None and (
+        not _is_strict_int(expected_baselines_per_subject) or expected_baselines_per_subject < 1
+    ):
+        msg = f"expected_baselines_per_subject must be >= 1, got {expected_baselines_per_subject!r}"
         raise NormalizationError(msg)
 
     schema_errs = validate_embedding_table_schema(
