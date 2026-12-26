@@ -1,0 +1,16 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S10"
+
+--- OUTPUT ---
+Completed the documentation review for `P1-S10` and wrote feedback to [P1-S10.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S10.md) against [Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md).
+
+**Final Verdict:** `Needs changes` (0 `high`, 3 `med`, 3 `low`)
+
+### Key Findings
+- **DOC-1 (`med`):** Missing required section ordering — no `## How to Use` opened by `### Parameters That Cannot Be Set Automatically (Configure First)` (currently `## 1. Initial Setup` opens with Prerequisites), and `### Limitations & Deferred Scope` is nested inside the Appendix rather than ending as a standalone `## Limitations & Known Issues` section.
+- **DOC-2 (`med`):** Page 8 encoder defaults (`luna` / `normwear2` for Real) don't match live behavior in [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L201-L224) — confirmed via `AppTest` that switching `Mode` from `Synthetic` to `Real` leaves `norm_eeg_encoder` and `norm_ppg_encoder` on `mock` (`Real, mock, mock, False`) because keyed selectboxes aren't reset in `st.session_state`.
+- **DOC-3 (`med`):** Section 4 (`Logging to MLflow & Syncing with DVC`) omits `dvc repro`/`dvc push`/`samav control-plane sync-dvc --env dev`, and Sections 2–4 and 6 provide PowerShell-only blocks (including PowerShell-only `$env:SAMAV_MLFLOW_TRACKING_URI = ...` with no POSIX/WSL2 `export` equivalent).
+- **DOC-4 (`low`):** Technical comparison table precedes `Plain-Language Glossary` under `## Overview`.
+- **DOC-5 (`low`):** Changed-files summary omits `src/samav/errors.py`, `src/samav/config/schema.py`, `src/samav/cli/main.py`, `src/samav/ui/app.py`, `src/samav/normalization/__init__.py`, `pyproject.toml`, `tests/conftest.py`, and the 5 test files from `git diff --name-only 0106385..HEAD`.
+- **DOC-6 (`low`):** Minor inaccuracies on Typer exit code `2`, `-o normalization.max_*_bytes=<N>` override wording (and `exceeds max_windows`), local-only scope of `SAMAV_SKIP_CLOUD` / default of `SAMAV_MLFLOW_TRACKING_URI`, and Page 8 title casing (`08 Baseline Normalization` in [app.py](file:///E:/dev/samav/src/samav/ui/app.py#L18) vs. `08 Baseline normalization` on Page 8).
+
+STATUS: EXIT 0 (166.4s)
