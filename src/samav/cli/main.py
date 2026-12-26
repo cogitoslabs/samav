@@ -23,6 +23,7 @@ from samav.audit.schemas import AuditVerificationResult, TrackABReport
 from samav.cli.compute import compute_app
 from samav.cli.control_plane import control_plane_app
 from samav.cli.embed import embed_app
+from samav.cli.norm import norm_app
 from samav.config.loader import (
     ConfigLoadRequest,
     load_config,
@@ -66,6 +67,7 @@ app.add_typer(baselines_app, name="baselines")
 app.add_typer(control_plane_app, name="control-plane")
 app.add_typer(compute_app, name="compute")
 app.add_typer(embed_app, name="embed")
+app.add_typer(norm_app, name="norm")
 
 _console = Console()
 _SAFE_DATASET_REGEX: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)

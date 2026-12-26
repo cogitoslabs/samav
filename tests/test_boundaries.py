@@ -474,6 +474,61 @@ def test_layer_dag_isolation_ast() -> None:
                 f"{torch_free_emb} must remain torch-free (found {forbidden})"
             )
 
+    norm_schemas_mods = _extract_imported_modules(src_root / "normalization" / "schemas.py")
+    for forbidden in (
+        "numpy",
+        "pyarrow",
+        "pandas",
+        "sklearn",
+        "torch",
+        "scipy",
+        "hydra",
+        "omegaconf",
+        "boto3",
+        "botocore",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "typer",
+    ):
+        assert not _has_prefix(norm_schemas_mods, forbidden), (
+            f"normalization/schemas.py must not import {forbidden}"
+        )
+
+    for norm_file in sorted((src_root / "normalization").glob("*.py")):
+        mods = _extract_imported_modules(norm_file)
+        for forbidden in (
+            "torch",
+            "pytorch_lightning",
+            "lightning",
+            "scipy",
+            "braindecode",
+            "huggingface_hub",
+            "safetensors",
+            "transformers",
+            "mne",
+            "pyriemann",
+            "neurokit2",
+            "lightgbm",
+            "sklearn",
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "s3fs",
+            "google.cloud",
+            "azure",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "samav.audit",
+            "samav.baselines",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{norm_file} must not import {forbidden}"
+
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
         for forbidden in (
@@ -707,3 +762,26 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert cli_embeddings_probe.returncode == 0, cli_embeddings_probe.stderr
+
+    norm_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.normalization.schemas, samav.normalization.centroid, "
+                "samav.normalization.fold_scaler, samav.normalization.pipeline, "
+                "samav.normalization.verifier, samav.cli.norm; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'scipy' not in sys.modules; "
+                "assert 'sklearn' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert norm_probe.returncode == 0, norm_probe.stderr

@@ -1,0 +1,35 @@
+eeg:
+  apply_subject_baseline_centering: true
+  apply_fold_local_zscore: true
+  fold_calibration_subset: all_train
+ppg:
+  apply_subject_baseline_centering: false
+  apply_fold_local_zscore: true
+  fold_calibration_subset: low_arousal_or_neutral_train
+eda:
+  apply_subject_baseline_centering: false
+  apply_fold_local_zscore: true
+  fold_calibration_subset: low_arousal_or_neutral_train
+
+min_calibration_windows: 32
+min_train_windows_per_fold: 2
+min_baselines_per_subject: 1
+zscore_eps: 1.0e-6
+max_abs_zscore_output: 100.0
+fold_verify_atol: 1.0e-5
+min_median_dim_std: 1.0e-4
+subject_collapse_std_eps: 1.0e-6
+
+normalized_subdir: normalized
+synthetic_normalized_subdir: synthetic/normalized
+mlflow_experiment_name: samav-normalization
+
+max_parquet_bytes: 268435456
+max_manifest_bytes: 2097152
+max_split_parquet_bytes: 5242880
+max_audit_json_bytes: 2097152
+max_windows: 65536
+lock_timeout_seconds: 30
+stale_lock_ttl_seconds: 3600
+dvc_status_timeout_seconds: 15
+ui_cache_entries: 8

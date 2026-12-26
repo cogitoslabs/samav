@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S10"
+
+--- OUTPUT ---
+Completed design rework for **P1-S10**, addressing all 7 review items (`D-1`–`D-7`) in [TS-P1-S10.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S10.md) (v1.1), updating [P1-S10.md](file:///E:/dev/samav/.sdlc/design_review/P1-S10.md) (`acceptance status: accepted`, `action status: open`), and setting [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Design Updated` (`2026-12-25`).
+
+### Summary of Design Updates
+- **D-1 (Non-circular staged verification):** Specified `evaluate_normalization(..., candidate_report, artifact_paths)` in §5.3 and §5.4 so pre-promotion verification validates an in-memory `candidate_report` (`passed=False`) against `.staging_*` Parquet paths and updates it via `model_copy(update=...)`, while post-promotion `verify_normalization()` reads live files and enforces stale-file absence.
+- **D-2 (Commit-marker-ordered promotion):** Ordered §5.4 step 8 to unlink any existing `normalization_audit.json` first, promote Parquet files via `os.replace()`, and write `normalization_audit.json` last as the commit marker; documented "not normalized" handling when the audit is absent in `verify_normalization()` and Page 8 UI, and added a mid-promotion failure injection test in §8.1.
+- **D-3 (Upstream synthetic/override path resolution):** Named the reused upstream resolvers (`resolve_processed_dir` and `resolve_embeddings_dir` from `samav.embeddings.eeg_pipeline`, `resolve_split_roots` from `samav.splits.pipeline`) in §5.4, stated that upstream `embedding_audit.json` and `split_audit.json` are read from resolved real/synthetic locations, and clarified how `expected_trials_per_subject` and `min_calibration_windows=32` apply under `--synthetic` (CI 4-subject synthetic folds vs. micro-fold fallback tests).
+- **D-4 (Constant-dimension clamp warning):** Added `max_abs_zscore_output: 100.0` to `configs/normalization/default.yaml` and `NormalizationConfig` (updating the `MAX_RUN_PARAMS` count in Decision D-5 to `222` / `227 <= 256`), added a structured non-fatal Gate 2 warning on clamped/extreme standardized outputs, surfaced `clamped_dim_count` in Page 8 KPI cards, and added a constant-train/varying-test fixture to §8.1.
+- **D-5 (Lock & staging cleanup in DVC `outs:`):** Documented `P1-S08`/`P1-S09` lock placement precedent, `finally:` cleanup of `.staging_*`, `dvc.yaml` exclusion of lock/staging files, and added a clean/failed-run leftover-file test in §8.1.
+- **D-6 (Transductive per-subject baseline calibration):** Added Decision `D-9` to §1.1 naming EEG pre-trial centering as label-free per-subject calibration, noting `assert_no_leakage()` does not cover it (Gate 5 does), and recording the Phase 4 deployment requirement of an unlabeled $120\text{ s}$ resting baseline per subject.
+- **D-7 (`check_dvc_status()` invocation):** Specified in §5.4 that `dvc_status` defaults to `"skipped"` (when `--skip-dvc` or `--synthetic` is set) and otherwise passes the leaf per-encoder `normalized_dir` to `check_dvc_status(normalized_dir, timeout_seconds=norm_cfg.dvc_status_timeout_seconds)`.
+
+Next step: run `/feature design-rework-verify P1-S10` to verify the rework.
+
+STATUS: EXIT 0 (153.2s)

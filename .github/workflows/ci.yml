@@ -103,6 +103,11 @@ jobs:
           uv run samav embed ppg deap --encoder normwear2 --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
           rm -rf "${SMOKE_TMP_DIR}"
 
+      - name: Run synthetic baseline normalization & verification smoke checks
+        run: |
+          uv run samav norm run deap --modality all --eeg-encoder mock --ppg-encoder mock --synthetic --skip-cloud --skip-dvc
+          uv run samav norm verify deap --modality all --eeg-encoder mock --ppg-encoder mock --synthetic --skip-dvc
+
   terraform-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10

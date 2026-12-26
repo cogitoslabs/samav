@@ -1,0 +1,32 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S10"
+
+--- OUTPUT ---
+Completed `/feature spec-review P1-S10`.
+
+### Outputs Updated
+- **Reviewed Functional Spec:** [FS-P1-S10.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S10.md) (raw backlog spec [P1-S10.md](file:///E:/dev/samav/.specs/features/backlog/P1-S10.md) kept unchanged)
+- **Spec Review Log:** [P1-S10.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S10.md) (`SPEC-1`–`SPEC-11`, **Final Verdict:** `Ready to proceed`, `0` items marked `decision deferred to human`)
+
+---
+
+### Summary of Spec Gaps & Revisions (`SPEC-1`–`SPEC-11`)
+- **Previously Resolved Human Decisions & Core Contracts (`SPEC-1`–`SPEC-9`, preserved):**
+  - Locked per-modality `ModalityNormalizationConfig` defaults (`eeg`: `apply_subject_baseline_centering=true`, `apply_fold_local_zscore=true`, `fold_calibration_subset="all_train"`; `ppg`/`eda`: `apply_subject_baseline_centering=false`, `apply_fold_local_zscore=true`, `fold_calibration_subset="low_arousal_or_neutral_train"` via `(arousal_bin == 0) | is_neutral_arousal` with `min_calibration_windows=32` fallback to `"all_train"`).
+  - Locked unconditional `fold_stats.parquet` + conditional centering artifacts (with stale-file cleanup), live `P1-S04`/`P1-S08`/`P1-S09` PyArrow & SHA-256 provenance contracts, `ddof=0` + window-weighted ISVR math, leaf per-encoder DVC `outs:`, security/byte bounds, and AST/subprocess layer isolation.
+- **Additional Live-Codebase Alignment Tightening Applied (`SPEC-10`–`SPEC-11`):**
+  - **`SPEC-10` (`med` — `spec revised`):** Added `data/embeddings/` and `data/normalized/` to [.gitignore](file:///E:/dev/samav/.gitignore) and [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py) (`REQUIRED_GITIGNORE_PATTERNS`), preventing non-default encoder runs (e.g., `eeg/reve`) or pre-DVC-commit `normalization_audit.json` / `.norm.lock` files from being staged by `git add -A`, and required zero unmapped `${oc.env:...}` tokens in `configs/normalization/default.yaml` to preserve `test_env_example_parity_with_configs()`.
+  - **`SPEC-11` (`med` — `spec revised`):** Specified per-target Hydra composition (`embeddings={modality}_{encoder}`, rejecting `-o embeddings=...` under `--modality all`) in `src/samav/cli/norm.py` so PPG/REVE/mock MLflow runs bind the exact target `EmbeddingsConfig` and `config_hash` rather than [config.yaml](file:///E:/dev/samav/configs/config.yaml)'s `eeg_luna` default; added live `compute_encoder_config_hash(cfg.embeddings)` cross-checking and `int32`/`int64` `trial_idx`/`window_idx` width normalization in Gate 1; strictly forbade `audit_*` column projection from `manifest.parquet` inside `src/samav/normalization/`; and made `SubjectSuppressionMetrics.fold_train_isvr_mean: float` uniform across centered and uncentered modes.
+
+---
+
+### Proposed Enhancements to [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) (For Human Review & Approval)
+*(No changes were made to [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md); suggestions are also logged in [P1-S10.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S10.md).)*
+
+1. **§3.2 Post-Centering EEG Fold-Local Standardization & Calm-Subset Fallback Rule:** Document that $30\text{ s}$ trial windows vs. $3\text{ s}$ pre-trial baselines induce an empirical duration offset ($\|\mathbb{E}[z^{30\text{s}} - \bar{z}^{3\text{s}}_s]\|_2 \approx 2.02$ on LUNA, $\approx 58.57$ on REVE) and cross-modality variance mismatch (centered LUNA variance $\approx 5.2$ vs. unit-standardized NormWear-2 PPG $= 768.0$), motivating post-centering `all_train` fold-local EEG z-scoring alongside the valence-agnostic peripheral predicate `(arousal_bin == 0) | is_neutral_arousal` (with `min_calibration_windows = 32` fallback).
+2. **§2.1 & §5 Hybrid Ephemeral GPU Compute (`P1-S07`–`P1-S09`):** Expand Cloud Training Compute beyond AWS SkyPilot Spot GPUs to document the implemented Google Colab GPU workflow (`T4`/`L4`/`A100` notebook export + read-only Drive cache `$SAMAV_COLAB_CACHE_RO`) and air-gapped `RunBundle` local replay into MLflow and DVC.
+3. **§5 & §6.1 Foundation Model Supply-Chain & CPU-CI Isolation Invariants (`P1-S08`–`P1-S10`):** Codify 40-char HuggingFace commit SHA pinning, `safetensors`-only loading (`trust_remote_code=True` and `weights_only=False` forbidden via AST tests, using audited local PyTorch backbones when needed), and `torch`/`scipy`-free CPU PR gates.
+4. **§5 & §6.2 SAMAV Workbench Inspection Suite (`samav ui`):** Document the 8-page Streamlit + Plotly **SAMAV Workbench** (`P1-S03`–`P1-S10`) under Offline R&D & MLOps Tooling.
+
+Please review and approve (or defer) any desired updates to [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) whenever convenient; `P1-S10` itself has zero open deferrals and is **ready to proceed** to `load` / `design`.
+
+STATUS: EXIT 0 (430.3s)
