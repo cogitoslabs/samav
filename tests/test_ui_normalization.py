@@ -8,7 +8,6 @@ from pathlib import Path
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
-from streamlit.testing.v1 import AppTest
 
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import SamavConfig
@@ -175,6 +174,7 @@ def test_ui_norm_helpers_and_pca_both_modes(
 
 def test_page8_apptest_renders_cleanly_with_norm_keys() -> None:
     """Page 8 renders cleanly with zero exceptions and namespaced norm_* session keys."""
+    st_testing = pytest.importorskip("streamlit.testing.v1")
     page_path = (
         Path(__file__).resolve().parents[1]
         / "src"
@@ -183,7 +183,7 @@ def test_page8_apptest_renders_cleanly_with_norm_keys() -> None:
         / "pages"
         / "08_baseline_normalization.py"
     )
-    at = AppTest.from_file(str(page_path), default_timeout=20)
+    at = st_testing.AppTest.from_file(str(page_path), default_timeout=20)
     at.run()
     assert not at.exception
     assert "norm_last_context" in at.session_state
@@ -197,6 +197,7 @@ def test_page8_apptest_populated_corrupt_and_context_switch(
     norm_workspace_factory: _WorkspaceFactory,
 ) -> None:
     """Verify populated render, corrupt-audit error display (B-2), and context switch (B-9)."""
+    st_testing = pytest.importorskip("streamlit.testing.v1")
     cfg, data_dir, proc_dir, splits_dir, emb_dir, norm_dir = norm_workspace_factory(
         tmp_path / "ui_pop",
         modality="eeg",
@@ -249,7 +250,7 @@ def test_page8_apptest_populated_corrupt_and_context_switch(
         / "pages"
         / "08_baseline_normalization.py"
     )
-    at = AppTest.from_file(str(page_path), default_timeout=20)
+    at = st_testing.AppTest.from_file(str(page_path), default_timeout=20)
     at.run()
     assert not at.exception
     assert len(at.metric) == 5
@@ -268,7 +269,7 @@ def test_page8_apptest_populated_corrupt_and_context_switch(
     # Corrupt audit must render st.error rather than empty-state st.info
     audit_path = norm_dir / NORMALIZATION_AUDIT_FILENAME
     audit_path.write_text("{corrupt-json", encoding="utf-8")
-    at_bad = AppTest.from_file(str(page_path), default_timeout=20)
+    at_bad = st_testing.AppTest.from_file(str(page_path), default_timeout=20)
     at_bad.run()
     assert not at_bad.exception
     assert len(at_bad.error) >= 1
