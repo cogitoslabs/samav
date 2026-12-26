@@ -1,0 +1,24 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S10"
+
+--- OUTPUT ---
+Verified the rework for `P1-S10` in [Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md) (committed in `fbb6978`, since the working tree diff was empty) against live code and updated [P1-S10.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S10.md) with all table columns and `DOC-*` IDs preserved.
+
+### Verification Summary
+- **DOC-1 (`closed`):** `## How to Use` opens directly with `### Parameters That Cannot Be Set Automatically (Configure First)` ([Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L29-L40)), followed by cross-platform workflows and a standalone top-level `## Limitations & Known Issues` section at the end ([Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L395-L404)).
+- **DOC-2 (`closed`):** `norm_eeg_encoder` and `norm_ppg_encoder` document that switching `Mode` from `Synthetic` to `Real` leaves both on `mock` until changed manually ([Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L270-L271)), and `## Limitations & Known Issues` notes both that behavior and the benign `norm_skip_cloud` session-state warning. Matches [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L220-L244).
+- **DOC-3 (`closed`):** Section 4 now includes `uv run dvc repro normalize_deap`, `uv run samav control-plane sync-dvc --env dev` (verified at [control_plane.py](file:///E:/dev/samav/src/samav/cli/control_plane.py#L173-L182)), and `uv run dvc push`, and POSIX/WSL2 `bash` blocks (including `export SAMAV_MLFLOW_TRACKING_URI=...`) are added across Prerequisites, Sections 2–4, Section 6, and Day-2 Commands.
+- **DOC-4 (`closed`):** `### Plain-Language Glossary` ([Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L7-L15)) now precedes `### Locked Per-Modality Normalization Comparison` ([Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L17-L23)).
+- **DOC-5 (`closed`):** All code, config, and test files from `git diff --name-only 0106385..HEAD` are listed under `Key Modules & Test Results` ([Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L385-L391)).
+- **DOC-6 (`closed`):** Exit code `2` ([Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L383)), runtime Hydra overrides + `exceeds max_windows` ([pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py#L259), [verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py#L572)), `SAMAV_MLFLOW_TRACKING_URI` default ([mlflow.yaml](file:///E:/dev/samav/configs/tracking/mlflow.yaml#L2)) and local-CLI-only `SAMAV_SKIP_CLOUD` ([loader.py](file:///E:/dev/samav/src/samav/config/loader.py#L161)), and Page 8 title casing ([app.py](file:///E:/dev/samav/src/samav/ui/app.py#L19) vs. [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L204)) are all accurately documented.
+
+### Non-Blocking Notes
+- Section numbering skips `1.` (`## How to Use` -> `## 2. Offline Synthetic Smoke Test`).
+- Line 259 of [Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md#L259) has two adjacent parentheticals.
+
+### Counts
+- `closed`: **6**
+- `open`: **0**
+
+Docs verified — ready to complete
+
+STATUS: EXIT 0 (73.8s)
