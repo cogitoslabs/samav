@@ -1,0 +1,16 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S10"
+
+--- OUTPUT ---
+Completed the technical design specification for **P1-S10: Per-Subject Baseline Normalization** and updated the change log.
+
+### Deliverables
+- **Technical Design Spec:** [TS-P1-S10.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S10.md)
+- **Change Log:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L14) (`Status: Design Completed`, `2026-12-25`)
+
+### Key Verified Design Details
+- **Live Contracts Verified:** Inspected `data/processed/deap/manifest.parquet`, `data/splits/deap/loso.parquet`, and cached `eeg/luna` & `ppg/normwear2` Parquet/audit files; accounted for `manifest.parquet` `int32` vs. `window_embeddings.parquet` `int64` key alignment and strict non-`audit_*` column projection.
+- **MLflow Param Budget Verified:** Live flattened `SamavConfig` is `193` params; adding `NormalizationConfig` (`28` fields) + `5` run provenance params totals `226 <= 256` (`MAX_RUN_PARAMS`), keeping `30` params of headroom and preserving `test_ppg_embeddings.py` (`227 <= 256`).
+- **Modular Core & Reuse:** Reuses existing `pipeline_lock`, `assert_no_leakage`, `compute_split_sha256`, `atomic_write_parquet`, `atomic_write_json`, `read_bounded_json`, and `read_bounded_parquet`; supports both `pa.Table` and `pd.DataFrame` in `apply_fold_zscore()` without top-level `pandas` imports; enforces conditional centering artifact emission + stale-file unlinking under `.norm.lock`.
+- **Next Step:** Run `/feature design-review P1-S10` or proceed to `/feature build P1-S10`.
+
+STATUS: EXIT 0 (222.5s)

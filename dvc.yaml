@@ -62,3 +62,15 @@ stages:
       - data/processed/deap/signals
     outs:
       - data/embeddings/deap/ppg/normwear2
+  normalize_deap:
+    cmd: uv run samav norm run deap --modality all --eeg-encoder luna --ppg-encoder normwear2 --skip-cloud --skip-dvc
+    deps:
+      - configs/normalization/default.yaml
+      - src/samav/normalization
+      - data/processed/deap/manifest.parquet
+      - data/embeddings/deap/eeg/luna
+      - data/embeddings/deap/ppg/normwear2
+      - data/splits/deap
+    outs:
+      - data/normalized/deap/eeg/luna
+      - data/normalized/deap/ppg/normwear2

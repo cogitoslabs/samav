@@ -1,0 +1,34 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test P1-S10"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I added the missing offline test coverage across [test_normalization.py](file:///E:/dev/samav/tests/test_normalization.py), [test_normalization_verifier.py](file:///E:/dev/samav/tests/test_normalization_verifier.py), and [test_ui_normalization.py](file:///E:/dev/samav/tests/test_ui_normalization.py) (exact centroid math, `min_baselines`/duplicate guards, valence-agnostic calm predicate, `audit_*` column guard, negative ISVR, constant-dim `apply_fold_zscore`, CLI `--dry-run`/`--format text`, Gate 1 drift/missing/split_audit failures, Gate 2/3 bounds, Gate 4 high-arousal `all_train` leak, Gate 5 centered tamper, and Page 8 EEG z-score PCA mode). Formatting, lint, and mypy checks are finishing now.
+I fixed the line-length formatting and `SplitProtocol` type narrowing in the new tests; `ruff format --check .` and `ruff check .` now pass cleanly across 139 files. Three checks are running in parallel in the background:
+- Full quality gate (`mypy` + `pytest`)
+- DVC DAG/stage list and isolated offline synthetic CLI smoke chain (`samav norm run` idempotency + `verify`)
+- Read-only verification of real cached DEAP normalized outputs (`samav norm verify deap --modality all --strict-full`)
+
+I'll compile `.sdlc/test_results/P1-S10.md` once all three finish.
+Real DEAP strict-full verification passed (`exit 0`, zero errors/warnings) for both `eeg/luna` (`5,120` windows, `1,280` baselines, ISVR `0.6354 -> 0.5980`, `+5.9%`) and `ppg/normwear2` (`5,120` windows, uncentered `low_arousal_or_neutral_train`, min `632` calibration windows, zero centered Parquet files). Waiting on the full quality gate and isolated CLI smoke chain to complete.
+The DVC DAG/stage list checks and isolated offline synthetic CLI smoke chain all passed (`dag=0 list=0 s1..s7=0`), including idempotent cache hit on the second `samav norm run` (`Cache Hit = yes`, `0` fallbacks, `0` NaN/Inf, `0.00e+00` max diff). Waiting for the full `mypy` + `pytest` quality gate to complete.
+The full run had 311 passed, 3 skipped, and 1 failure in the newly added test `test_fold_scaler_all_train_audit_guard_valence_agnostic_and_negative_isvr` (because `lso`/`bi_disjoint` fold 2 has 0 calm train windows in the 6-trial fixture, so fallback rightly triggered; I also aligned the duplicate/zero-std checks with `bi_disjoint` fold 0). Re-running `ruff`, `mypy`, and `tests/test_normalization.py` now.
+`ruff format --check .`, `ruff check .`, `mypy`, and `tests/test_normalization.py` (`11 passed in 15.72s`) all passed. Waiting for the full repository quality gate (`ruff check .`, `mypy`, `pytest`) to finish before writing `.sdlc/test_results/P1-S10.md`.
+Completed `/feature test P1-S10` and recorded structured results in [P1-S10.md](file:///E:/dev/samav/.sdlc/test_results/P1-S10.md) (`24 pass`, `0 fail`).
+
+### Quality Gate & Checks
+- **`uv run ruff format --check .`:** Passed (`139 files already formatted`, exit `0`)
+- **`uv run ruff check .`:** Passed (`All checks passed!`, exit `0`)
+- **`uv run mypy`:** Passed (`Success: no issues found in 139 source files`, exit `0`)
+- **`uv run pytest`:** Passed (**`312 passed, 3 skipped, 1 warning in 530.61s`**, exit `0`)
+- **DVC & Isolated Offline CLI Smoke Chain:** Passed (`dag=0 list=0 s1..s7=0`), including idempotent cache hit (`Cache Hit = yes`) on re-run and `0.00e+00` max diff on `samav norm verify`
+- **Real Cached DEAP Verification (`--strict-full`):** Passed (exit `0`, zero errors/warnings) for both `eeg/luna` (`5,120` windows, `1,280` baselines, ISVR `0.6354 -> 0.5980`, `+5.88%`) and `ppg/normwear2` (`5,120` windows, uncentered `low_arousal_or_neutral_train`, min `632` calibration windows, zero centered Parquet files)
+- **Fixture & Network Isolation:** 100% offline; no external APIs or live fixtures were added.
+
+### Offline Test Gaps Filled
+- [test_normalization.py](file:///E:/dev/samav/tests/test_normalization.py): Exact `float64 -> float32` centroid math, `min_baselines_per_subject` & duplicate-key guards, `all_train` mode, valence-agnostic `is_neutral_arousal` inclusion, `audit_*` column rejection, constant-dim `zscore_eps` transform, negative `isvr_reduction_pct`, `extract_fold_zscore_params` error guards, CLI `--dry-run`, and `verify --format text`.
+- [test_normalization_verifier.py](file:///E:/dev/samav/tests/test_normalization_verifier.py): Gate 1 missing `fold_stats.parquet`, failed `split_audit.json`, and `manifest`/`window_ids`/`encoder_config`/`baseline_embeddings`/`split_sha256_by_protocol` drift; Gate 2 `n_train_windows < min`; Gate 3 collapsed `fold_stats` median std; Gate 4 `all_train` high-arousal contamination in calm mode; Gate 5 tampered `window_embeddings_centered.parquet`.
+- [test_ui_normalization.py](file:///E:/dev/samav/tests/test_ui_normalization.py): Centered EEG PCA view with `apply_zscore_view=True`.
+
+No failing rows remain.
+
+STATUS: EXIT 0 (1332.5s)

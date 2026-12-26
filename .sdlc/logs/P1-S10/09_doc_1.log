@@ -1,0 +1,16 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S10"
+
+--- OUTPUT ---
+Created task-first user documentation for **P1-S10** and updated the changelog:
+
+- [Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md)
+  - Plain-language overview and locked per-modality comparison table (`eeg`, `ppg`, pre-wired `eda`).
+  - **Initial Setup** with offline synthetic quick path, OS/venv isolation notes (`wsl -d Ubuntu` + `UV_PROJECT_ENVIRONMENT`), and compact `Manual One-Time Settings` table.
+  - Step-by-step workflows leading with `--dry-run`: offline synthetic smoke test, real DEAP normalization & Hydra ablation overrides, MLflow tunnel/logging (split into `# Terminal 1` / `# Terminal 2`) + DVC `normalize_deap` inspection, and downstream `P1-S11` consumption via `apply_fold_zscore()` / `extract_fold_zscore_params()`.
+  - Dedicated **SAMAV Workbench Page 8 (`08 Baseline normalization`)** section covering launch command, `norm_*` sidebar controls/defaults, KPI row, Before vs. After 2D PCA views, fold-local scale audit table, and CLI-only capabilities.
+  - **Common Operations & Troubleshooting** table and compact **Appendix** covering `configs/normalization/default.yaml`, exact Parquet schemas, exact env vars (`SAMAV_SKIP_CLOUD`, `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_UI_HOST`, `UV_PROJECT_ENVIRONMENT`), CLI exit codes (noting `--skip-dvc` is a no-op on `samav norm verify`), flattened MLflow param budget (`222 + 5 = 227 <= 256`), link to [P1-S10.md](file:///E:/dev/samav/.sdlc/test_results/P1-S10.md), and deferred scope.
+- [changes.md](file:///E:/dev/samav/.guidelines/changes.md) — updated `P1-S10` status to `Docs Completed` (`2026-12-26`).
+
+All CLI flags, defaults, paths, error/warning messages, and UI labels were verified directly against live source and `samav norm {run,verify} --help`. No code or config files were modified, and nothing was committed.
+
+STATUS: EXIT 0 (113.6s)

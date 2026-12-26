@@ -59,3 +59,7 @@ class ComputeError(SamavError):
 
 class EmbeddingError(SamavError):
     """Raised when EEG foundation embedding extraction, checkpointing, or verification fails."""
+
+
+class NormalizationError(SamavError):
+    """Raised when per-subject baseline normalization or verification fails."""

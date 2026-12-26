@@ -1,0 +1,25 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S10"
+
+--- OUTPUT ---
+TS is untracked, so there's no git diff; I'll read the review and the TS in full.
+Spot-check D-5, D-7, tests for D-2/D-4, and the D-6 row.
+Quick check of the tests (D-2 failure injection, D-4 fixture) and the D-3 synthetic fallback note.
+All 7 design review items for P1-S10 are fixed in the TS, so I closed them in [P1-S10.md](file:///E:/dev/samav/.sdlc/design_review/P1-S10.md). That's 7 closed and 0 open.
+
+The TS is untracked, so there was no `git diff` to read. I checked the current [TS-P1-S10.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S10.md) directly against each item.
+
+| Item | How the TS now handles it |
+| :--- | :--- |
+| D-1 | `evaluate_normalization` takes an in-memory `candidate_report` and `artifact_paths` before promotion. The report is built with `passed=False`, and Gate 1 checks the staging paths. |
+| D-2 | The audit file is unlinked first and written last, as the commit marker. A test injects a failure between the two file promotions, and the verifier and UI then treat the directory as not normalized. |
+| D-3 | It reuses `resolve_processed_dir`, `resolve_embeddings_dir` and `resolve_split_roots`, and reads upstream files from the synthetic locations. It also states how `min_calibration_windows=32` behaves on the synthetic fixture. |
+| D-4 | A new `max_abs_zscore_output` config value, with `clamped_dim_count` reported. Exceeding either gives a non-fatal warning, and a constant-train/varying-test fixture covers it. |
+| D-5 | Staging files are removed in `finally:`, the lock is released on exit, and a clean-run test checks that only the declared artifacts remain. |
+| D-6 | A decision row (D-9 in the TS) records the transductive use of held-out subjects' baselines as label-free calibration. It also notes that a deployed subject needs a 120 s baseline. |
+| D-7 | `check_dvc_status(normalized_dir, ...)` is called with the per-encoder output directory, and `dvc_status` is `"skipped"` when `--skip-dvc` is set. |
+
+The TS says CI-sized micro-folds fall back to `all_train`, but the fallback test is in the unit tests. The 4-subject synthetic CI fixture itself has 88–96 calm windows per fold, so it doesn't hit the fallback.
+
+**Design verified — ready for build.**
+
+STATUS: EXIT 0 (70.9s)

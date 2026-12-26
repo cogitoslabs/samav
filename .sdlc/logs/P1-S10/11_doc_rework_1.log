@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S10"
+
+--- OUTPUT ---
+Applied all 6 doc-review fixes to [Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md) and updated [P1-S10.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S10.md) (`acceptance status: accepted`, `action status: open` for `DOC-1`–`DOC-6`, keeping table columns and IDs intact):
+
+| ID | Status | Change |
+| :--- | :--- | :--- |
+| `DOC-1` | `accepted` | Restructured to match `Doc-P1-S09.md`: replaced `## 1. Initial Setup` with `## How to Use` opening directly on `### Parameters That Cannot Be Set Automatically (Configure First)`, and moved limitations to a standalone top-level `## Limitations & Known Issues` section at the end. |
+| `DOC-2` | `accepted` | Updated Page 8 `norm_eeg_encoder` / `norm_ppg_encoder` defaults to document that switching `Mode` from `Synthetic` to `Real` leaves both on `mock` until selected manually (`luna`/`reve` and `normwear2`), and noted the benign Streamlit session-state warning on `norm_skip_cloud` in `## Limitations & Known Issues`. |
+| `DOC-3` | `accepted` | Added `uv run dvc repro normalize_deap`, `uv run samav control-plane sync-dvc --env dev`, and `uv run dvc push` to Section 4, and added POSIX/WSL2 (`bash`) shell blocks (including `export SAMAV_MLFLOW_TRACKING_URI=...`) across Sections 2, 3, 4, 6, and Day-2 commands. |
+| `DOC-4` | `accepted` | Moved `### Plain-Language Glossary` ahead of `### Locked Per-Modality Normalization Comparison` under `## Overview`. |
+| `DOC-5` | `accepted` | Added omitted changed files from `git diff --name-only 0106385..HEAD` to `### Key Modules & Test Results` (`src/samav/normalization/__init__.py`, `src/samav/errors.py`, `src/samav/config/schema.py`, `src/samav/cli/main.py`, `src/samav/ui/app.py`, `pyproject.toml`, `tests/conftest.py`, and all 5 test files). |
+| `DOC-6` | `accepted` | Added Typer exit code `2` for invalid CLI args/options; added `exceeds max_windows` and clarified runtime `-o` Hydra overrides without editing YAML; noted `SAMAV_MLFLOW_TRACKING_URI` default in `configs/tracking/mlflow.yaml` and local-CLI-only scope of `SAMAV_SKIP_CLOUD` (`src/samav/config/loader.py:161`, absent from `.env.example` and `infra/control-plane/docker-compose.yml`); documented the Page 8 casing difference (`app.py:19` vs. `08_baseline_normalization.py:204`). |
+
+Verified heading order, review table statuses, and `git status -s` (`docs/Doc-P1-S10.md` and `.sdlc/doc_review/P1-S10.md` updated; no code or tests changed). Ready for `/feature doc-rework-verify P1-S10`.
+
+STATUS: EXIT 0 (99.7s)

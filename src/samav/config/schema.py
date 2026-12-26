@@ -49,6 +49,7 @@ MODALITY_ALLOWED_ENCODERS: Final[dict[EmbeddingModality, frozenset[EncoderName]]
 BANDPASS_SUPPORTED_ENCODERS: Final[frozenset[EncoderName]] = frozenset({"normwear2"})
 PoolingMode = Literal["mean"]
 ChannelNormMode = Literal["zscore", "none"]
+FoldCalibrationSubset = Literal["all_train", "low_arousal_or_neutral_train"]
 
 HF_COMMIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
 HF_REPO_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
@@ -1116,6 +1117,93 @@ class EmbeddingsConfig(BaseModel):
         return self
 
 
+class ModalityNormalizationConfig(BaseModel):
+    """Per-modality baseline centering and fold-local standardization policy."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    apply_subject_baseline_centering: bool
+    apply_fold_local_zscore: bool
+    fold_calibration_subset: FoldCalibrationSubset
+
+
+class NormalizationConfig(BaseModel):
+    """Per-subject baseline normalization, fold scaling, and security bounds config."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    eeg: ModalityNormalizationConfig
+    ppg: ModalityNormalizationConfig
+    eda: ModalityNormalizationConfig
+    min_calibration_windows: int = Field(ge=2)
+    min_train_windows_per_fold: int = Field(ge=2)
+    min_baselines_per_subject: int = Field(ge=1)
+    zscore_eps: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    max_abs_zscore_output: float = Field(gt=0.0, allow_inf_nan=False)
+    fold_verify_atol: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    min_median_dim_std: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    subject_collapse_std_eps: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    normalized_subdir: str
+    synthetic_normalized_subdir: str
+    mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    max_parquet_bytes: int = Field(ge=1024)
+    max_manifest_bytes: int = Field(ge=1024)
+    max_split_parquet_bytes: int = Field(ge=1024)
+    max_audit_json_bytes: int = Field(ge=1024)
+    max_windows: int = Field(ge=1)
+    lock_timeout_seconds: int = Field(ge=1)
+    stale_lock_ttl_seconds: int = Field(ge=1)
+    dvc_status_timeout_seconds: int = Field(ge=1)
+    ui_cache_entries: int = Field(ge=1, le=256)
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "NormalizationConfig":
+        """Enforce calibration bounds, lock TTL ordering, and distinct safe relative paths."""
+        if self.min_calibration_windows < self.min_train_windows_per_fold:
+            msg = (
+                f"min_calibration_windows ({self.min_calibration_windows}) must be >= "
+                f"min_train_windows_per_fold ({self.min_train_windows_per_fold})"
+            )
+            raise ValueError(msg)
+        if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
+            msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
+            raise ValueError(msg)
+
+        norm_dir = _validate_safe_rel_posix_path(
+            self.normalized_subdir,
+            field_name="normalized_subdir",
+        )
+        synth_dir = _validate_safe_rel_posix_path(
+            self.synthetic_normalized_subdir,
+            field_name="synthetic_normalized_subdir",
+        )
+        if norm_dir == synth_dir:
+            msg = "synthetic_normalized_subdir must differ from normalized_subdir"
+            raise ValueError(msg)
+        return self
+
+    def for_modality(self, modality: Modality) -> ModalityNormalizationConfig:
+        """Return normalization policy for the requested physiological modality."""
+        if modality == "eeg":
+            return self.eeg
+        if modality == "ppg":
+            return self.ppg
+        if modality == "eda":
+            return self.eda
+        msg = f"Unsupported modality for normalization: {modality!r}"
+        raise ValueError(msg)
+
+
 class SamavConfig(BaseModel):
     """Root validated runtime configuration for SAMAV."""
 
@@ -1139,3 +1227,4 @@ class SamavConfig(BaseModel):
     baselines: BaselinesConfig | None = None
     compute: ComputeConfig | None = None
     embeddings: EmbeddingsConfig | None = None
+    normalization: NormalizationConfig | None = None

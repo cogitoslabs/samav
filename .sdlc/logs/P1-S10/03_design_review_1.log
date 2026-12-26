@@ -1,0 +1,21 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S10"
+
+--- OUTPUT ---
+I reviewed the P1-S10 design and found three medium and four low issues. The verdict is **Needs changes**. The review is in [P1-S10.md](file:///E:/dev/samav/.sdlc/design_review/P1-S10.md).
+
+I checked the spec against the live code. The helper names and signatures it cites all exist. `arousal_bin` is binary, so the calm-subset rule is valid. I didn't run anything.
+
+**Medium (must fix before build):**
+- **D-1:** The pipeline verifies staged files before `normalization_audit.json` exists. Gate 1 needs that file, so the check can't work as written. The spec has to say how the candidate audit report is built and passed to the verifier.
+- **D-2:** Promoting the output files one by one isn't atomic. A reader such as Page 8, or a crash in between, can see new and old files mixed. The fix is to invalidate the audit first, promote the data files, and write the audit last.
+- **D-3:** The spec doesn't say how the processed, splits and embeddings directories resolve for `--synthetic` and the directory overrides. The CI smoke step depends on this.
+
+**Low (D-4 to D-7):**
+- The `1e-6` std clamp can produce extreme z-scores on constant dimensions.
+- `.norm.lock` and `.staging_*` files sit inside a DVC-tracked output directory.
+- Using unlabeled test-subject baselines for EEG centering should be recorded as a deliberate decision.
+- The spec doesn't say which path goes to `check_dvc_status()`.
+
+Next step is `/feature design-rework P1-S10`.
+
+STATUS: EXIT 0 (100.8s)

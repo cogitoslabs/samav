@@ -1,0 +1,30 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-rework-verify P1-S10"
+
+--- OUTPUT ---
+Updated [P1-S10.md](file:///E:/dev/samav/.sdlc/build_review/P1-S10.md) after verifying rework commit `6ff961e` (`git diff ebb7864..6ff961e`), live code, [dvc.lock](file:///E:/dev/samav/dvc.lock), real DEAP audit files, and [test_results/P1-S10.md](file:///E:/dev/samav/.sdlc/test_results/P1-S10.md) (`08b_retest`: ruff format/lint, mypy, and `316 passed, 3 skipped, 1 warning` green).
+
+### Verification Summary
+
+- **Closed (`9`):**
+  - **`B-1`:** Gate 1 cross-checks `n_subjects`, `n_windows`, `n_baselines`, and `n_fold_stats_rows` in [verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py#L686-L698); Gate 2 computes `clamped_dim_count` directly from `fs_std_mat` ([verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py#L778)); Gate 4 cross-checks `fold_scale_summaries` and `suppression` ([verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py#L861-L1037)). Covered in [test_normalization_verifier.py](file:///E:/dev/samav/tests/test_normalization_verifier.py).
+  - **`B-2`:** Page 8 refuses symlinked dirs/audits up front and only shows the empty-state `st.info(...)` when errors indicate `"not normalized"`/`"not found"`, rendering `st.error(...)` otherwise ([08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L342-L401)). Covered in [test_ui_normalization.py](file:///E:/dev/samav/tests/test_ui_normalization.py).
+  - **`B-3`:** `run_normalization_pipeline()` raises `NormalizationError` on `dry_run=True` directing callers to `plan_normalization_dry_run()` ([pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py#L650-L655)).
+  - **`B-4`:** Extracted shared `resolve_normalization_dirs()` ([pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py#L159-L226), reused by [norm.py](file:///E:/dev/samav/src/samav/cli/norm.py#L192)) and `validate_upstream_embedding_audit()` ([verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py#L228-L296), enforcing `embedding_dim` in both pipeline and verifier); decomposed `evaluate_normalization()` (`498 -> 152` lines), `run_normalization_pipeline()` (`331 -> 149` lines), and `norm_verify_cmd()` (`164 -> 119` lines).
+  - **`B-5`:** Gate 2 guards `if np.any(std64 <= 0.0): continue`, casts `target_mat64` once before the loop with `_max_abs_zscore_chunked()`, and aligns both [fold_scaler.py](file:///E:/dev/samav/src/samav/normalization/fold_scaler.py#L349) and [verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py#L778) to `<= np.float32(zscore_eps)`.
+  - **`B-6`:** `_refuse_symlink_targets(outputs.target_files)` runs immediately after lock acquisition before `outputs.audit.is_file()` ([pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py#L696)), and `max_windows` is enforced immediately upon loading `manifest.parquet` ([pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py#L254-L262)).
+  - **`B-7`:** `_is_strict_int` guards added across [centroid.py](file:///E:/dev/samav/src/samav/normalization/centroid.py) and [fold_scaler.py](file:///E:/dev/samav/src/samav/normalization/fold_scaler.py); `select_fold_calibration_window_ids()` enforces `min_calibration_windows >= min_train_windows_per_fold`; `compute_fold_stats()` checks `_assert_no_audit_columns()` unconditionally, validates split roles, rejects duplicate train `window_id`s, and rejects non-finite/`bool` `zscore_eps`; `extract_fold_zscore_params()` rejects float `fold_id`.
+  - **`B-8`:** `_is_embeddings_group_override()` strips `"+~ "` prefixes and whitespace ([norm.py](file:///E:/dev/samav/src/samav/cli/norm.py#L60-L62)); both [norm.py](file:///E:/dev/samav/src/samav/cli/norm.py#L469-L476) and [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L289-L291) report already-promoted targets on partial multi-modality failure.
+  - **`B-9`:** Decoupled `norm_last_mode` from `norm_last_context`, switched `"Zero fold leakage"` KPI to `gate4_passed`, removed `st.stop()` before the fold-scale table ([08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py)), guarded null manifest columns in [normalization_helpers.py](file:///E:/dev/samav/src/samav/ui/normalization_helpers.py#L211-L215), and added `test_page8_apptest_populated_corrupt_and_context_switch` in [test_ui_normalization.py](file:///E:/dev/samav/tests/test_ui_normalization.py).
+
+- **Open (`1`):**
+  - **`B-10`:** `B-10a` (`allow_inf_nan=False` on all 5 float fields in `NormalizationConfig`, [schema.py](file:///E:/dev/samav/src/samav/config/schema.py#L1151-L1155)) is fixed, but `B-10b` remains missing: `dvc.lock` has no `normalize_deap` entry, and both real DEAP audits ([eeg/luna](file:///E:/dev/samav/data/normalized/deap/eeg/luna/normalization_audit.json), [ppg/normwear2](file:///E:/dev/samav/data/normalized/deap/ppg/normwear2/normalization_audit.json)) still record `"dvc_status": "skipped"` and `"mlflow_run_id": null`.
+
+### Non-Blocking Notes
+- `resolve_normalization_dirs()` ([pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py#L217-L225)) and [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L342) call `.is_symlink()` on directory paths that were already `.resolve()`d (making the directory symlink check a no-op; file-level symlink checks on un-resolved target files work as expected).
+- `test_page8_apptest_populated_corrupt_and_context_switch` executes the PCA `alt=` chart code path without exception, though it only explicitly asserts `len(at.metric) == 5` and `len(at.dataframe) == 1`.
+
+**Counts:** `9` `closed`, `1` `open`
+
+**Verdict:** Open items remain
+
+STATUS: EXIT 0 (149.8s)

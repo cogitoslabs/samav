@@ -106,7 +106,7 @@ module = ["mlflow", "mlflow.*"]
 ignore_missing_imports = true
 
 [[tool.mypy.overrides]]
-module = ["pyarrow", "pyarrow.*", "sklearn", "sklearn.*", "streamlit", "streamlit.*", "plotly", "plotly.*", "moto", "moto.*", "mne", "mne.*", "pyriemann", "pyriemann.*", "neurokit2", "neurokit2.*", "lightgbm", "lightgbm.*", "torch", "torch.*", "pytorch_lightning", "pytorch_lightning.*", "lightning", "lightning.*", "braindecode", "braindecode.*", "huggingface_hub", "huggingface_hub.*", "safetensors", "safetensors.*", "scipy", "scipy.*", "sky", "sky.*", "yaml", "yaml.*"]
+module = ["pyarrow", "pyarrow.*", "pandas", "pandas.*", "sklearn", "sklearn.*", "streamlit", "streamlit.*", "plotly", "plotly.*", "moto", "moto.*", "mne", "mne.*", "pyriemann", "pyriemann.*", "neurokit2", "neurokit2.*", "lightgbm", "lightgbm.*", "torch", "torch.*", "pytorch_lightning", "pytorch_lightning.*", "lightning", "lightning.*", "braindecode", "braindecode.*", "huggingface_hub", "huggingface_hub.*", "safetensors", "safetensors.*", "scipy", "scipy.*", "sky", "sky.*", "yaml", "yaml.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

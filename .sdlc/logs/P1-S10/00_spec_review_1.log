@@ -1,0 +1,54 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S10"
+
+--- OUTPUT ---
+Completed the specification review for **P1-S10 (Per-Subject Baseline Normalization)** against the live codebase (`P1-S01`–`P1-S09`), [coding-standards.md](file:///E:/dev/samav/.specs/coding-standards.md), [Phase 1 Implementation Plan.md](file:///E:/dev/samav/.specs/Phase%201%20Implementation%20Plan.md), and [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) (leaving [P1-S10.md](file:///E:/dev/samav/.specs/features/backlog/P1-S10.md) and [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) untouched).
+
+- **Revised Functional Spec:** [FS-P1-S10.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S10.md)
+- **Spec Review Log:** [P1-S10.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S10.md)
+- **Final Verdict:** **`Paused — human review and approval required`** (2 items marked `decision deferred to human`)
+
+---
+
+### 1. Decisions Deferred to Human Approval (Pipeline Gate)
+
+Recorded in [FS-P1-S10.md §1.1](file:///E:/dev/samav/.specs/features/FS/FS-P1-S10.md#L48-L82) and [P1-S10.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S10.md):
+
+1. **`SPEC-1` (`high`) — Peripheral Fold-Local Calibration Subset (`fold_calibration_subset`):**
+   - **Contention:** [Solution Specificaiton.md §3.2](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md#L219-L220) prescribes normalizing $30\text{ s}$ PPG/EDA embeddings *"strictly using fold-local **low-arousal/neutral calibration windows** during offline training"*, whereas raw [P1-S10.md FR-2](file:///E:/dev/samav/.specs/features/backlog/P1-S10.md#L145-L149) fits $(\mu_{p,f}, \sigma_{p,f})$ across **all** `role == "train"` windows unfiltered by arousal/neutrality (matching `P1-S06` `StandardScaler`).
+   - **Please choose default for `configs/normalization/default.yaml`:**
+     - **Option 1A (`"all_train"`):** Unsupervised/label-free across all `role == "train"` windows; maximum sample size and zero empty-subset risk.
+     - **Option 1B (`"low_arousal_or_neutral_train"`):** Fits strictly on `role == "train"` windows with `arousal_bin == 0 or is_neutral_arousal == True` (with a small-fold fallback warning guard), aligning directly with Solution Spec §3.2 and Phase 4 Day-0 calm resting calibration.
+
+2. **`SPEC-2` (`high`) — Post-Centering Fold-Local Z-Score for EEG & Per-Modality Artifact Matrix:**
+   - **Contention:** Raw [P1-S10.md](file:///E:/dev/samav/.specs/features/backlog/P1-S10.md#L58) describes `fold_local_zscore` as *"Default for PPG; Optional Post-Centering for EEG"* and assumes `fold_stats.parquet` exists unconditionally in FR-3 Gates 2/4 and DoD #2, but omits an `eeg_post_centering_zscore` toggle in `NormalizationConfig` (§2.2).
+   - **Please confirm:**
+     - **(i)** Should `eeg_post_centering_zscore` default to **`False`** (pure pre-trial centroid subtraction only) or **`True`** (centroid subtraction + `train`-only fold z-score so EEG and PPG enter `P1-S11` Teacher fusion on matched unit-variance scales)?
+     - **(ii)** Should `fold_stats.parquet` **always** be materialized for both EEG and PPG (**Option 2A**, recommended so Page 8 and `P1-S11` ablations always have fold stats) or omitted when `fold_local_zscore` is inactive (**Option 2B**)?
+
+---
+
+### 2. Gaps Resolved Directly in `FS-P1-S10.md` (`SPEC-3` – `SPEC-9`)
+
+- **`SPEC-3` (`high`) — Live Upstream Provenance Contract Alignment & `P1-S13` Extensibility:** Replaced non-existent `embedding_config_hash` and scalar `split_sha256` with live fields `encoder_config_hash`, `window_ids_sha256` ([base.py](file:///E:/dev/samav/src/samav/embeddings/base.py#L140-L155)), `window_embeddings_sha256`, `baseline_embeddings_sha256`, and `split_sha256_by_protocol: dict[SplitProtocol, str]` ([schemas.py](file:///E:/dev/samav/src/samav/splits/schemas.py#L96-L115)); enforced upstream `passed == True` + `assert_no_leakage()`; and typed `modality: Literal["eeg", "ppg", "eda"]` for `P1-S13` reuse.
+- **`SPEC-4` (`high`) — Exact Statistical & Suppression Math:** Locked `ddof=0` (`float64 -> float32`) population `mean`/`std` so `fold_scaler.py` and Gate 4 never diverge on small synthetic folds; defined window-weighted ANOVA `ISVR` ($\in [0, 1]$) with zero-variance guards; removed `>= 0` constraint on `isvr_reduction_pct` (preventing `ValidationError` on uncorrelated `mock` noise); and defined Gate 3/5 and `SubjectSuppressionMetrics` behavior when `centroid_applied == False`.
+- **`SPEC-5` (`high`) — PyArrow Schemas & Type-Preserving `apply_fold_zscore()`:** Disambiguated `n_train_windows: int64` and `fold_id: int32` (matching `SPLIT_ARROW_SCHEMA`), added `extract_fold_zscore_params()`, and specified `apply_fold_zscore()` for both `pyarrow.Table` and `pandas.DataFrame` with guard clauses raising `NormalizationError`.
+- **`SPEC-6` (`med`) — DVC Multi-Out Isolation, MLflow `MAX_RUN_PARAMS`, & CLI Flag Parity:** Scoped `normalize_deap` `outs:` in [dvc.yaml](file:///E:/dev/samav/dvc.yaml) to `[data/normalized/deap/eeg/luna, data/normalized/deap/ppg/normwear2]` (avoiding parent-directory collisions with `eeg/reve` and `P1-S13` `eda/edamame`), kept `NormalizationConfig` within the live `193 / 256` `MAX_RUN_PARAMS` budget ([mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py#L34)), and added `--dry-run`, `--strict-full`, path overrides, and cache-hit idempotency to `samav norm`.
+- **`SPEC-7` (`med`) — Security Bounds, Symlink Guards & Atomic Staging:** Specified all file-size/window/lock bounds, symlink and path-traversal rejection, exact subject-set equality ($S_{\text{win}} == S_{\text{base}}$), and `.staging_*` verification prior to `os.replace()` under `.norm.lock`.
+- **`SPEC-8` (`med`) — Layer Boundary Isolation:** Isolated `sklearn.decomposition.PCA` strictly to `src/samav/ui/normalization_helpers.py`, keeping `src/samav/normalization/schemas.py` pure Pydantic v2 and `src/samav/normalization/*.py` free of `torch`, `scipy`, `sklearn`, `hydra`, `boto3`, `mlflow`, `streamlit`, `plotly`, and `typer` in [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py).
+- **`SPEC-9` (`low`) — Workbench Page 8 Parity:** Added `arousal_bin` and `valence_bin` PCA coloring alongside `subject_id` and `quadrant`, specified the fold-standardized PCA comparison view when `centroid_applied == False`, enforced `lstat()` `StatToken` cache invalidation, and namespaced session state under `norm_*`.
+
+---
+
+### 3. Proposed Enhancements to `Solution Specificaiton.md` (Logged Only — No Changes Made)
+
+Based on implementation learnings from `P1-S01` through `P1-S09`, the following updates to [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) are logged for human review and approval:
+
+1. **Hybrid Ephemeral GPU Compute & Credential-Free `RunBundle` Pattern (§5 & §6.2):** Document the 3-backend compute layer implemented in `P1-S07`–`P1-S09` (**Colab Pro** T4/L4/A100 with read-only `$SAMAV_COLAB_CACHE_RO` Drive cache + **AWS Spot** SkyPilot + **Local**) and the post-teardown `RunBundle` replay pattern that keeps AWS/MLflow credentials off ephemeral GPU workers.
+2. **Foundation Model Supply-Chain Invariant (§5 & §6.1):** Codify the `P1-S08`/`P1-S09` rule requiring 40-char commit-SHA pinning, `safetensors`-only weight loading into audited pure-PyTorch/`braindecode` backbones, CI AST bans on `trust_remote_code=True` and `weights_only=False`, and lazy `[gpu]` imports so CPU CI runs torch-free.
+3. **Valid-Patch Temporal Mean Pooling Clarification (§3.4):** Update [Solution Specificaiton.md §3.4](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md#L235) (*"Short $4\text{ s}$ EEG embeddings are mean- and standard-deviation pooled"*) to reflect the implemented `P1-S08`/`P1-S09` contract: full $30\text{ s}$ windows and $3\text{ s}$ baselines are encoded natively via sub-second patch tokens (`LUNA` $40$-sample, `REVE` $200$-sample, `NormWear-2` $16$-sample) and valid-patch `mean`-pooled into identical dimension $D$ for direct centroid subtraction.
+4. **Peripheral $3\text{ s}$ Baseline Encoding & Calibration Rule Alignment (§3.2):** Note in [Solution Specificaiton.md §3.2](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md#L217-L220) that patch-tokenized `NormWear-2` ($0.25\text{ s}$ patches @ $64\text{ Hz}$) *can* encode $3\text{ s}$ pre-trial PPG baselines ($12$ patches) for optional resting-centroid ablations, and align the §3.2 fold-local peripheral calibration wording with whichever option you approve for `SPEC-1` above.
+5. **SAMAV Streamlit Workbench, `--synthetic` CI Spine & Day-0 Terraform Timing (§5 & §6.2):** Add the multi-page **SAMAV Workbench** (`streamlit` + `plotly`) and isolated 4-subject `--synthetic` CI verification spine to §5/§6.1, and update **Terraform (`>= 1.15.0`)** in §5 from `Phase 3 (R3.3)` to `Phase 1 (R1.1)` (matching live `infra/` stacks shipped in `P1-S02`).
+
+Please review and share your decisions on **`SPEC-1`**, **`SPEC-2`**, and whether you would like any of the **Solution Specification** enhancements applied.
+
+STATUS: EXIT 0 (433.7s)
