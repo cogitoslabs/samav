@@ -1,0 +1,20 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S11"
+
+--- OUTPUT ---
+Created [Doc-P1-S11.md](file:///E:/dev/samav/docs/Doc-P1-S11.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L15) to mark `P1-S11` as `Docs Completed` (`2026-12-28`).
+
+### Summary of Changes
+- **[Doc-P1-S11.md](file:///E:/dev/samav/docs/Doc-P1-S11.md)** — Task-first user documentation verified against live source ([teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py), [job_spec.py](file:///E:/dev/samav/src/samav/teacher/job_spec.py), [schemas.py](file:///E:/dev/samav/src/samav/teacher/schemas.py), [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py), [pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py), [verifier.py](file:///E:/dev/samav/src/samav/teacher/verifier.py), [_safetensors_io.py](file:///E:/dev/samav/src/samav/teacher/_safetensors_io.py), [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py), [teacher_helpers.py](file:///E:/dev/samav/src/samav/ui/teacher_helpers.py), [dvc.yaml](file:///E:/dev/samav/dvc.yaml), [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml), and `configs/teacher/*.yaml`):
+  - **Overview:** plain-language glossary and single compact mode/backend comparison table (`multimodal`, `eeg_only`, `local`, `colab`, `aws_spot`, plus reserved `P1-S13` `full_multimodal`).
+  - **Initial Setup:** offline CPU quick path, OS/WSL2 venv isolation, and `Manual One-Time Settings` table.
+  - **Workflows:** offline synthetic smoke test, real DEAP local PyTorch + encoder ablations, remote Colab Pro CLI / `--export-notebook` / AWS Spot (with `--dry-run` first), MLflow (`Terminal 1`/`Terminal 2`) & split `dvc.yaml` stages.
+  - **Workbench UI (Page 9):** launch command, `teacher_*` sidebar controls & defaults, KPI row, dual-checkpoint vs. `P1-S06` classical chart, per-fold curves, `lstat()`-cached 2D PCA (`fold_id=0` default vs. `pooled_test`), and CLI-only capabilities.
+  - **Common Operations, Troubleshooting & Appendix:** day-2 commands, symptom → cause → fix table, config profiles (`22` flat fields; `128 MiB` GPU `max_bundle_bytes`), Parquet/checkpoint schemas, exact `teacher_*` MLflow/`RunBundle` params, exact env vars, CLI flags/exit codes, link to [P1-S11.md](file:///E:/dev/samav/.sdlc/test_results/P1-S11.md), and deferred scope.
+- **[changes.md](file:///E:/dev/samav/.guidelines/changes.md#L15)** — Set `P1-S11` status to `Docs Completed` (`2026-12-28`).
+
+### Verification Note
+- No code, config, or test files were modified. The linked test report ([P1-S11.md](file:///E:/dev/samav/.sdlc/test_results/P1-S11.md)) documents `27/27` passing checks (`334 passed, 4 skipped` in CPU CI; `torch`/`safetensors` real DEAP run requires `--extra gpu`).
+
+Next step: run `/feature doc-review P1-S11` when ready (or ask if you want any section adjusted).
+
+STATUS: EXIT 0 (106.9s)
