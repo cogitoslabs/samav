@@ -9,6 +9,7 @@ defaults:
   - compute: colab_gpu
   - embeddings: eeg_luna
   - normalization: default
+  - teacher: default
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}

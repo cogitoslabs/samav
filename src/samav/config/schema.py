@@ -50,6 +50,11 @@ BANDPASS_SUPPORTED_ENCODERS: Final[frozenset[EncoderName]] = frozenset({"normwea
 PoolingMode = Literal["mean"]
 ChannelNormMode = Literal["zscore", "none"]
 FoldCalibrationSubset = Literal["all_train", "low_arousal_or_neutral_train"]
+TeacherMode = Literal["multimodal", "eeg_only"]
+TeacherTrainerName = Literal["torch", "mock"]
+CheckpointType = Literal["vk", "final"]
+TeacherModelName = Literal["multimodal_teacher", "eeg_only_teacher"]
+TeacherLatentRole = Literal["train", "val", "test"]
 
 HF_COMMIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
 HF_REPO_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
@@ -702,7 +707,7 @@ class ComputeConfig(BaseModel):
     matmul_size: int = Field(ge=256, le=8192)
     compute_subdir: str
     mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
-    max_bundle_bytes: int = Field(ge=1024, le=104_857_600)
+    max_bundle_bytes: int = Field(ge=1024, le=268_435_456)
     max_report_bytes: int = Field(ge=1024, le=10_485_760)
     max_tar_members: int = Field(ge=1, le=16384)
     max_queued_bundles: int = Field(ge=1, le=1024)
@@ -1204,6 +1209,86 @@ class NormalizationConfig(BaseModel):
         raise ValueError(msg)
 
 
+class TeacherConfig(BaseModel):
+    """Multimodal and EEG-only teacher architecture, optimization, and security bounds config."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    mode: TeacherMode
+    modalities: Annotated[
+        tuple[Modality, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    latent_dim: int = Field(ge=4, le=1024)
+    proj_dim: int = Field(ge=4, le=1024)
+    dropout: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
+    lr: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    weight_decay: float = Field(ge=0.0, le=10.0, allow_inf_nan=False)
+    batch_size: int = Field(ge=1, le=4096)
+    max_epochs: int = Field(ge=1, le=500)
+    grad_clip_norm: float = Field(gt=0.0, le=100.0, allow_inf_nan=False)
+    label_smoothing: float = Field(ge=0.0, le=0.2, allow_inf_nan=False)
+    pos_weight_max: float = Field(ge=1.0, le=100.0, allow_inf_nan=False)
+    pred_threshold: float = Field(gt=0.0, lt=1.0, allow_inf_nan=False)
+    anti_collapse_min_median_std: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    max_param_count: int = Field(ge=16, le=5_000_000)
+    teacher_subdir: str
+    synthetic_teacher_subdir: str
+    mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    max_parquet_bytes: int = Field(ge=1024)
+    max_checkpoint_bytes: int = Field(ge=1024)
+    max_audit_json_bytes: int = Field(ge=1024)
+    ui_cache_entries: int = Field(ge=1, le=256)
+
+    @property
+    def model_name(self) -> TeacherModelName:
+        """Return canonical model_name aligned with P1-S06/P1-S12 OOF schemas."""
+        return "multimodal_teacher" if self.mode == "multimodal" else "eeg_only_teacher"
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "TeacherConfig":
+        """Enforce R1.2 mode-modality pairs and distinct safe relative subdirectories."""
+        if "eda" in self.modalities:
+            msg = (
+                "EDA modality is reserved for P1-S13 (mode='full_multimodal'); "
+                "R1.2 supports 'eeg' and 'ppg' only."
+            )
+            raise ValueError(msg)
+        if not self.modalities:
+            msg = "modalities must be non-empty"
+            raise ValueError(msg)
+        if len(set(self.modalities)) != len(self.modalities):
+            msg = "modalities must be unique"
+            raise ValueError(msg)
+        if self.mode == "eeg_only" and self.modalities != ("eeg",):
+            msg = f"mode='eeg_only' requires modalities=('eeg',), got {self.modalities!r}"
+            raise ValueError(msg)
+        if self.mode == "multimodal" and self.modalities != ("eeg", "ppg"):
+            msg = (
+                "mode='multimodal' requires canonical modalities=('eeg', 'ppg'), "
+                f"got {self.modalities!r}"
+            )
+            raise ValueError(msg)
+
+        teacher_norm = _validate_safe_rel_posix_path(
+            self.teacher_subdir,
+            field_name="teacher_subdir",
+        )
+        synth_norm = _validate_safe_rel_posix_path(
+            self.synthetic_teacher_subdir,
+            field_name="synthetic_teacher_subdir",
+        )
+        if teacher_norm == synth_norm:
+            msg = "synthetic_teacher_subdir must differ from teacher_subdir"
+            raise ValueError(msg)
+        return self
+
+
 class SamavConfig(BaseModel):
     """Root validated runtime configuration for SAMAV."""
 
@@ -1228,3 +1313,4 @@ class SamavConfig(BaseModel):
     compute: ComputeConfig | None = None
     embeddings: EmbeddingsConfig | None = None
     normalization: NormalizationConfig | None = None
+    teacher: TeacherConfig | None = None

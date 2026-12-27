@@ -63,3 +63,7 @@ class EmbeddingError(SamavError):
 
 class NormalizationError(SamavError):
     """Raised when per-subject baseline normalization or verification fails."""
+
+
+class TeacherError(SamavError):
+    """Raised when multimodal/EEG-only teacher training, loading, or verification fails."""

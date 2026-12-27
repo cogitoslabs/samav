@@ -27,6 +27,7 @@ REQUIRED_GITIGNORE_PATTERNS = {
     "data/compute/",
     "data/embeddings/",
     "data/normalized/",
+    "data/teacher/",
     "data/synthetic/",
     "*.npy",
     "*.zip",
@@ -34,6 +35,7 @@ REQUIRED_GITIGNORE_PATTERNS = {
     "!data/**/*.dvc",
     "*.pt",
     "*.onnx",
+    "*.safetensors",
     "mlruns/",
     "outputs/",
     "multirun/",
@@ -82,6 +84,7 @@ REQUIRED_DOCKERIGNORE_PATTERNS = {
     "*.pkl",
     "*.pt",
     "*.onnx",
+    "*.safetensors",
 }
 
 
@@ -199,10 +202,12 @@ def test_gitignore_sandbox_blocks_biosignals_artifacts_and_secrets(tmp_path: Pat
         "data/compute/gpu_smoke_report.json",
         "data/embeddings/deap/eeg/luna/embedding_audit.json",
         "data/normalized/deap/eeg/luna/normalization_audit.json",
+        "data/teacher/deap/multimodal/teacher_audit.json",
         "data/synthetic/processed/deap/manifest.parquet",
         "data_preprocessed_python.zip",
         "model.pt",
         "model.onnx",
+        "best_val.safetensors",
         ".env",
         "infra/control-plane/.env",
         "id.pem",

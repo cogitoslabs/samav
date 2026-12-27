@@ -1,0 +1,23 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S11"
+
+--- OUTPUT ---
+Checking D-5 (per-file figure), D-6, D-7, D-8a/c details.
+**Design verified — ready for build.** All 9 design-review items for P1-S11 are closed and none are open.
+
+`TS-P1-S11.md` is untracked, so there was no `git diff` to read. I checked the fixes by grepping the TS directly.
+
+| ID | Fix in the TS |
+| :--- | :--- |
+| D-1 | `pipeline_lock` call now passes `warnings=lock_warnings`, merged into the audit report's warnings. A stale-lock recovery test with `TeacherError` is listed. |
+| D-2 | `evaluate_teacher_dir()` takes an in-memory candidate report and a `TeacherArtifactPaths` map. `verify_teacher()` is a thin wrapper over it. |
+| D-3 | The audit JSON is written last as the commit marker. A missing audit means "not trained", and the rollback is specified. |
+| D-4 | `--trainer mock` adds `latent_dim=32`, `proj_dim=32` and `max_epochs=6`. CI runtime is bounded at under 10 s. |
+| D-5 | The affected compute and Colab test files are listed, and the 256 MiB archive cap is stated. The 30-checkpoint figure is reconciled as a per-mode total. |
+| D-6 | The row-count definition is stated, and a test pins the worked margin of 71.19 MiB against 128 MiB. |
+| D-7 | The `pickle` ban is an AST check. The text scan covers only `torch.load`, `torch.save` and `weights_only=False`. |
+| D-8 | Gate 5 replays the sequential `vk_epoch` scan. `y_prob` is computed in float64, and the HALV definition is cited. |
+| D-9 | Staging directories are removed in `finally`, the lock is released, and `dvc.yaml` declares only the artifacts. |
+
+I updated [P1-S11.md](file:///E:/dev/samav/.sdlc/design_review/P1-S11.md): every row's action status is now `closed`, and the verdict is replaced.
+
+STATUS: EXIT 0 (60.3s)

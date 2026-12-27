@@ -1,0 +1,33 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test P1-S11"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Waiting for the targeted teacher and boundary test suite (`task-30`) to finish before adding gap tests and running the full quality gate.
+Still waiting for `task-30` to complete before adding the targeted gap tests and running the full quality gate.
+Waiting for `mypy` (`task-60`) to finish before running the full `pytest` suite and smoke checks.
+Running the full `pytest` suite (`task-64`) and offline DVC/CLI smoke checks (`task-65`) in parallel. Waiting for completion notifications before writing `.sdlc/test_results/P1-S11.md`.
+Offline DVC and CLI smoke checks (`task-65`) all passed (`dag=0 list=0 s1..s12=0`). Waiting for the full `pytest` suite (`task-64`) to finish before writing `.sdlc/test_results/P1-S11.md`.
+Fixed the `cfg_colab_no_gdrive` override in `tests/test_teacher_pipeline.py` (passing `compute.gdrive_cache_dir=null` since `configs/compute/colab_gpu.yaml` sets a default path). Waiting for `task-77` (`ruff`, `mypy`, and the re-run of `test_job_spec_run_bundle_sync_and_cli_mode_all`) to finish.
+Completed the P1-S11 test audit, filled offline test gaps, verified the quality gate and offline DVC/CLI smoke chain, and recorded results in [P1-S11.md](file:///E:/dev/samav/.sdlc/test_results/P1-S11.md) (`26/26 pass`, `0 fail`).
+
+### Summary
+- **Lint / Format / Types:** `uv run ruff format --check .` (`157 files already formatted`), `uv run ruff check .` (`All checks passed!`), and `uv run mypy` (`Success: no issues found in 156 source files`) all exited `0`.
+- **Full `pytest` & Targeted Fix:**
+  - Full `uv run pytest`: `332 passed, 4 skipped, 1 warning, 1 initial failure` in `845.29s (0:14:05)`.
+  - Fixed the sole failure in [test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py#L646-L651): `cfg_colab_no_gdrive` omitted `"compute.gdrive_cache_dir=null"` (whereas `configs/compute/colab_gpu.yaml` sets a default path). Re-ran `ruff format --check .`, `ruff check .`, `mypy`, and `uv run pytest tests/test_teacher_pipeline.py -k test_job_spec_run_bundle_sync_and_cli_mode_all -v`: all passed (`1 passed, 8 deselected in 47.51s`, exit `0`).
+  - Zero production code changes were required.
+- **4 Skips:** `test_torch_trainer_and_safetensors_interop` and `test_normwear2_backbone_safetensors_offline` (`torch=False`, `safetensors=False` in this CPU environment), plus 2 pre-existing Windows unprivileged symlink tests.
+- **Offline DVC & CLI Smoke Chain:** All 14 checks passed (`SMOKE_EXITS dag=0 list=0 s1=0 s2=0 s3=0 s4=0 s5=0 s6=0 s7=0 s8=0 s9=0 s10=0 s11=0 s12=0`), including split DVC stages (`train_teacher_deap_multimodal`, `train_teacher_deap_eeg_only`), `--mode all` mock train/verify (`PASS`), and remote `colab`/`aws_spot`/`--export-notebook` dry-runs.
+- **Real DEAP / GPU Note:** `torch=False`, `safetensors=False`, and `data/teacher/deap` does not exist locally, so real DEAP `--trainer torch` training/verification (DoD item 3) requires a `[gpu]` environment with cached real `P1-S10` normalized DEAP embeddings.
+
+### Test Gaps Added
+- [test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py): malformed JSON/non-`F32`/offset-gap/non-finite `.safetensors` rejections; `P1-S06` `OOF_ARROW_SCHEMA` parity (`18` metrics); `teacher.lr` cache-staleness check; `test_uncentered_ppg_raw_embedding_sha_drift_rejected`; remote `synthetic=True`, `compute.gdrive_cache_dir=null`, and over-budget `estimated_latents_bytes` guards; CLI `-o teacher=mock` rejection, local `--dry-run`, and `--mode all --format text` verify.
+- [test_teacher_verifier.py](file:///E:/dev/samav/tests/test_teacher_verifier.py): `split_sha256_by_protocol` and `norm_audit_config_hash` drift; `test_verifier_catches_pooled_collapse_missing_roles_and_oof_bounds` (missing `vk` checkpoint, pooled all-zero `L_T`, missing `train` latents, missing `final` OOF, `y_prob > 1.0`, `y_pred` threshold mismatch).
+- [test_ui_teacher.py](file:///E:/dev/samav/tests/test_ui_teacher.py): `test_page_09_populated_and_missing_torch_warning` (populated `AppTest` render with `5` metrics, namespaced `teacher_*` keys, and clean `--extra gpu` warning).
+
+### Fixture & Network Isolation
+No external APIs or live fixtures were added; all automated tests run 100% offline using seeded synthetic workspaces, `CliRunner`, and `streamlit.testing.v1.AppTest`.
+
+No failing rows remain.
+
+STATUS: EXIT 0 (1282.8s)

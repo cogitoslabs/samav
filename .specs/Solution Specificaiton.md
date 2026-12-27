@@ -143,6 +143,7 @@ SAMAV splits heavy offline training from lightweight, $100\%$ local smartphone e
 
 - **Purpose:** Learn a clean, subject-normalized emotional representation ($L_T$) from paired lab signals (**EEG + PPG + EDA**).
 - **Architecture:** Pairs frozen montage-invariant EEG encoders (**LUNA** or **REVE**) with frozen wearable encoders (**NormWear-2** for cardiac signals and **EDAMAME** for skin conductance). Benchmarked against a classical **MNE-Python** + **pyRiemann** baseline (**rPSD**, **DE**, and Riemannian covariance).
+- **Two Shared Heads & Derived Stress Target:** Trains two binary linear classification heads (`head_valence`, `head_arousal`) on $L_T$—matching Phase 2's shared frozen-head distillation contract—and deterministically derives high-arousal/low-valence stress probability as $P(\text{stress}) = (1 - P(V=1)) \cdot P(A=1)$ at inference. Checkpoints persist strictly in pickle-free `.safetensors` format.
 - **Scope Limit:** Scratch-built graph or state-space networks are excluded to avoid sensor layout rigidity and overfitting on small lab datasets.
 
 #### Component 2: Distilled Wearable Student — On-Device Emotion Estimation ($L_S$)
@@ -297,7 +298,7 @@ SAMAV uses an open-source, portable stack with one clear default and explicit mi
 
 - **Immutable Lineage:** Every dataset, split manifest, and cached embedding shard is versioned in **S3** (**KMS**-encrypted) via **DVC** ($\ge 3.67.1$).
 - **Leak-Free Split Enforcement:** CI runs `assert_no_leakage` on every pull request. Windows from the same recording trial never cross train, validation, and test folds. All scalers fit strictly inside each training fold.
-- **Dual-Checkpoint Reporting ($V_K$ vs. Fixed Final Epoch):** **PyTorch Lightning** evaluates both the validation-selected checkpoint ($V_K$) and the fixed final training epoch on the untouched test split. This prevents test-peeking inflation ($6\text{--}10\%$).
+- **Dual-Checkpoint Reporting ($V_K$ vs. Fixed Final Epoch):** The deterministic **PyTorch** trainer evaluates both the validation-selected checkpoint ($V_K$) and the fixed final training epoch on the untouched test split, persisting pickle-free `.safetensors` checkpoints (`best_val.safetensors` and `final_epoch.safetensors`). This prevents test-peeking inflation ($6\text{--}10\%$).
 - **Pooled Out-of-Fold Statistical Testing:** Under $k=5$ **Bi-Disjoint** splits on DEAP, each fold tests only $\sim 4\%$ of trials. Therefore, Gates 1–3 pool out-of-fold test predictions across all folds before computing **paired subject-level bootstrap $95\%$ CIs**. **LOSO**, **LSO**, and **Bi-Disjoint** metrics are always logged separately alongside **Arousal**, **Valence**, and **Stress**.
 - **Pre-Registration Freeze:** Split manifests, **Hydra** configs, random seeds, SAM cutoffs, and gate thresholds are locked in **MLflow** ($\ge 3.18.0$) before each training cycle.
 
@@ -340,7 +341,7 @@ _Goal: Prove a multimodal Teacher decodes real emotional state accurately on uns
 _Goal: Prove a compact non-EEG Student replicates the Teacher and safely abstains on noise or ambiguity._
 
 - **`R2.1` — Minimal Latent Bridge (Profile 1: PPG Only on DEAP):**
-  - Freeze $L_T$ and Teacher decision heads from Phase 1.
+  - Freeze fold-matched $L_T$, Teacher logits, and Teacher decision heads (`head_valence`, `head_arousal`) from Phase 1 (distilling each fold's Student strictly against that exact fold's frozen Teacher on `train`/`val` windows).
   - Train a compact **BioX-Bridge** Student ($\le 5\text{M}$ params) on DEAP Profile 1 windows using contrastive + **KL** loss.
 - **`R2.2` — Reliability Gating, Heteroscedastic Uncertainty & OOD Guard:**
   - Add per-anchor **BioKD** teacher gating ($w_{\text{gate}, i}$), the heteroscedastic $\sigma^2_{\text{valence}}$ head, validation quantile threshold calibration, and Mahalanobis **OOD** latent checks.

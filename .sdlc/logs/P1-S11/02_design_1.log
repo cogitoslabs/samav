@@ -1,0 +1,16 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S11"
+
+--- OUTPUT ---
+Completed the technical design specification for **P1-S11** against the live codebase, configs, and CI setup.
+
+### Artifacts Updated
+- [TS-P1-S11.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S11.md) — Detailed technical design covering:
+  - **Live-verified contracts & param budget:** Confirmed current `SamavConfig` flattens to `222` params across all embedding presets; `TeacherConfig` adds `22` flat fields (`244` total, `+ 7` flat `teacher_*` `RunBundle` params $= 251 \le \text{MAX\_RUN\_PARAMS} = 256$). Raises `ComputeConfig.max_bundle_bytes` ceiling to `256 MiB` (`128 MiB` in GPU profiles).
+  - **Explicit data & checkpoint contracts:** Non-nullable PyArrow schemas for `oof_predictions.parquet` (aligned with `P1-S06` `OOF_ARROW_SCHEMA`), `teacher_latents.parquet` (active roles `train`/`val`/`test` + logits with string-only dictionary encoding), `training_history.parquet`, and wire-compatible F32 `.safetensors` checkpoints via pure-Python `_safetensors_io.py` + lazy-torch `model.py`/`trainer_torch.py`.
+  - **Orchestration, verification & remote execution:** 4-tree `$SAMAV_COLAB_CACHE_RO` fallback, pre-flight active-latent byte-budget check, staleness-proof cache hits, cross-platform two-step atomic `checkpoints/` directory swap with rollback, 5-gate read-only `verifier.py` (including per-fold + pooled OOF $L_T$ anti-collapse), split `dvc.yaml` stages (`train_teacher_deap_multimodal`, `train_teacher_deap_eeg_only`), `samav teacher train|verify` CLI (`--mode all` & `--export-notebook`), Page 9 (`09_teacher_training.py`), AST/subprocess boundary tests, and offline CI checks.
+- [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L15) — Updated `P1-S11` status to `Design Completed` (`2026-12-27`).
+
+### Next Step
+Run `/feature design-review P1-S11` to review the design or `/feature build P1-S11` to begin implementation.
+
+STATUS: EXIT 0 (287.3s)

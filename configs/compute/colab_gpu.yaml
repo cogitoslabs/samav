@@ -18,7 +18,7 @@ down: true
 matmul_size: 4096
 compute_subdir: compute
 mlflow_experiment_name: samav-compute
-max_bundle_bytes: 52428800
+max_bundle_bytes: 134217728
 max_report_bytes: 1048576
 max_tar_members: 2048
 max_queued_bundles: 256

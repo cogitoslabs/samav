@@ -1,0 +1,52 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S11"
+
+--- OUTPUT ---
+Completed `/feature spec-review P1-S11`.
+
+- **Reviewed Backlog Input (unchanged):** [P1-S11.md](file:///E:/dev/samav/.specs/features/backlog/P1-S11.md)
+- **Revised Functional Spec:** [FS-P1-S11.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S11.md)
+- **Spec Review Log:** [P1-S11.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S11.md)
+- **Final Verdict:** **`Paused — human review and approval required`** (3 items marked `decision deferred to human`)
+
+---
+
+### 1. Decisions Deferred to Human (`decision deferred to human` — Pipeline Paused)
+
+1. **`SPEC-1` (`high` — [FS-P1-S11.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S11.md#L48-L62) OQ-1): `teacher_latents.parquet` Row Scope & Logit Caching (`role == "test"` OOF-Only vs. Active Fold Roles `train + val + test`)**
+   - Raw `P1-S11` emits `teacher_latents.parquet` strictly on `role == "test"` (covering only $20\%$ of DEAP windows across 5-fold `bi_disjoint`), yet specifies `teacher_latents.parquet` as the input to **Phase 2** distillation (which trains the Student on each fold's `role == "train"` / `"val"` windows against that fold's frozen Teacher $L_T$ and logits $P_T$) and **`P1-S16`** linear-probe audits.
+   - **Option 1A:** Keep `role == "test"` OOF-only (`~6 MB`), requiring `--extra gpu` checkpoint re-forwarding in `P1-S16` and Phase 2.
+   - **Option 1B (Recommended):** Include `role in {"train", "val", "test"}` + `logit_valence`, `logit_arousal` (`~28–35 MB` zstd Parquet on 5-fold DEAP) for $100\%$ cache-first Phase 2 distillation and torch-free `P1-S16` linear probes (`role == "test"` filters the exact OOF slice).
+
+2. **`SPEC-2` (`high` — [FS-P1-S11.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S11.md#L64-L74) OQ-2): DVC Lineage for `eeg_only` Teacher & Output Path Keying**
+   - Raw `P1-S11` only declares `data/teacher/deap/multimodal` in `dvc.yaml`. Because live `sync_run_bundle()` ([sync.py](file:///E:/dev/samav/src/samav/compute/sync.py#L401-L409)) rejects undeclared `dvc_targets`, remote Colab/AWS Spot runs for `--mode eeg_only` would fail with `ComputeError`, and `P1-S12` would consume an unversioned `eeg_only` directory.
+   - **Option 2A (Recommended):** Support `--mode multimodal|eeg_only|all` and register both `data/teacher/deap/multimodal` and `data/teacher/deap/eeg_only` in `dvc.yaml` under clean mode-keyed directories.
+   - **Option 2B:** Nest encoder-combo subdirectories (`data/teacher/<dataset>/<mode>/<encoder_combo>/`).
+
+3. **`SPEC-3` (`med` — [FS-P1-S11.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S11.md#L76-L82) OQ-3): Pure PyTorch + `safetensors` vs. `PyTorch Lightning` ([Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md#L300) §6.1 Alignment)**
+   - `Solution Specificaiton.md` §6.1 names **PyTorch Lightning** for dual-checkpoint evaluation, whereas `P1-S11` specifies a pure-PyTorch `trainer_torch.py` loop writing pickle-free `.safetensors` directly.
+   - **Option 3A (Recommended):** Keep pure PyTorch + direct `.safetensors` (zero `.ckpt` pickle surface, $\sim 10\times$ lower per-fold setup overhead across 15–42 cached-tensor folds) and log a §6.1 wording update.
+   - **Option 3B:** Wrap `TeacherFusionNet` in a `LightningModule` with default `.ckpt` disabled and a custom `SafetensorsDualCheckpoint` callback.
+
+---
+
+### 2. Technical Gaps Closed in `FS-P1-S11.md` (`spec revised`)
+
+- **`SPEC-4` (`high` — Live `P1-S10` Provenance & Uncentered PPG Path):** Replaced non-existent `norm_config_hash` with live `NormalizationAuditReport` fields (`config_hash`, `encoder_config_hash`, `window_embeddings_sha256`, `window_ids_sha256`, `split_sha256_by_protocol`), routed `centered_artifacts_emitted == False` modalities (`ppg`/`eda`) to `data/embeddings/<dataset>/<m>/<enc>/window_embeddings.parquet` (plus `dvc.yaml` `deps:`, `aws_spot` `dvc_pull_targets`, and `$SAMAV_COLAB_CACHE_RO` fallback), and enforced `assert_no_leakage()` + `audit_*` column quarantine.
+- **`SPEC-5` (`high` — CPU CI `.safetensors` Availability & Math Rigor):** Added pure-Python/NumPy wire-compatible `_safetensors_io.py` (since `safetensors` is only in `--extra gpu`, uninstalled in CPU CI), exact smoothed `float32` BCE equations, clamped `pos_weight`, single-class `val` AUROC guard (`0.5` + warning), deterministic `(val_auroc_mean, -val_loss, -epoch)` $V_K$ tie-breaking, and protocol-offset modulo fold seeding.
+- **`SPEC-6` (`high` — `P1-S06`/`P1-S12` PyArrow Parity):** Added `"model_name"` (`"multimodal_teacher"` | `"eeg_only_teacher"`) and exact `P1-S06` non-nullable Arrow dtypes (`int64`/`float64`, `zstd`) to `oof_predictions.parquet`, locked PyArrow schemas for `training_history.parquet` and `teacher_latents.parquet`, and kept `src/samav/teacher/` $100\%$ `pandas`-free.
+- **`SPEC-7` (`high` — Remote `MAX_BUNDLE_ARTIFACTS = 64` & MLflow `MAX_RUN_PARAMS = 256`):** Capped `TeacherConfig` at $\le 22$ flat fields (live `SamavConfig` already uses `222 / 256` params), packaged `"checkpoints"` as a single directory entry in `ComputeJobSpec.output_rel_paths` (avoiding 88-file overflow on 32-fold LOSO) while keeping `RunBundle.artifact_rel_paths` file-only, and added `--synthetic` remote guards + isolated `--data-dir` CI dry-runs.
+- **`SPEC-8`–`SPEC-10` (`med`/`low` — Security, Repo Hygiene, Boundaries & UI):** Moved all magic thresholds/byte caps into `TeacherConfig`, added `data/teacher/` and `*.safetensors` to `.gitignore`/`.dockerignore`/[test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py), expanded AST + subprocess torch-free checks across all 8 non-torch modules in [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py), and added CLI path overrides plus Page 9 graceful missing-artifact banners and `lstat()` `StatToken` cache invalidation.
+
+---
+
+### 3. Proposed Solution Specification Enhancements (No Edits Made to [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md))
+
+Logged in [P1-S11.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S11.md#L21-L35) for **Human review and approval**:
+1. **§2.2 & §6.1:** Document the two-head shared Teacher/Student boundary (`head_valence`, `head_arousal`) paired with deterministic derived $P(\text{stress}) = (1 - P(V=1)) \cdot P(A=1)$, plus pickle-free `.safetensors` dual-checkpoint persistence (and optional `PyTorch Lightning` wording generalization if **OQ-3 Option 3A** is approved).
+2. **§2.2 & §7 (`R1.3` $\rightarrow$ `R2.1`):** Explicitly require fold-matched distillation (each fold's Student $L_{S, p, f}$ distills strictly against that same fold's frozen Teacher $(L_{T, p, f}, \text{heads}_{p, f})$ on `role == "train"` / `"val"`).
+3. **§3.2:** Codify the empirical `P1-S08`–`P1-S10` post-centering `all_train` EEG fold-local z-score ($30\text{ s}$-vs-$3\text{ s}$ duration-offset & scale equalization) and `(arousal_bin == 0) | is_neutral_arousal` peripheral calibration predicate (`min_calibration_windows = 32` fallback).
+4. **§2.1, §5 & §6:** Document the implemented **Colab Pro + SkyPilot AWS Spot** hybrid compute layer (`RunBundle` sync), 40-char HF SHA + zero-`trust_remote_code` supply-chain rules, torch-lazy CPU CI boundary tests, and the multi-page **SAMAV Workbench** (`samav ui`).
+
+Please review and confirm your preferred choices on **`SPEC-1` (`Option 1A` vs. `1B`)**, **`SPEC-2` (`Option 2A` vs. `2B`)**, **`SPEC-3` (`Option 3A` vs. `3B`)**, and whether you approve any of the logged **Solution Specification** enhancements.
+
+STATUS: EXIT 0 (580.6s)
