@@ -35,6 +35,7 @@ from samav.teacher._safetensors_io import (
 )
 from samav.teacher.data_loader import (
     check_latents_byte_budget,
+    estimate_local_latents_bytes_from_splits,
     estimate_teacher_latents_bytes,
     resolve_encoders_for_mode,
     resolve_teacher_dirs,
@@ -421,20 +422,20 @@ def test_mock_pipeline_cache_hit_staleness_stale_lock_and_atomic_swap(
     assert report4.cache_hit is False
     assert report4.passed is True
 
-    # 7. Mid-promotion failure leaves teacher_audit.json absent and rolls back checkpoints/
+    # 7. Mid-promotion failure rolls back ALL 5 artifacts, preserving the prior healthy cache
     real_replace = os.replace
 
     def _failing_replace(src: Any, dst: Any) -> None:
-        if Path(dst).name == OOF_FILENAME:
+        if Path(dst) == teacher_dir / OOF_FILENAME and Path(src).name.startswith(".staging_"):
             raise OSError("Simulated mid-promotion disk error")
         real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", _failing_replace)
-    with pytest.raises(TeacherError, match="rolled back"):
+    with pytest.raises(TeacherError, match="rolled back=complete"):
         run_teacher_pipeline(req.model_copy(update={"force": True}))
     monkeypatch.setattr(os, "replace", real_replace)
 
-    assert not (teacher_dir / TEACHER_AUDIT_FILENAME).exists()
+    assert (teacher_dir / TEACHER_AUDIT_FILENAME).is_file()
     assert (
         teacher_dir / CHECKPOINTS_DIRNAME / "loso" / "fold_0" / VK_CHECKPOINT_FILENAME
     ).is_file()
@@ -448,7 +449,10 @@ def test_mock_pipeline_cache_hit_staleness_stale_lock_and_atomic_swap(
         data_dir=synthetic_teacher_workspace,
         teacher_dir=teacher_dir,
     )
-    assert ver_after_fail.passed is False
+    assert ver_after_fail.passed is True
+    assert ver_after_fail.audit_report is not None
+    assert ver_after_fail.audit_report.oof_sha256 == report4.oof_sha256
+    assert not list(teacher_dir.glob(".backup_*"))
 
 
 def test_uncentered_ppg_raw_embedding_sha_drift_rejected(
@@ -904,3 +908,112 @@ def test_dvc_yaml_registers_split_teacher_stages() -> None:
     assert "data/embeddings/deap/ppg/normwear2" in text
     assert "train_teacher_deap_eeg_only:" in text
     assert "data/teacher/deap/eeg_only" in text
+
+
+def test_rework_guards_split_only_estimate_config_dvc_paths_and_strict_labels(
+    synthetic_teacher_workspace: Path,
+    tmp_path: Path,
+) -> None:
+    """Verify B-3 split-only byte estimate, B-6 config-derived DVC paths/overrides, B-9 labels."""
+    cfg = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR))
+    assert cfg.splits and cfg.teacher and cfg.dataset
+
+    # B-3: Missing local splits returns None; corrupt split raises TeacherError (not swallowed)
+    empty_splits = tmp_path / "no_splits"
+    assert (
+        estimate_local_latents_bytes_from_splits(
+            splits_dir=empty_splits, splits_cfg=cfg.splits, teacher_cfg=cfg.teacher
+        )
+        is None
+    )
+    corrupt_splits = tmp_path / "corrupt_splits"
+    corrupt_splits.mkdir()
+    for proto in cfg.splits.protocols:
+        (corrupt_splits / f"{proto}.parquet").write_bytes(b"not a parquet file")
+    with pytest.raises(TeacherError, match="Failed reading local split table"):
+        estimate_local_latents_bytes_from_splits(
+            splits_dir=corrupt_splits, splits_cfg=cfg.splits, teacher_cfg=cfg.teacher
+        )
+
+    # B-3: Valid split directory estimates bytes without touching embeddings/manifest
+    syn_splits = synthetic_teacher_workspace / "synthetic" / "splits" / "deap"
+    est = estimate_local_latents_bytes_from_splits(
+        splits_dir=syn_splits, splits_cfg=cfg.splits, teacher_cfg=cfg.teacher
+    )
+    assert est is not None and est > 0
+
+    # B-6: DVC paths derive from config subdirs and non-compute overrides forward to remote command
+    cfg_custom = load_config(
+        ConfigLoadRequest(
+            config_dir=CONFIG_DIR,
+            overrides=(
+                "compute=spot_gpu",
+                "teacher.teacher_subdir=custom_teacher",
+                "splits.splits_subdir=custom_splits",
+                "normalization.normalized_subdir=custom_norm",
+            ),
+        )
+    )
+    assert cfg_custom.dataset and cfg_custom.teacher
+    spec = build_remote_teacher_job_spec(
+        cfg=cfg_custom,
+        dataset_cfg=cfg_custom.dataset,
+        teacher_cfg=cfg_custom.teacher,
+        eeg_encoder="luna",
+        ppg_encoder="normwear2",
+        trainer="torch",
+        backend="aws_spot",
+        synthetic=False,
+        force=False,
+        strict_full=False,
+        skip_cloud=True,
+        skip_dvc=False,
+        overrides=("teacher.max_epochs=12", "compute.gpu_type=T4"),
+    )
+    assert spec.dvc_targets == ("data/custom_teacher/deap/multimodal",)
+    assert "data/custom_splits/deap" in spec.dvc_pull_targets
+    assert "data/custom_norm/deap/eeg/luna" in spec.dvc_pull_targets
+    assert "-o teacher.max_epochs=12" in spec.command
+    assert "compute.gpu_type" not in spec.command
+
+    with pytest.raises(TeacherError, match="Unsafe or malformed Hydra override"):
+        build_remote_teacher_job_spec(
+            cfg=cfg_custom,
+            dataset_cfg=cfg_custom.dataset,
+            teacher_cfg=cfg_custom.teacher,
+            eeg_encoder="luna",
+            ppg_encoder="normwear2",
+            trainer="torch",
+            backend="aws_spot",
+            synthetic=False,
+            force=False,
+            strict_full=False,
+            skip_cloud=True,
+            skip_dvc=True,
+            overrides=("teacher.lr=0.01;rm -rf /",),
+        )
+
+    # B-9: Manifest rejects out-of-{0,1} valence_bin at boundary
+    ws_bad = tmp_path / "bad_labels_ws" / "data"
+    shutil.copytree(synthetic_teacher_workspace, ws_bad)
+    manifest_p = ws_bad / "synthetic" / "processed" / "deap" / "manifest.parquet"
+    tbl = pq.read_table(manifest_p)
+    bad_vals = [
+        2 if i == 0 else int(v) for i, v in enumerate(tbl.column("valence_bin").to_pylist())
+    ]
+    col_idx = tbl.schema.get_field_index("valence_bin")
+    tbl_bad = tbl.set_column(col_idx, "valence_bin", [bad_vals])
+    pq.write_table(tbl_bad, manifest_p)
+    cfg_mock = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR, overrides=("teacher=mock",)))
+    with pytest.raises(TeacherError, match="expected exact integer 0 or 1"):
+        plan_teacher_dry_run(
+            TeacherPipelineRequest(
+                config=cfg_mock,
+                dataset="deap",
+                trainer="mock",
+                eeg_encoder="mock",
+                ppg_encoder="mock",
+                synthetic=True,
+                data_dir=ws_bad,
+            )
+        )

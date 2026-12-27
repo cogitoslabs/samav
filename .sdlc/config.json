@@ -2,9 +2,9 @@
   "agents": {
     "level1": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
     "level2_1": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "level2_2": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
     "level3_1": "agy --model gemini-helium-high --dangerously-skip-permissions -p \"{prompt}\"",
-    "level3_2": "agy --model gemini-helium-xhigh --dangerously-skip-permissions -p \"{prompt}\""
+    "level3_2": "agy --model gemini-helium-xhigh --dangerously-skip-permissions -p \"{prompt}\"",
+    "level2_2": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\""
   },
   "task_agents": {
     "00_spec_review": "level1",
@@ -12,14 +12,14 @@
     "03_design_review": "level2_2",
     "04a_design_rework": "level2_1",
     "04b_design_rework_verify": "level2_2",
-    "05_build": "level2_1",
+    "05_build": "level3_1",
     "06a_test": "level3_1",
     "06c_test_rework": "level3_1",
     "06d_test_rework_verify": "level3_1",
-    "07_build_review": "level2_2",
-    "08a_build_rework": "level2_1",
+    "07_build_review": "level3_2",
+    "08a_build_rework": "level3_1",
     "08b_retest": "level3_1",
-    "08d_build_rework_verify": "level2_2",
+    "08d_build_rework_verify": "level3_2",
     "09_doc": "level3_1",
     "10_doc_review": "level3_2",
     "11_doc_rework": "level3_1",

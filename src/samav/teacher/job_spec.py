@@ -1,14 +1,18 @@
 """Torch-free remote ComputeJobSpec builder for Colab Pro and AWS Spot teacher training."""
 
+import re
+from collections.abc import Mapping, Sequence
 from typing import Final
 
 from samav.compute.base import ComputeJobSpec
 from samav.compute.router import resolve_compute_profile
 from samav.config.schema import (
     ComputeBackendName,
+    ComputeConfig,
     DatasetConfig,
     EncoderName,
     GpuType,
+    Modality,
     SamavConfig,
     TeacherConfig,
     TeacherTrainerName,
@@ -27,26 +31,36 @@ DVC_REGISTERED_TEACHER_PAIRS: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "multimodal": (("eeg", "luna"), ("ppg", "normwear2")),
     "eeg_only": (("eeg", "luna"),),
 }
+_SAFE_OVERRIDE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.\-/+=:,]+$")
 
 
-def build_remote_teacher_job_spec(
+def _validate_remote_overrides(overrides: Sequence[str]) -> tuple[str, ...]:
+    """Validate and filter user Hydra overrides to forward to the remote worker command."""
+    forwarded: list[str] = []
+    for raw in overrides:
+        ov = raw.strip()
+        if not ov or ov.startswith("-") or "=" not in ov or not _SAFE_OVERRIDE_RE.fullmatch(ov):
+            msg = f"Unsafe or malformed Hydra override for remote execution: {raw!r}"
+            raise TeacherError(msg)
+        key = ov.split("=", 1)[0]
+        if key == "compute" or key.startswith("compute."):
+            continue
+        forwarded.append(ov)
+    return tuple(forwarded)
+
+
+def _validate_remote_request(
     *,
     cfg: SamavConfig,
-    dataset_cfg: DatasetConfig,
     teacher_cfg: TeacherConfig,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
     trainer: TeacherTrainerName,
     backend: ComputeBackendName,
-    gpu_type: GpuType | None = None,
+    gpu_type: GpuType | None,
     synthetic: bool,
-    force: bool,
-    strict_full: bool,
-    skip_cloud: bool,
-    skip_dvc: bool,
-    estimated_latents_bytes: int | None = None,
-) -> ComputeJobSpec:
-    """Build a bounded single-mode ComputeJobSpec for Colab Pro or AWS Spot execution."""
+    estimated_latents_bytes: int | None,
+) -> tuple[dict[Modality, EncoderName], ComputeConfig]:
     if backend not in {"colab", "aws_spot"}:
         msg = f"Remote teacher job spec requires backend 'colab' or 'aws_spot', got {backend!r}"
         raise TeacherError(msg)
@@ -84,7 +98,19 @@ def build_remote_teacher_job_spec(
             max_allowed_bytes=min(teacher_cfg.max_parquet_bytes, profile.max_bundle_bytes),
             budget_label="min(max_parquet_bytes, profile.max_bundle_bytes)",
         )
+    return encoders_by_mod, profile
 
+
+def _build_remote_dvc_paths(
+    *,
+    cfg: SamavConfig,
+    dataset_cfg: DatasetConfig,
+    teacher_cfg: TeacherConfig,
+    encoders_by_mod: Mapping[Modality, EncoderName],
+    backend: ComputeBackendName,
+    skip_dvc: bool,
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Derive output_rel_paths, dvc_targets, and dvc_pull_targets strictly from config."""
     rel_root = f"{teacher_cfg.teacher_subdir}/{dataset_cfg.name}/{teacher_cfg.mode}"
     output_rel_paths = (
         f"{rel_root}/{CHECKPOINTS_DIRNAME}",
@@ -101,24 +127,44 @@ def build_remote_teacher_job_spec(
         and teacher_cfg.mode in DVC_REGISTERED_TEACHER_PAIRS
         and active_pairs == DVC_REGISTERED_TEACHER_PAIRS[teacher_cfg.mode]
     ):
-        dvc_targets = (f"data/teacher/{dataset_cfg.name}/{teacher_cfg.mode}",)
+        dvc_targets = (f"data/{rel_root}",)
 
     dvc_pull_targets: tuple[str, ...] = ()
     if backend == "aws_spot":
+        splits_sub = cfg.splits.splits_subdir if cfg.splits is not None else "splits"
+        norm_sub = (
+            cfg.normalization.normalized_subdir if cfg.normalization is not None else "normalized"
+        )
+        emb_sub = cfg.embeddings.embeddings_subdir if cfg.embeddings is not None else "embeddings"
         pulls = [
-            f"data/processed/{dataset_cfg.name}",
-            f"data/splits/{dataset_cfg.name}",
-            f"data/normalized/{dataset_cfg.name}/eeg/{encoders_by_mod['eeg']}",
+            f"data/{dataset_cfg.processed_subdir}",
+            f"data/{splits_sub}/{dataset_cfg.name}",
+            f"data/{norm_sub}/{dataset_cfg.name}/eeg/{encoders_by_mod['eeg']}",
         ]
         if "ppg" in encoders_by_mod:
             ppg_enc = encoders_by_mod["ppg"]
-            pulls.append(f"data/normalized/{dataset_cfg.name}/ppg/{ppg_enc}")
-            pulls.append(f"data/embeddings/{dataset_cfg.name}/ppg/{ppg_enc}")
+            pulls.append(f"data/{norm_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
+            pulls.append(f"data/{emb_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
         dvc_pull_targets = tuple(pulls)
 
+    return output_rel_paths, dvc_targets, dvc_pull_targets
+
+
+def _build_remote_command(
+    *,
+    dataset_name: str,
+    teacher_cfg: TeacherConfig,
+    encoders_by_mod: Mapping[Modality, EncoderName],
+    backend: ComputeBackendName,
+    profile_name: str,
+    dvc_targets: tuple[str, ...],
+    strict_full: bool,
+    force: bool,
+    forwarded_overrides: tuple[str, ...],
+) -> str:
     cmd_parts = [
         "uv run --frozen --extra gpu samav teacher train",
-        dataset_cfg.name,
+        dataset_name,
         "--mode",
         teacher_cfg.mode,
         "--trainer torch",
@@ -133,7 +179,7 @@ def build_remote_teacher_job_spec(
             "--reported-backend",
             backend,
             "--reported-profile",
-            profile.profile_name,
+            profile_name,
         ]
     )
     if dvc_targets:
@@ -142,11 +188,65 @@ def build_remote_teacher_job_spec(
         cmd_parts.append("--strict-full")
     if force:
         cmd_parts.append("--force")
+    for ov in forwarded_overrides:
+        cmd_parts.extend(["-o", ov])
+    return " ".join(cmd_parts)
 
+
+def build_remote_teacher_job_spec(
+    *,
+    cfg: SamavConfig,
+    dataset_cfg: DatasetConfig,
+    teacher_cfg: TeacherConfig,
+    eeg_encoder: EncoderName,
+    ppg_encoder: EncoderName,
+    trainer: TeacherTrainerName,
+    backend: ComputeBackendName,
+    gpu_type: GpuType | None = None,
+    synthetic: bool,
+    force: bool,
+    strict_full: bool,
+    skip_cloud: bool,
+    skip_dvc: bool,
+    estimated_latents_bytes: int | None = None,
+    overrides: Sequence[str] = (),
+) -> ComputeJobSpec:
+    """Build a bounded single-mode ComputeJobSpec for Colab Pro or AWS Spot execution."""
+    encoders_by_mod, profile = _validate_remote_request(
+        cfg=cfg,
+        teacher_cfg=teacher_cfg,
+        eeg_encoder=eeg_encoder,
+        ppg_encoder=ppg_encoder,
+        trainer=trainer,
+        backend=backend,
+        gpu_type=gpu_type,
+        synthetic=synthetic,
+        estimated_latents_bytes=estimated_latents_bytes,
+    )
+    forwarded_overrides = _validate_remote_overrides(overrides)
+    output_rel_paths, dvc_targets, dvc_pull_targets = _build_remote_dvc_paths(
+        cfg=cfg,
+        dataset_cfg=dataset_cfg,
+        teacher_cfg=teacher_cfg,
+        encoders_by_mod=encoders_by_mod,
+        backend=backend,
+        skip_dvc=skip_dvc,
+    )
+    command = _build_remote_command(
+        dataset_name=dataset_cfg.name,
+        teacher_cfg=teacher_cfg,
+        encoders_by_mod=encoders_by_mod,
+        backend=backend,
+        profile_name=profile.profile_name,
+        dvc_targets=dvc_targets,
+        strict_full=strict_full,
+        force=force,
+        forwarded_overrides=forwarded_overrides,
+    )
     env_name = cfg.tracking.env if cfg.tracking is not None else "dev"
     return ComputeJobSpec(
         job_name=f"teacher-{dataset_cfg.name}-{teacher_cfg.mode}",
-        command=" ".join(cmd_parts),
+        command=command,
         profile=profile,
         env=env_name,
         output_rel_paths=output_rel_paths,

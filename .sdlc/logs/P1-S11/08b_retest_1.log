@@ -1,0 +1,26 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature retest P1-S11"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the quality gate (`uv run ruff check .`, `uv run mypy`, and `uv run pytest`) in the background (`task-10`) after reviewing the reworked files in `git diff`. Waiting for the run to complete before updating `.sdlc/test_results/P1-S11.md`.
+Retest (`08b_retest`) completed for **P1-S11** and updated [P1-S11.md](file:///E:/dev/samav/.sdlc/test_results/P1-S11.md).
+
+### Quality Gate Result
+- `uv run ruff check .`: **Passed** (`All checks passed!`, exit `0`)
+- `uv run mypy`: **Passed** (`Success: no issues found in 156 source files`, exit `0`)
+- `uv run pytest`: **Passed** (`334 passed, 4 skipped, 1 warning in 623.36s`, exit `0`)
+  - Skips (unchanged): `test_torch_trainer_and_safetensors_interop`, `test_normwear2_backbone_safetensors_offline` (CPU env without `torch`/`safetensors`), plus 2 pre-existing Windows symlink tests.
+  - Warning (unchanged): pre-existing SQLAlchemy `SADeprecationWarning` inside `mlflow` (`tests/test_mlflow_client.py`).
+  - Note: `uv run ruff format --check .` and the offline CLI/DVC smoke chain (`T-1`, `T-26`) are not in `test_cmd` (`.sdlc/config.json`) and were not re-run.
+
+### Results File Updates ([P1-S11.md](file:///E:/dev/samav/.sdlc/test_results/P1-S11.md))
+- Refreshed **Summary** counts from the latest run (`27` rows — **27 pass, 0 fail**).
+- Updated **T-12** to reflect the reworked 5-artifact atomic rollback contract preserving the prior healthy cache (`rolled back=complete`, `oof_sha256` unchanged, `verify_teacher().passed=True`, no leftover `.backup_*` dirs).
+- Refreshed affected rows (`T-2`, `T-3`, `T-7`–`T-16`, `T-18`–`T-22`, `T-25`) to record the `08b_retest` pass.
+- Added **T-27** covering `test_rework_guards_split_only_estimate_config_dvc_paths_and_strict_labels` from the diff in [test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py).
+- Preserved and appended to **Previous Failures / Rework History**.
+
+### Remaining Failing Rows
+None — all **27** rows pass.
+
+STATUS: EXIT 0 (738.7s)

@@ -1,6 +1,5 @@
 """Lock-guarded, staleness-proof teacher training orchestrator with atomic swap & RunBundle."""
 
-import contextlib
 import importlib
 import logging
 import os
@@ -9,12 +8,14 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, Field
 
 from samav.compute.base import RunBundle
@@ -28,10 +29,8 @@ from samav.config.schema import (
     SAFE_IDENTIFIER_PATTERN,
     CheckpointType,
     ComputeBackendName,
-    DatasetConfig,
     EncoderName,
     Modality,
-    NormalizationConfig,
     SamavConfig,
     SplitProtocol,
     SplitsConfig,
@@ -39,7 +38,6 @@ from samav.config.schema import (
     TeacherConfig,
     TeacherTrainerName,
 )
-from samav.data.schemas import DvcStatus
 from samav.data.verifier import check_dvc_status
 from samav.embeddings.verifier import compute_file_sha256
 from samav.errors import SamavError, TeacherError
@@ -53,10 +51,10 @@ from samav.teacher._safetensors_io import expected_param_count
 from samav.teacher.data_loader import (
     FoldMatrices,
     LoadedTeacherInputs,
+    TeacherResolvedContext,
     assemble_fold_matrices,
     load_teacher_inputs,
-    resolve_encoders_for_mode,
-    resolve_teacher_dirs,
+    resolve_teacher_context,
 )
 from samav.teacher.schemas import (
     CHECKPOINT_TYPES,
@@ -125,42 +123,22 @@ class TeacherPipelineRequest(BaseModel):
     bundle_dvc_targets: tuple[str, ...] = ()
 
 
-def _resolve_required_configs(
-    cfg: SamavConfig,
-) -> tuple[DatasetConfig, SplitsConfig, NormalizationConfig, TeacherConfig]:
-    if cfg.dataset is None:
-        msg = "SamavConfig.dataset is required for teacher training"
-        raise TeacherError(msg)
-    if cfg.splits is None:
-        msg = "SamavConfig.splits is required for teacher training"
-        raise TeacherError(msg)
-    if cfg.normalization is None:
-        msg = "SamavConfig.normalization is required for teacher training"
-        raise TeacherError(msg)
-    if cfg.teacher is None:
-        msg = "SamavConfig.teacher is required for teacher training"
-        raise TeacherError(msg)
-    return cfg.dataset, cfg.splits, cfg.normalization, cfg.teacher
+@dataclass(frozen=True)
+class _StagedTrainingSummary:
+    fold_records: tuple[FoldTrainingRecord, ...]
+    metrics: tuple[CheckpointMetricSummary, ...]
+    pooled_std_by_ckpt: dict[CheckpointType, float]
+    min_fold_std_by_ckpt: dict[CheckpointType, float]
+    warnings: tuple[str, ...]
 
 
-def plan_teacher_dry_run(request: TeacherPipelineRequest) -> TeacherDryRunPlan:
-    """Zero-lock, zero-write local dry-run validator returning TeacherDryRunPlan."""
-    cfg = request.config
-    dataset_cfg, splits_cfg, norm_cfg, teacher_cfg = _resolve_required_configs(cfg)
-
-    encoders_by_mod = resolve_encoders_for_mode(
-        teacher_cfg,
+def resolve_dirs_from_request(request: TeacherPipelineRequest) -> TeacherResolvedContext:
+    """Resolve configs, encoders, and dataset-scoped directories from a pipeline request."""
+    return resolve_teacher_context(
+        config=request.config,
+        dataset=request.dataset,
         eeg_encoder=request.eeg_encoder,
         ppg_encoder=request.ppg_encoder,
-    )
-    dirs = resolve_teacher_dirs(
-        config=cfg,
-        dataset_cfg=dataset_cfg,
-        splits_cfg=splits_cfg,
-        norm_cfg=norm_cfg,
-        teacher_cfg=teacher_cfg,
-        dataset=request.dataset,
-        encoders_by_modality=encoders_by_mod,
         synthetic=request.synthetic,
         data_dir=request.data_dir,
         processed_dir=request.processed_dir,
@@ -169,34 +147,39 @@ def plan_teacher_dry_run(request: TeacherPipelineRequest) -> TeacherDryRunPlan:
         normalized_dir=request.normalized_dir,
         teacher_dir=request.teacher_dir,
     )
+
+
+def plan_teacher_dry_run(request: TeacherPipelineRequest) -> TeacherDryRunPlan:
+    """Zero-lock, zero-write local dry-run validator returning TeacherDryRunPlan."""
+    ctx = resolve_dirs_from_request(request)
     inputs = load_teacher_inputs(
-        dirs=dirs,
+        dirs=ctx.dirs,
         dataset=request.dataset,
-        dataset_cfg=dataset_cfg,
-        splits_cfg=splits_cfg,
-        teacher_cfg=teacher_cfg,
-        encoders_by_modality=encoders_by_mod,
+        dataset_cfg=ctx.dataset_cfg,
+        splits_cfg=ctx.splits_cfg,
+        teacher_cfg=ctx.teacher_cfg,
+        encoders_by_modality=ctx.encoders_by_modality,
         synthetic=request.synthetic,
         strict_full=request.strict_full,
     )
     return TeacherDryRunPlan(
         dataset=request.dataset,
-        mode=teacher_cfg.mode,
-        model_name=teacher_cfg.model_name,
+        mode=ctx.teacher_cfg.mode,
+        model_name=ctx.teacher_cfg.model_name,
         trainer=request.trainer,
-        modalities=teacher_cfg.modalities,
-        encoders_by_modality=encoders_by_mod,
+        modalities=ctx.teacher_cfg.modalities,
+        encoders_by_modality=ctx.encoders_by_modality,
         is_synthetic=request.synthetic,
-        processed_dir=dirs.processed_dir,
-        splits_dir=dirs.splits_dir,
-        embeddings_root=dirs.embeddings_root,
-        normalized_root=dirs.normalized_root,
-        teacher_dir=dirs.teacher_dir,
+        processed_dir=ctx.dirs.processed_dir,
+        splits_dir=ctx.dirs.splits_dir,
+        embeddings_root=ctx.dirs.embeddings_root,
+        normalized_root=ctx.dirs.normalized_root,
+        teacher_dir=ctx.dirs.teacher_dir,
         manifest_sha256=inputs.manifest_sha256,
         window_ids_sha256=inputs.window_ids_sha256,
         split_sha256_by_protocol=inputs.split_sha256_by_protocol,
         estimated_latents_bytes=inputs.estimated_latents_bytes,
-        max_parquet_bytes=teacher_cfg.max_parquet_bytes,
+        max_parquet_bytes=ctx.teacher_cfg.max_parquet_bytes,
         n_subjects=inputs.n_subjects,
         n_windows=inputs.n_windows,
         total_folds=inputs.total_folds,
@@ -220,144 +203,295 @@ def _load_fold_trainer(
     return fn
 
 
-def _build_oof_table(
+def _build_fold_oof_table(
     *,
-    fold_pairs: list[tuple[FoldMatrices, FoldTrainOutcome]],
+    fold: FoldMatrices,
+    outcome: FoldTrainOutcome,
     teacher_cfg: TeacherConfig,
-) -> pa.Table:
-    rows: list[tuple[str, str, str, str, int, int, str, int, float, int]] = []
+    schema: pa.Schema,
+) -> tuple[
+    pa.Table,
+    dict[
+        tuple[str, str],
+        tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.int64]],
+    ],
+]:
+    """Build vectorized PyArrow OOF table for one fold without Python row-tuple lists."""
     model_name = teacher_cfg.model_name
     threshold = teacher_cfg.pred_threshold
+    n_test = int(fold.test_window_ids.size)
+    sids_list = list(fold.test_subject_ids)
 
-    for fold, outcome in fold_pairs:
-        for ckpt_out in (outcome.vk_output, outcome.final_output):
-            ck = ckpt_out.checkpoint_type
-            target_specs = (
-                ("valence", fold.y_test_valence, ckpt_out.test_prob_valence),
-                ("arousal", fold.y_test_arousal, ckpt_out.test_prob_arousal),
-                ("stress", fold.y_test_stress, ckpt_out.test_prob_stress),
-            )
-            for target_name, y_true_arr, y_prob_arr in target_specs:
-                for wid, sid, yt, yp in zip(
-                    fold.test_window_ids.tolist(),
-                    fold.test_subject_ids,
-                    y_true_arr.tolist(),
-                    y_prob_arr.tolist(),
-                    strict=True,
-                ):
-                    ypred = 1 if yp >= threshold else 0
-                    rows.append(
-                        (
-                            fold.protocol,
-                            model_name,
-                            ck,
-                            target_name,
-                            fold.fold_id,
-                            int(wid),
-                            sid,
-                            int(yt),
-                            float(yp),
-                            ypred,
-                        )
-                    )
+    proto_parts: list[pa.Array] = []
+    model_parts: list[pa.Array] = []
+    ckpt_parts: list[pa.Array] = []
+    target_parts: list[pa.Array] = []
+    fid_parts: list[NDArray[np.int64]] = []
+    wid_parts: list[NDArray[np.int64]] = []
+    sid_parts: list[str] = []
+    yt_parts: list[NDArray[np.int64]] = []
+    yp_parts: list[NDArray[np.float64]] = []
+    ypred_parts: list[NDArray[np.int64]] = []
+    fold_metrics_arrays: dict[
+        tuple[str, str],
+        tuple[NDArray[np.int64], NDArray[np.float64], NDArray[np.int64]],
+    ] = {}
 
-    rows.sort(key=lambda r: (r[0], r[2], r[3], r[4], r[5]))
-    schema = build_oof_arrow_schema()
-    arrays = [
-        pa.array([r[0] for r in rows], type=pa.string()),
-        pa.array([r[1] for r in rows], type=pa.string()),
-        pa.array([r[2] for r in rows], type=pa.string()),
-        pa.array([r[3] for r in rows], type=pa.string()),
-        pa.array([r[4] for r in rows], type=pa.int64()),
-        pa.array([r[5] for r in rows], type=pa.int64()),
-        pa.array([r[6] for r in rows], type=pa.string()),
-        pa.array([r[7] for r in rows], type=pa.int64()),
-        pa.array([r[8] for r in rows], type=pa.float64()),
-        pa.array([r[9] for r in rows], type=pa.int64()),
+    fid_arr = np.full(n_test, fold.fold_id, dtype=np.int64)
+    for ckpt_out in (outcome.final_output, outcome.vk_output):
+        ck = ckpt_out.checkpoint_type
+        target_specs = (
+            ("arousal", fold.y_test_arousal, ckpt_out.test_prob_arousal),
+            ("stress", fold.y_test_stress, ckpt_out.test_prob_stress),
+            ("valence", fold.y_test_valence, ckpt_out.test_prob_valence),
+        )
+        for target_name, y_true_arr, y_prob_arr in target_specs:
+            y_pred_arr = (y_prob_arr >= threshold).astype(np.int64)
+            proto_parts.append(pa.array([fold.protocol] * n_test, type=pa.string()))
+            model_parts.append(pa.array([model_name] * n_test, type=pa.string()))
+            ckpt_parts.append(pa.array([ck] * n_test, type=pa.string()))
+            target_parts.append(pa.array([target_name] * n_test, type=pa.string()))
+            fid_parts.append(fid_arr)
+            wid_parts.append(fold.test_window_ids)
+            sid_parts.extend(sids_list)
+            yt_parts.append(y_true_arr)
+            yp_parts.append(y_prob_arr)
+            ypred_parts.append(y_pred_arr)
+            fold_metrics_arrays[(ck, target_name)] = (y_true_arr, y_prob_arr, y_pred_arr)
+
+    table = pa.Table.from_arrays(
+        [
+            pa.concat_arrays(proto_parts),
+            pa.concat_arrays(model_parts),
+            pa.concat_arrays(ckpt_parts),
+            pa.concat_arrays(target_parts),
+            pa.array(np.concatenate(fid_parts), type=pa.int64()),
+            pa.array(np.concatenate(wid_parts), type=pa.int64()),
+            pa.array(sid_parts, type=pa.string()),
+            pa.array(np.concatenate(yt_parts), type=pa.int64()),
+            pa.array(np.concatenate(yp_parts), type=pa.float64()),
+            pa.array(np.concatenate(ypred_parts), type=pa.int64()),
+        ],
+        schema=schema,
+    )
+    return table, fold_metrics_arrays
+
+
+def _build_fold_latents_table(
+    *,
+    fold: FoldMatrices,
+    outcome: FoldTrainOutcome,
+    latent_dim: int,
+    schema: pa.Schema,
+) -> pa.Table:
+    """Build vectorized PyArrow latents table for one fold directly from contiguous NumPy arrays."""
+    proto_parts: list[pa.Array] = []
+    fid_parts: list[NDArray[np.int64]] = []
+    ckpt_parts: list[pa.Array] = []
+    role_parts: list[pa.Array] = []
+    wid_parts: list[NDArray[np.int64]] = []
+    sid_parts: list[str] = []
+    lv_parts: list[NDArray[np.float32]] = []
+    la_parts: list[NDArray[np.float32]] = []
+    lt_blocks: list[NDArray[np.float32]] = []
+
+    for ckpt_out in (outcome.final_output, outcome.vk_output):
+        ck = ckpt_out.checkpoint_type
+        role_slices = (
+            (
+                "test",
+                fold.test_window_ids,
+                fold.test_subject_ids,
+                ckpt_out.test_logit_valence,
+                ckpt_out.test_logit_arousal,
+                ckpt_out.test_lt,
+            ),
+            (
+                "train",
+                fold.train_window_ids,
+                fold.train_subject_ids,
+                ckpt_out.train_logit_valence,
+                ckpt_out.train_logit_arousal,
+                ckpt_out.train_lt,
+            ),
+            (
+                "val",
+                fold.val_window_ids,
+                fold.val_subject_ids,
+                ckpt_out.val_logit_valence,
+                ckpt_out.val_logit_arousal,
+                ckpt_out.val_lt,
+            ),
+        )
+        for role_name, wids, sids, lv, la, lt_mat in role_slices:
+            n_rows = int(wids.size)
+            proto_parts.append(pa.array([fold.protocol] * n_rows, type=pa.string()))
+            fid_parts.append(np.full(n_rows, fold.fold_id, dtype=np.int64))
+            ckpt_parts.append(pa.array([ck] * n_rows, type=pa.string()))
+            role_parts.append(pa.array([role_name] * n_rows, type=pa.string()))
+            wid_parts.append(wids)
+            sid_parts.extend(sids)
+            lv_parts.append(lv)
+            la_parts.append(la)
+            lt_blocks.append(lt_mat)
+
+    all_lt = np.concatenate(lt_blocks, axis=0).astype(np.float32, copy=False)
+    arrays: list[pa.Array] = [
+        pa.concat_arrays(proto_parts),
+        pa.array(np.concatenate(fid_parts), type=pa.int64()),
+        pa.concat_arrays(ckpt_parts),
+        pa.concat_arrays(role_parts),
+        pa.array(np.concatenate(wid_parts), type=pa.int64()),
+        pa.array(sid_parts, type=pa.string()),
+        pa.array(np.concatenate(lv_parts).astype(np.float32, copy=False), type=pa.float32()),
+        pa.array(np.concatenate(la_parts).astype(np.float32, copy=False), type=pa.float32()),
+        *(pa.array(all_lt[:, d], type=pa.float32()) for d in range(latent_dim)),
     ]
     return pa.Table.from_arrays(arrays, schema=schema)
 
 
-def _build_latents_table_and_stats(
+def _build_fold_history_table(
+    history: tuple[FoldEpochMetrics, ...],
     *,
-    fold_pairs: list[tuple[FoldMatrices, FoldTrainOutcome]],
-    latent_dim: int,
-) -> tuple[pa.Table, dict[CheckpointType, float], dict[CheckpointType, float]]:
-    meta_rows: list[tuple[str, int, str, str, int, str, float, float, int]] = []
-    lt_blocks: list[np.ndarray] = []
-    test_lt_by_ckpt: dict[CheckpointType, list[np.ndarray]] = {"vk": [], "final": []}
+    schema: pa.Schema,
+) -> pa.Table:
+    return pa.Table.from_arrays(
+        [
+            pa.array([h.protocol for h in history], type=pa.string()),
+            pa.array([h.fold_id for h in history], type=pa.int64()),
+            pa.array([h.epoch for h in history], type=pa.int32()),
+            pa.array([h.train_loss for h in history], type=pa.float64()),
+            pa.array([h.val_loss for h in history], type=pa.float64()),
+            pa.array([h.val_auroc_valence for h in history], type=pa.float64()),
+            pa.array([h.val_auroc_arousal for h in history], type=pa.float64()),
+            pa.array([h.val_auroc_mean for h in history], type=pa.float64()),
+        ],
+        schema=schema,
+    )
+
+
+def _train_and_write_staged_artifacts(
+    *,
+    inputs: LoadedTeacherInputs,
+    splits_cfg: SplitsConfig,
+    teacher_cfg: TeacherConfig,
+    modality_dims: dict[Modality, int],
+    base_seed: int,
+    fold_trainer: Callable[..., FoldTrainOutcome],
+    staged_ckpt: Path,
+    staged_oof: Path,
+    staged_latents: Path,
+    staged_history: Path,
+    initial_warnings: list[str],
+) -> _StagedTrainingSummary:
+    """Train all folds and stream Parquet row groups incrementally to bound memory usage."""
+    oof_schema = build_oof_arrow_schema()
+    latents_schema = build_latents_arrow_schema(teacher_cfg.latent_dim)
+    history_schema = build_history_arrow_schema()
+
+    fold_records: list[FoldTrainingRecord] = []
+    all_warnings: list[str] = list(initial_warnings)
+    test_lt_by_ckpt: dict[CheckpointType, list[NDArray[np.float32]]] = {"vk": [], "final": []}
     test_fold_stds: dict[CheckpointType, list[float]] = {"vk": [], "final": []}
 
-    row_offset = 0
-    for fold, outcome in fold_pairs:
-        for ckpt_out in (outcome.vk_output, outcome.final_output):
-            ck: CheckpointType = ckpt_out.checkpoint_type
-            test_lt_by_ckpt[ck].append(ckpt_out.test_lt)
-            test_fold_stds[ck].append(compute_latent_median_dim_std(ckpt_out.test_lt))
+    yt_acc: dict[tuple[SplitProtocol, CheckpointType, str], list[NDArray[np.int64]]] = defaultdict(
+        list
+    )
+    yp_acc: dict[tuple[SplitProtocol, CheckpointType, str], list[NDArray[np.float64]]] = (
+        defaultdict(list)
+    )
+    ypred_acc: dict[tuple[SplitProtocol, CheckpointType, str], list[NDArray[np.int64]]] = (
+        defaultdict(list)
+    )
+    fold_ids_acc: dict[SplitProtocol, set[int]] = defaultdict(set)
+    subjects_acc: dict[SplitProtocol, set[str]] = defaultdict(set)
 
-            role_slices = (
-                (
-                    "train",
-                    fold.train_window_ids,
-                    fold.train_subject_ids,
-                    ckpt_out.train_logit_valence,
-                    ckpt_out.train_logit_arousal,
-                    ckpt_out.train_lt,
-                ),
-                (
-                    "val",
-                    fold.val_window_ids,
-                    fold.val_subject_ids,
-                    ckpt_out.val_logit_valence,
-                    ckpt_out.val_logit_arousal,
-                    ckpt_out.val_lt,
-                ),
-                (
-                    "test",
-                    fold.test_window_ids,
-                    fold.test_subject_ids,
-                    ckpt_out.test_logit_valence,
-                    ckpt_out.test_logit_arousal,
-                    ckpt_out.test_lt,
-                ),
-            )
-            for role_name, wids, sids, lv, la, lt_mat in role_slices:
-                lt_blocks.append(lt_mat)
-                for idx, (wid, sid) in enumerate(zip(wids.tolist(), sids, strict=True)):
-                    meta_rows.append(
-                        (
-                            fold.protocol,
-                            fold.fold_id,
-                            ck,
-                            role_name,
-                            int(wid),
-                            sid,
-                            float(lv[idx]),
-                            float(la[idx]),
-                            row_offset + idx,
-                        )
+    with (
+        pq.ParquetWriter(staged_oof, oof_schema, compression="zstd") as oof_writer,
+        pq.ParquetWriter(
+            staged_latents,
+            latents_schema,
+            compression="zstd",
+            use_dictionary=_LATENTS_DICTIONARY_COLS,
+        ) as latents_writer,
+        pq.ParquetWriter(staged_history, history_schema, compression="zstd") as history_writer,
+    ):
+        for protocol in sorted(splits_cfg.protocols):
+            fold_ids = sorted(inputs.fold_indices_by_protocol[protocol])
+            for fold_id in fold_ids:
+                fold_mat = assemble_fold_matrices(
+                    inputs,
+                    modalities=teacher_cfg.modalities,
+                    protocol=protocol,
+                    fold_id=fold_id,
+                )
+                outcome = fold_trainer(
+                    fold=fold_mat,
+                    teacher_cfg=teacher_cfg,
+                    modality_dims=modality_dims,
+                    base_seed=base_seed,
+                    checkpoints_root=staged_ckpt,
+                )
+                fold_records.append(outcome.record)
+                all_warnings.extend(outcome.warnings)
+                fold_ids_acc[protocol].add(fold_id)
+                subjects_acc[protocol].update(fold_mat.test_subject_ids)
+
+                for ckpt_out in (outcome.vk_output, outcome.final_output):
+                    ck: CheckpointType = ckpt_out.checkpoint_type
+                    test_lt_by_ckpt[ck].append(ckpt_out.test_lt)
+                    test_fold_stds[ck].append(compute_latent_median_dim_std(ckpt_out.test_lt))
+
+                oof_fold_tbl, fold_metric_arrays = _build_fold_oof_table(
+                    fold=fold_mat,
+                    outcome=outcome,
+                    teacher_cfg=teacher_cfg,
+                    schema=oof_schema,
+                )
+                oof_writer.write_table(oof_fold_tbl)
+                for (ck_str, tgt), (yt_a, yp_a, ypred_a) in fold_metric_arrays.items():
+                    ck_typed: CheckpointType = "vk" if ck_str == "vk" else "final"
+                    yt_acc[(protocol, ck_typed, tgt)].append(yt_a)
+                    yp_acc[(protocol, ck_typed, tgt)].append(yp_a)
+                    ypred_acc[(protocol, ck_typed, tgt)].append(ypred_a)
+
+                latents_fold_tbl = _build_fold_latents_table(
+                    fold=fold_mat,
+                    outcome=outcome,
+                    latent_dim=teacher_cfg.latent_dim,
+                    schema=latents_schema,
+                )
+                latents_writer.write_table(latents_fold_tbl)
+                history_writer.write_table(
+                    _build_fold_history_table(outcome.history, schema=history_schema)
+                )
+
+    summaries: list[CheckpointMetricSummary] = []
+    for proto in splits_cfg.protocols:
+        n_folds = len(fold_ids_acc[proto])
+        n_subjs = len(subjects_acc[proto])
+        for ck in CHECKPOINT_TYPES:
+            for tgt in TEACHER_TARGETS:
+                yt_all = np.concatenate(yt_acc[(proto, ck, tgt)])
+                yp_all = np.concatenate(yp_acc[(proto, ck, tgt)])
+                ypred_all = np.concatenate(ypred_acc[(proto, ck, tgt)])
+                bal_acc, macro_f1, auroc, cm = compute_binary_classification_metrics(
+                    yt_all, yp_all, ypred_all
+                )
+                summaries.append(
+                    CheckpointMetricSummary(
+                        protocol=proto,
+                        checkpoint_type=ck,
+                        target=tgt,
+                        num_folds=n_folds,
+                        n_test_samples=int(yt_all.size),
+                        n_subjects=n_subjs,
+                        balanced_accuracy=bal_acc,
+                        macro_f1=macro_f1,
+                        auroc=auroc,
+                        confusion_matrix=cm,
                     )
-                row_offset += int(lt_mat.shape[0])
-
-    # Sort deterministically by (protocol, checkpoint_type, fold_id, role, window_id)
-    meta_rows.sort(key=lambda r: (r[0], r[2], r[1], r[3], r[4]))
-    all_lt = np.concatenate(lt_blocks, axis=0).astype(np.float32, copy=False)
-    order = np.asarray([r[8] for r in meta_rows], dtype=np.int64)
-    sorted_lt = all_lt[order]
-
-    schema = build_latents_arrow_schema(latent_dim)
-    arrays: list[pa.Array] = [
-        pa.array([r[0] for r in meta_rows], type=pa.string()),
-        pa.array([r[1] for r in meta_rows], type=pa.int64()),
-        pa.array([r[2] for r in meta_rows], type=pa.string()),
-        pa.array([r[3] for r in meta_rows], type=pa.string()),
-        pa.array([r[4] for r in meta_rows], type=pa.int64()),
-        pa.array([r[5] for r in meta_rows], type=pa.string()),
-        pa.array([r[6] for r in meta_rows], type=pa.float32()),
-        pa.array([r[7] for r in meta_rows], type=pa.float32()),
-        *(pa.array(sorted_lt[:, d], type=pa.float32()) for d in range(latent_dim)),
-    ]
-    table = pa.Table.from_arrays(arrays, schema=schema)
+                )
 
     pooled_std_by_ckpt: dict[CheckpointType, float] = {
         ck: compute_latent_median_dim_std(np.concatenate(test_lt_by_ckpt[ck], axis=0))
@@ -366,72 +500,13 @@ def _build_latents_table_and_stats(
     min_fold_std_by_ckpt: dict[CheckpointType, float] = {
         ck: min(test_fold_stds[ck]) if test_fold_stds[ck] else 0.0 for ck in CHECKPOINT_TYPES
     }
-    return table, pooled_std_by_ckpt, min_fold_std_by_ckpt
-
-
-def _build_history_table(all_history: list[FoldEpochMetrics]) -> pa.Table:
-    sorted_hist = sorted(all_history, key=lambda h: (h.protocol, h.fold_id, h.epoch))
-    schema = build_history_arrow_schema()
-    arrays = [
-        pa.array([h.protocol for h in sorted_hist], type=pa.string()),
-        pa.array([h.fold_id for h in sorted_hist], type=pa.int64()),
-        pa.array([h.epoch for h in sorted_hist], type=pa.int32()),
-        pa.array([h.train_loss for h in sorted_hist], type=pa.float64()),
-        pa.array([h.val_loss for h in sorted_hist], type=pa.float64()),
-        pa.array([h.val_auroc_valence for h in sorted_hist], type=pa.float64()),
-        pa.array([h.val_auroc_arousal for h in sorted_hist], type=pa.float64()),
-        pa.array([h.val_auroc_mean for h in sorted_hist], type=pa.float64()),
-    ]
-    return pa.Table.from_arrays(arrays, schema=schema)
-
-
-def _compute_all_metric_summaries(
-    *,
-    oof_tbl: pa.Table,
-    protocols: tuple[SplitProtocol, ...],
-) -> tuple[CheckpointMetricSummary, ...]:
-    grouped: dict[tuple[str, str, str], list[tuple[int, float, int, int, str]]] = defaultdict(list)
-    for p, ck, tgt, f, sid, yt, yp, ypred in zip(
-        oof_tbl.column("protocol").to_pylist(),
-        oof_tbl.column("checkpoint_type").to_pylist(),
-        oof_tbl.column("target").to_pylist(),
-        oof_tbl.column("fold_id").to_pylist(),
-        oof_tbl.column("subject_id").to_pylist(),
-        oof_tbl.column("y_true").to_pylist(),
-        oof_tbl.column("y_prob").to_pylist(),
-        oof_tbl.column("y_pred").to_pylist(),
-        strict=True,
-    ):
-        grouped[(str(p), str(ck), str(tgt))].append(
-            (int(yt), float(yp), int(ypred), int(f), str(sid))
-        )
-
-    summaries: list[CheckpointMetricSummary] = []
-    for proto in protocols:
-        for ck in CHECKPOINT_TYPES:
-            for tgt in TEACHER_TARGETS:
-                rows = grouped[(proto, ck, tgt)]
-                yt_arr = np.asarray([r[0] for r in rows], dtype=np.int64)
-                yp_arr = np.asarray([r[1] for r in rows], dtype=np.float64)
-                ypred_arr = np.asarray([r[2] for r in rows], dtype=np.int64)
-                bal_acc, macro_f1, auroc, cm = compute_binary_classification_metrics(
-                    yt_arr, yp_arr, ypred_arr
-                )
-                summaries.append(
-                    CheckpointMetricSummary(
-                        protocol=proto,
-                        checkpoint_type=ck,
-                        target=tgt,
-                        num_folds=len({r[3] for r in rows}),
-                        n_test_samples=len(rows),
-                        n_subjects=len({r[4] for r in rows}),
-                        balanced_accuracy=bal_acc,
-                        macro_f1=macro_f1,
-                        auroc=auroc,
-                        confusion_matrix=cm,
-                    )
-                )
-    return tuple(summaries)
+    return _StagedTrainingSummary(
+        fold_records=tuple(fold_records),
+        metrics=tuple(summaries),
+        pooled_std_by_ckpt=pooled_std_by_ckpt,
+        min_fold_std_by_ckpt=min_fold_std_by_ckpt,
+        warnings=tuple(all_warnings),
+    )
 
 
 def _build_tracking_params_and_metrics(
@@ -599,6 +674,13 @@ def _is_fresh_cache_hit(
     return existing
 
 
+def _remove_path(path: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    else:
+        path.unlink(missing_ok=True)
+
+
 def _promote_staged_outputs(
     *,
     teacher_dir: Path,
@@ -609,47 +691,130 @@ def _promote_staged_outputs(
     final_report: TeacherAuditReport,
     run_uuid: str,
 ) -> Path:
-    """Audit-last cross-platform two-step atomic checkpoints/ swap & Parquet promotion."""
+    """Audit-last transactional swap backing up all live artifacts before promotion."""
     live_audit = teacher_dir / TEACHER_AUDIT_FILENAME
     live_ckpt = teacher_dir / CHECKPOINTS_DIRNAME
-    backup_ckpt = teacher_dir / f"checkpoints.old_{run_uuid}"
     live_oof = teacher_dir / OOF_FILENAME
     live_latents = teacher_dir / LATENTS_FILENAME
     live_history = teacher_dir / HISTORY_FILENAME
+    backup_dir = teacher_dir / f".backup_{run_uuid}"
 
-    for target in (live_audit, live_ckpt, live_oof, live_latents, live_history):
+    live_targets = (live_audit, live_ckpt, live_oof, live_latents, live_history)
+    for target in live_targets:
         if target.is_symlink():
             msg = f"Refusing to overwrite symlink teacher artifact: {target}"
             raise TeacherError(msg)
 
-    # 1. Remove old audit commit marker first so lock-free readers never see mixed generations.
-    live_audit.unlink(missing_ok=True)
-    moved_live_to_backup = False
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    backed_up: list[tuple[Path, Path]] = []
+    promoted: list[Path] = []
     try:
-        # 2. Move existing checkpoints/ to backup sibling if present.
-        if live_ckpt.exists():
-            os.replace(live_ckpt, backup_ckpt)
-            moved_live_to_backup = True
-        # 3. Promote staged checkpoints/ -> live checkpoints/.
-        os.replace(staged_ckpt, live_ckpt)
-        # 4. Promote staged Parquet files.
-        os.replace(staged_oof, live_oof)
-        os.replace(staged_latents, live_latents)
-        os.replace(staged_history, live_history)
-        # 5. Write teacher_audit.json LAST as the atomic commit marker.
+        # 1. Move all existing live artifacts into backup_dir (audit first so lock-free readers
+        #    never observe mixed generations while swapping).
+        for live_path in live_targets:
+            if live_path.exists():
+                bak_path = backup_dir / live_path.name
+                os.replace(live_path, bak_path)
+                backed_up.append((live_path, bak_path))
+
+        # 2. Promote staged checkpoints/ and all three Parquet files.
+        for staged_path, live_path in (
+            (staged_ckpt, live_ckpt),
+            (staged_oof, live_oof),
+            (staged_latents, live_latents),
+            (staged_history, live_history),
+        ):
+            os.replace(staged_path, live_path)
+            promoted.append(live_path)
+
+        # 3. Write teacher_audit.json LAST as the atomic commit marker.
         atomic_write_json(live_audit, final_report)
     except Exception as exc:
-        if moved_live_to_backup and backup_ckpt.exists():
-            if live_ckpt.exists():
-                shutil.rmtree(live_ckpt, ignore_errors=True)
-            with contextlib.suppress(OSError):
-                os.replace(backup_ckpt, live_ckpt)
         live_audit.unlink(missing_ok=True)
-        msg = f"Atomic promotion of teacher artifacts failed (rolled back checkpoints): {exc}"
+        for live_path in promoted:
+            _remove_path(live_path)
+
+        rollback_ok = True
+        audit_backup: tuple[Path, Path] | None = None
+        for live_path, bak_path in reversed(backed_up):
+            if live_path == live_audit:
+                audit_backup = (live_path, bak_path)
+                continue
+            if bak_path.exists():
+                _remove_path(live_path)
+                try:
+                    os.replace(bak_path, live_path)
+                except OSError:
+                    rollback_ok = False
+
+        if rollback_ok and audit_backup is not None and audit_backup[1].exists():
+            try:
+                os.replace(audit_backup[1], audit_backup[0])
+            except OSError:
+                rollback_ok = False
+
+        if rollback_ok:
+            shutil.rmtree(backup_dir, ignore_errors=True)
+        msg = (
+            f"Atomic promotion of teacher artifacts failed "
+            f"(rolled back={'complete' if rollback_ok else 'partial; backup preserved'}): {exc}"
+        )
         raise TeacherError(msg) from exc
-    finally:
-        shutil.rmtree(backup_ckpt, ignore_errors=True)
+
+    # Delete backup only after the audit commit marker succeeded.
+    shutil.rmtree(backup_dir, ignore_errors=True)
     return live_audit
+
+
+def _finalize_post_promotion(
+    *,
+    request: TeacherPipelineRequest,
+    ctx: TeacherResolvedContext,
+    live_audit: Path,
+    final_report: TeacherAuditReport,
+    data_dir: Path,
+    repo_root: Path,
+    tracking_backend: TrackingBackend | None,
+) -> TeacherAuditReport:
+    """Query DVC status on promoted outputs, log MLflow run, and emit optional RunBundle."""
+    updated = final_report
+    audit_dirty = False
+
+    if not request.skip_dvc and not request.synthetic:
+        dvc_status, dvc_warn = check_dvc_status(
+            ctx.dirs.teacher_dir,
+            timeout_seconds=ctx.splits_cfg.dvc_status_timeout_seconds,
+        )
+        new_warnings = (*updated.warnings, dvc_warn) if dvc_warn else updated.warnings
+        updated = updated.model_copy(update={"dvc_status": dvc_status, "warnings": new_warnings})
+        audit_dirty = True
+
+    if audit_dirty:
+        atomic_write_json(live_audit, updated)
+
+    if not request.skip_cloud and not request.emit_run_bundle:
+        run_id = _emit_mlflow_tracking(
+            config=request.config,
+            teacher_cfg=ctx.teacher_cfg,
+            report=updated,
+            audit_path=live_audit,
+            repo_root=repo_root,
+            tracking_backend=tracking_backend,
+        )
+        if run_id is not None:
+            updated = updated.model_copy(update={"mlflow_run_id": run_id})
+            atomic_write_json(live_audit, updated)
+
+    if request.emit_run_bundle:
+        _emit_run_bundle_file(
+            request=request,
+            data_dir=data_dir,
+            audit_path=live_audit,
+            report=updated,
+            repo_root=repo_root,
+        )
+
+    return updated
 
 
 def run_teacher_pipeline(
@@ -658,50 +823,27 @@ def run_teacher_pipeline(
     tracking_backend: TrackingBackend | None = None,
 ) -> TeacherAuditReport:
     """Train, stage-verify, atomically promote, and track multimodal/EEG-only teacher."""
+    ctx = resolve_dirs_from_request(request)
     cfg = request.config
-    dataset_cfg, splits_cfg, norm_cfg, teacher_cfg = _resolve_required_configs(cfg)
-
-    encoders_by_mod = resolve_encoders_for_mode(
-        teacher_cfg,
-        eeg_encoder=request.eeg_encoder,
-        ppg_encoder=request.ppg_encoder,
-    )
-    dirs = resolve_teacher_dirs(
-        config=cfg,
-        dataset_cfg=dataset_cfg,
-        splits_cfg=splits_cfg,
-        norm_cfg=norm_cfg,
-        teacher_cfg=teacher_cfg,
-        dataset=request.dataset,
-        encoders_by_modality=encoders_by_mod,
-        synthetic=request.synthetic,
-        data_dir=request.data_dir,
-        processed_dir=request.processed_dir,
-        splits_dir=request.splits_dir,
-        embeddings_dir=request.embeddings_dir,
-        normalized_dir=request.normalized_dir,
-        teacher_dir=request.teacher_dir,
-    )
-
     repo_root = (request.repo_root if request.repo_root is not None else Path.cwd()).resolve()
     data_dir = (request.data_dir if request.data_dir is not None else cfg.paths.data_dir).resolve()
     effective_backend = request.reported_backend or request.backend
-    teacher_config_hash = compute_teacher_config_hash(teacher_cfg)
+    teacher_config_hash = compute_teacher_config_hash(ctx.teacher_cfg)
     lock_warnings: list[str] = []
 
-    dirs.teacher_dir.mkdir(parents=True, exist_ok=True)
+    ctx.dirs.teacher_dir.mkdir(parents=True, exist_ok=True)
 
     with pipeline_lock(
-        dirs.teacher_dir / TEACHER_LOCK_FILENAME,
-        timeout_seconds=splits_cfg.lock_timeout_seconds,
-        stale_ttl_seconds=splits_cfg.stale_lock_ttl_seconds,
+        ctx.dirs.teacher_dir / TEACHER_LOCK_FILENAME,
+        timeout_seconds=ctx.splits_cfg.lock_timeout_seconds,
+        stale_ttl_seconds=ctx.splits_cfg.stale_lock_ttl_seconds,
         warnings=lock_warnings,
         error_cls=TeacherError,
     ):
         cached = _is_fresh_cache_hit(
             request=request,
-            teacher_cfg=teacher_cfg,
-            encoders_by_mod=encoders_by_mod,
+            teacher_cfg=ctx.teacher_cfg,
+            encoders_by_mod=ctx.encoders_by_modality,
             teacher_config_hash=teacher_config_hash,
         )
         if cached is not None:
@@ -710,121 +852,76 @@ def run_teacher_pipeline(
                 _emit_run_bundle_file(
                     request=request,
                     data_dir=data_dir,
-                    audit_path=dirs.teacher_dir / TEACHER_AUDIT_FILENAME,
+                    audit_path=ctx.dirs.teacher_dir / TEACHER_AUDIT_FILENAME,
                     report=cached_report,
                     repo_root=repo_root,
                 )
             return cached_report
 
         start_time = time.perf_counter()
-        inputs: LoadedTeacherInputs = load_teacher_inputs(
-            dirs=dirs,
+        inputs = load_teacher_inputs(
+            dirs=ctx.dirs,
             dataset=request.dataset,
-            dataset_cfg=dataset_cfg,
-            splits_cfg=splits_cfg,
-            teacher_cfg=teacher_cfg,
-            encoders_by_modality=encoders_by_mod,
+            dataset_cfg=ctx.dataset_cfg,
+            splits_cfg=ctx.splits_cfg,
+            teacher_cfg=ctx.teacher_cfg,
+            encoders_by_modality=ctx.encoders_by_modality,
             synthetic=request.synthetic,
             strict_full=request.strict_full,
         )
         fold_trainer = _load_fold_trainer(request.trainer)
         modality_dims: dict[Modality, int] = {
-            m: inputs.modality_inputs[m].embedding_dim for m in teacher_cfg.modalities
+            m: inputs.modality_inputs[m].embedding_dim for m in ctx.teacher_cfg.modalities
         }
         param_count = expected_param_count(
-            teacher_cfg.modalities,
+            ctx.teacher_cfg.modalities,
             modality_dims,
-            proj_dim=teacher_cfg.proj_dim,
-            latent_dim=teacher_cfg.latent_dim,
+            proj_dim=ctx.teacher_cfg.proj_dim,
+            latent_dim=ctx.teacher_cfg.latent_dim,
         )
-        if param_count > teacher_cfg.max_param_count:
+        if param_count > ctx.teacher_cfg.max_param_count:
             msg = (
                 f"Teacher parameter count ({param_count:,}) exceeds "
-                f"max_param_count ({teacher_cfg.max_param_count:,})"
+                f"max_param_count ({ctx.teacher_cfg.max_param_count:,})"
             )
             raise TeacherError(msg)
 
         run_uuid = uuid.uuid4().hex[:12]
-        staged_ckpt = dirs.teacher_dir / f"checkpoints.staging_{run_uuid}"
-        staged_oof = dirs.teacher_dir / f".staging_{run_uuid}_{OOF_FILENAME}"
-        staged_latents = dirs.teacher_dir / f".staging_{run_uuid}_{LATENTS_FILENAME}"
-        staged_history = dirs.teacher_dir / f".staging_{run_uuid}_{HISTORY_FILENAME}"
+        staged_ckpt = ctx.dirs.teacher_dir / f"checkpoints.staging_{run_uuid}"
+        staged_oof = ctx.dirs.teacher_dir / f".staging_{run_uuid}_{OOF_FILENAME}"
+        staged_latents = ctx.dirs.teacher_dir / f".staging_{run_uuid}_{LATENTS_FILENAME}"
+        staged_history = ctx.dirs.teacher_dir / f".staging_{run_uuid}_{HISTORY_FILENAME}"
 
         try:
             staged_ckpt.mkdir(parents=True, exist_ok=True)
-            fold_pairs: list[tuple[FoldMatrices, FoldTrainOutcome]] = []
-            fold_records: list[FoldTrainingRecord] = []
-            all_history: list[FoldEpochMetrics] = []
-            all_warnings: list[str] = list(lock_warnings)
-
-            for protocol in splits_cfg.protocols:
-                split_tbl = inputs.split_tables_by_protocol[protocol]
-                fold_ids = sorted({int(f) for f in split_tbl.column("fold_id").to_pylist()})
-                for fold_id in fold_ids:
-                    fold_mat = assemble_fold_matrices(
-                        inputs,
-                        modalities=teacher_cfg.modalities,
-                        protocol=protocol,
-                        fold_id=fold_id,
-                    )
-                    outcome = fold_trainer(
-                        fold=fold_mat,
-                        teacher_cfg=teacher_cfg,
-                        modality_dims=modality_dims,
-                        base_seed=cfg.seed,
-                        checkpoints_root=staged_ckpt,
-                    )
-                    fold_pairs.append((fold_mat, outcome))
-                    fold_records.append(outcome.record)
-                    all_history.extend(outcome.history)
-                    all_warnings.extend(outcome.warnings)
-
-            oof_tbl = _build_oof_table(fold_pairs=fold_pairs, teacher_cfg=teacher_cfg)
-            latents_tbl, pooled_std_by_ckpt, min_fold_std_by_ckpt = _build_latents_table_and_stats(
-                fold_pairs=fold_pairs,
-                latent_dim=teacher_cfg.latent_dim,
-            )
-            history_tbl = _build_history_table(all_history)
-
-            pq.write_table(oof_tbl, staged_oof, compression="zstd")
-            pq.write_table(
-                latents_tbl,
-                staged_latents,
-                compression="zstd",
-                use_dictionary=_LATENTS_DICTIONARY_COLS,
-            )
-            pq.write_table(history_tbl, staged_history, compression="zstd")
-
-            metrics_summaries = _compute_all_metric_summaries(
-                oof_tbl=oof_tbl,
-                protocols=splits_cfg.protocols,
+            staged_summary = _train_and_write_staged_artifacts(
+                inputs=inputs,
+                splits_cfg=ctx.splits_cfg,
+                teacher_cfg=ctx.teacher_cfg,
+                modality_dims=modality_dims,
+                base_seed=cfg.seed,
+                fold_trainer=fold_trainer,
+                staged_ckpt=staged_ckpt,
+                staged_oof=staged_oof,
+                staged_latents=staged_latents,
+                staged_history=staged_history,
+                initial_warnings=lock_warnings,
             )
             elapsed_sec = max(time.perf_counter() - start_time, 1e-6)
-            hardware = probe_hardware_telemetry()
-
-            dvc_status: DvcStatus = "skipped"
-            if not request.skip_dvc and not request.synthetic:
-                dvc_status, dvc_warn = check_dvc_status(
-                    dirs.teacher_dir,
-                    timeout_seconds=splits_cfg.dvc_status_timeout_seconds,
-                )
-                if dvc_warn:
-                    all_warnings.append(dvc_warn)
-
             candidate_report = TeacherAuditReport(
                 dataset=request.dataset,
-                mode=teacher_cfg.mode,
-                model_name=teacher_cfg.model_name,
+                mode=ctx.teacher_cfg.mode,
+                model_name=ctx.teacher_cfg.model_name,
                 trainer=request.trainer,
                 backend=effective_backend,
-                modalities=teacher_cfg.modalities,
+                modalities=ctx.teacher_cfg.modalities,
                 modality_provenance={
-                    m: inputs.modality_inputs[m].provenance for m in teacher_cfg.modalities
+                    m: inputs.modality_inputs[m].provenance for m in ctx.teacher_cfg.modalities
                 },
-                latent_dim=teacher_cfg.latent_dim,
-                proj_dim=teacher_cfg.proj_dim,
+                latent_dim=ctx.teacher_cfg.latent_dim,
+                proj_dim=ctx.teacher_cfg.proj_dim,
                 param_count=param_count,
-                max_epochs=teacher_cfg.max_epochs,
+                max_epochs=ctx.teacher_cfg.max_epochs,
                 seed=cfg.seed,
                 is_synthetic=request.synthetic,
                 n_subjects=inputs.n_subjects,
@@ -839,35 +936,34 @@ def run_teacher_pipeline(
                 oof_sha256=compute_file_sha256(staged_oof),
                 latents_sha256=compute_file_sha256(staged_latents),
                 history_sha256=compute_file_sha256(staged_history),
-                fold_records=tuple(fold_records),
-                metrics=metrics_summaries,
-                latent_median_std_by_checkpoint=pooled_std_by_ckpt,
-                latent_min_fold_median_std_by_checkpoint=min_fold_std_by_ckpt,
-                hardware=hardware,
+                fold_records=staged_summary.fold_records,
+                metrics=staged_summary.metrics,
+                latent_median_std_by_checkpoint=staged_summary.pooled_std_by_ckpt,
+                latent_min_fold_median_std_by_checkpoint=staged_summary.min_fold_std_by_ckpt,
+                hardware=probe_hardware_telemetry(),
                 cache_hit=False,
                 elapsed_sec=elapsed_sec,
-                dvc_status=dvc_status,
+                dvc_status="skipped",
                 mlflow_run_id=None,
                 passed=False,
                 errors=(),
-                warnings=tuple(all_warnings),
+                warnings=staged_summary.warnings,
             )
 
-            staged_paths = TeacherArtifactPaths(
-                checkpoints_dir=staged_ckpt,
-                oof_path=staged_oof,
-                latents_path=staged_latents,
-                history_path=staged_history,
-                audit_path=None,
-            )
             staged_res = evaluate_teacher_dir(
                 inputs=inputs,
-                splits_cfg=splits_cfg,
-                teacher_cfg=teacher_cfg,
+                splits_cfg=ctx.splits_cfg,
+                teacher_cfg=ctx.teacher_cfg,
                 dataset=request.dataset,
                 synthetic=request.synthetic,
                 candidate_report=candidate_report,
-                artifact_paths=staged_paths,
+                artifact_paths=TeacherArtifactPaths(
+                    checkpoints_dir=staged_ckpt,
+                    oof_path=staged_oof,
+                    latents_path=staged_latents,
+                    history_path=staged_history,
+                    audit_path=None,
+                ),
                 check_dvc=False,
             )
             if not staged_res.passed:
@@ -878,7 +974,7 @@ def run_teacher_pipeline(
                 update={"passed": True, "warnings": staged_res.warnings}
             )
             live_audit = _promote_staged_outputs(
-                teacher_dir=dirs.teacher_dir,
+                teacher_dir=ctx.dirs.teacher_dir,
                 staged_ckpt=staged_ckpt,
                 staged_oof=staged_oof,
                 staged_latents=staged_latents,
@@ -892,26 +988,12 @@ def run_teacher_pipeline(
             staged_latents.unlink(missing_ok=True)
             staged_history.unlink(missing_ok=True)
 
-        if not request.skip_cloud and not request.emit_run_bundle:
-            run_id = _emit_mlflow_tracking(
-                config=cfg,
-                teacher_cfg=teacher_cfg,
-                report=final_report,
-                audit_path=live_audit,
-                repo_root=repo_root,
-                tracking_backend=tracking_backend,
-            )
-            if run_id is not None:
-                final_report = final_report.model_copy(update={"mlflow_run_id": run_id})
-                atomic_write_json(live_audit, final_report)
-
-        if request.emit_run_bundle:
-            _emit_run_bundle_file(
-                request=request,
-                data_dir=data_dir,
-                audit_path=live_audit,
-                report=final_report,
-                repo_root=repo_root,
-            )
-
-        return final_report
+        return _finalize_post_promotion(
+            request=request,
+            ctx=ctx,
+            live_audit=live_audit,
+            final_report=final_report,
+            data_dir=data_dir,
+            repo_root=repo_root,
+            tracking_backend=tracking_backend,
+        )

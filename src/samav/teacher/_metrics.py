@@ -124,6 +124,99 @@ def compute_safe_auroc(
     return float(roc_auc_score(y_true, y_prob))
 
 
+def is_better_vk_epoch(
+    *,
+    epoch: int,
+    val_auroc_mean: float,
+    val_loss: float,
+    best_auroc: float,
+    best_loss: float,
+) -> bool:
+    """Return True if the current epoch strictly beats the best V_K checkpoint."""
+    return (
+        epoch == 1
+        or val_auroc_mean > best_auroc + VK_TIE_ATOL
+        or (abs(val_auroc_mean - best_auroc) <= VK_TIE_ATOL and val_loss < best_loss - VK_TIE_ATOL)
+    )
+
+
+def assemble_checkpoint_inference_output(
+    *,
+    checkpoint_type: CheckpointType,
+    train_out: tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]],
+    val_out: tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]],
+    test_out: tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]],
+) -> CheckpointInferenceOutput:
+    """Assemble active-role latents/logits and derived test probabilities for one checkpoint."""
+    train_lt, train_lv, train_la = train_out
+    val_lt, val_lv, val_la = val_out
+    test_lt, test_lv, test_la = test_out
+    prob_v = sigmoid_f64(test_lv)
+    prob_a = sigmoid_f64(test_la)
+    prob_s = derive_stress_prob_f64(prob_v, prob_a)
+    return CheckpointInferenceOutput(
+        checkpoint_type=checkpoint_type,
+        train_lt=train_lt,
+        train_logit_valence=train_lv,
+        train_logit_arousal=train_la,
+        val_lt=val_lt,
+        val_logit_valence=val_lv,
+        val_logit_arousal=val_la,
+        test_lt=test_lt,
+        test_logit_valence=test_lv,
+        test_logit_arousal=test_la,
+        test_prob_valence=prob_v,
+        test_prob_arousal=prob_a,
+        test_prob_stress=prob_s,
+    )
+
+
+def build_fold_training_record(
+    *,
+    protocol: SplitProtocol,
+    fold_id: int,
+    fold_seed: int,
+    n_train_windows: int,
+    n_val_windows: int,
+    n_test_windows: int,
+    n_excluded_windows: int,
+    vk_epoch: int,
+    vk_val_auroc_mean: float,
+    vk_val_loss: float,
+    final_epoch: int,
+    final_val_auroc_mean: float,
+    final_val_loss: float,
+    vk_checkpoint_rel_path: str,
+    vk_checkpoint_sha256: str,
+    final_checkpoint_rel_path: str,
+    final_checkpoint_sha256: str,
+    pos_weight_valence: float,
+    pos_weight_arousal: float,
+) -> FoldTrainingRecord:
+    """Build a validated FoldTrainingRecord shared across torch and mock fold trainers."""
+    return FoldTrainingRecord(
+        protocol=protocol,
+        fold_id=fold_id,
+        fold_seed=fold_seed,
+        n_train_windows=n_train_windows,
+        n_val_windows=n_val_windows,
+        n_test_windows=n_test_windows,
+        n_excluded_windows=n_excluded_windows,
+        vk_epoch=vk_epoch,
+        vk_val_auroc_mean=vk_val_auroc_mean,
+        vk_val_loss=vk_val_loss,
+        final_epoch=final_epoch,
+        final_val_auroc_mean=final_val_auroc_mean,
+        final_val_loss=final_val_loss,
+        vk_checkpoint_rel_path=vk_checkpoint_rel_path,
+        vk_checkpoint_sha256=vk_checkpoint_sha256,
+        final_checkpoint_rel_path=final_checkpoint_rel_path,
+        final_checkpoint_sha256=final_checkpoint_sha256,
+        pos_weight_valence=pos_weight_valence,
+        pos_weight_arousal=pos_weight_arousal,
+    )
+
+
 def select_vk_epoch_sequential(
     epochs: Sequence[int],
     val_auroc_means: Sequence[float],

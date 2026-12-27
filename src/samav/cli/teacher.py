@@ -37,9 +37,8 @@ from samav.config.schema import (
 )
 from samav.errors import ComputeError, SamavError, TeacherError
 from samav.teacher.data_loader import (
-    load_teacher_inputs,
-    resolve_encoders_for_mode,
-    resolve_teacher_dirs,
+    estimate_local_latents_bytes_from_splits,
+    resolve_teacher_context,
 )
 from samav.teacher.job_spec import build_remote_teacher_job_spec
 from samav.teacher.pipeline import (
@@ -291,6 +290,211 @@ def _backfill_remote_mlflow_run_id(
         atomic_write_json(audit_path, updated)
 
 
+def _submit_remote_teacher(
+    *,
+    cfg: SamavConfig,
+    dataset: str,
+    mode: TeacherMode,
+    trainer: TeacherTrainerName,
+    backend: ComputeBackendName,
+    gpu: GpuType | None,
+    export_notebook: bool,
+    out_dir: Path | None,
+    gdrive_root: Path | None,
+    sync_mode: NotebookSyncMode | None,
+    rclone_remote: str | None,
+    output_mode: NotebookOutputMode | None,
+    embed_source: bool | None,
+    no_auto_disconnect: bool,
+    eeg_encoder: EncoderName,
+    ppg_encoder: EncoderName,
+    synthetic: bool,
+    strict_full: bool,
+    force: bool,
+    dry_run: bool,
+    effective_skip_cloud: bool,
+    skip_dvc: bool,
+    eff_data_dir: Path,
+    repo_root: Path,
+    processed_dir: Path | None,
+    splits_dir: Path | None,
+    embeddings_dir: Path | None,
+    normalized_dir: Path | None,
+    teacher_dir: Path | None,
+    override: list[str] | None,
+) -> int:
+    ctx = resolve_teacher_context(
+        config=cfg,
+        dataset=dataset,
+        eeg_encoder=eeg_encoder,
+        ppg_encoder=ppg_encoder,
+        synthetic=synthetic,
+        data_dir=eff_data_dir,
+        processed_dir=processed_dir,
+        splits_dir=splits_dir,
+        embeddings_dir=embeddings_dir,
+        normalized_dir=normalized_dir,
+        teacher_dir=teacher_dir,
+    )
+    estimated_bytes = estimate_local_latents_bytes_from_splits(
+        splits_dir=ctx.dirs.splits_dir,
+        splits_cfg=ctx.splits_cfg,
+        teacher_cfg=ctx.teacher_cfg,
+    )
+    spec = build_remote_teacher_job_spec(
+        cfg=cfg,
+        dataset_cfg=ctx.dataset_cfg,
+        teacher_cfg=ctx.teacher_cfg,
+        eeg_encoder=eeg_encoder,
+        ppg_encoder=ppg_encoder,
+        trainer=trainer,
+        backend=backend,
+        gpu_type=gpu,
+        synthetic=synthetic,
+        force=force,
+        strict_full=strict_full,
+        skip_cloud=effective_skip_cloud,
+        skip_dvc=skip_dvc,
+        estimated_latents_bytes=estimated_bytes,
+        overrides=tuple(override or ()),
+    )
+    if export_notebook:
+        eff_cfg = cfg.model_copy(
+            update={"paths": cfg.paths.model_copy(update={"data_dir": eff_data_dir})}
+        )
+        eff_sync_mode: NotebookSyncMode = (
+            sync_mode if sync_mode is not None else ("rclone" if rclone_remote else "none")
+        )
+        eff_output_mode: NotebookOutputMode = (
+            output_mode
+            if output_mode is not None
+            else ("drive" if eff_sync_mode == "rclone" else "download")
+        )
+        eff_embed_source: bool = (
+            embed_source if embed_source is not None else (eff_sync_mode != "rclone")
+        )
+        nb_res = export_colab_notebook(
+            spec,
+            config=eff_cfg,
+            repo_root=repo_root,
+            out_dir=out_dir,
+            gdrive_root=gdrive_root,
+            sync_mode=eff_sync_mode,
+            rclone_remote=rclone_remote,
+            output_mode=eff_output_mode,
+            embed_source=eff_embed_source,
+            auto_disconnect=not no_auto_disconnect,
+            dry_run=dry_run,
+        )
+        tag = "DRY RUN" if nb_res.dry_run else "EXPORTED"
+        _console.print(
+            f"Notebook Export [{tag}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
+            f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded}"
+        )
+        _console.print(f"  Notebook: {nb_res.notebook_path}")
+        _console.print(f"  Manifest: {nb_res.manifest_path}")
+        return 0
+
+    runner = get_compute_backend(
+        cfg,
+        profile=spec.profile,
+        repo_root=repo_root,
+        data_dir=eff_data_dir,
+    )
+    submit_res = runner.submit(spec, dry_run=dry_run)
+    _render_submit_table(submit_res, mode=mode)
+    if not dry_run and submit_res.exit_code == 0:
+        if submit_res.mlflow_run_id is not None:
+            _backfill_remote_mlflow_run_id(
+                cfg=cfg,
+                teacher_cfg=ctx.teacher_cfg,
+                teacher_dir=ctx.dirs.teacher_dir,
+                mlflow_run_id=submit_res.mlflow_run_id,
+            )
+        ver = verify_teacher(
+            config=cfg,
+            dataset=dataset,
+            eeg_encoder=eeg_encoder,
+            ppg_encoder=ppg_encoder,
+            synthetic=synthetic,
+            strict_full=strict_full,
+            check_dvc=not skip_dvc,
+            data_dir=eff_data_dir,
+            processed_dir=processed_dir,
+            splits_dir=splits_dir,
+            embeddings_dir=embeddings_dir,
+            normalized_dir=normalized_dir,
+            teacher_dir=teacher_dir,
+        )
+        _render_verification_table(ver, title=f"Post-Submit Verification ({dataset}/{mode})")
+        return 0 if ver.passed else 1
+    return submit_res.exit_code
+
+
+def _run_local_teacher(
+    *,
+    cfg: SamavConfig,
+    dataset: str,
+    mode: TeacherMode,
+    trainer: TeacherTrainerName,
+    eeg_encoder: EncoderName,
+    ppg_encoder: EncoderName,
+    synthetic: bool,
+    strict_full: bool,
+    force: bool,
+    dry_run: bool,
+    effective_skip_cloud: bool,
+    skip_dvc: bool,
+    emit_bundle: bool,
+    reported_backend: ComputeBackendName | None,
+    reported_profile: str | None,
+    bundle_dvc_target: list[str] | None,
+    eff_data_dir: Path,
+    repo_root: Path,
+    processed_dir: Path | None,
+    splits_dir: Path | None,
+    embeddings_dir: Path | None,
+    normalized_dir: Path | None,
+    teacher_dir: Path | None,
+) -> int:
+    if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
+        msg = f"Invalid --reported-profile value {reported_profile!r}"
+        raise TeacherError(msg)
+    validated_dvc_targets = _validate_bundle_dvc_targets(bundle_dvc_target)
+
+    req = TeacherPipelineRequest(
+        config=cfg,
+        dataset=dataset,
+        trainer=trainer,
+        eeg_encoder=eeg_encoder,
+        ppg_encoder=ppg_encoder,
+        synthetic=synthetic,
+        strict_full=strict_full,
+        force=force,
+        skip_cloud=effective_skip_cloud,
+        skip_dvc=skip_dvc,
+        backend="local",
+        reported_backend=reported_backend,
+        reported_profile=reported_profile,
+        data_dir=eff_data_dir,
+        processed_dir=processed_dir,
+        splits_dir=splits_dir,
+        embeddings_dir=embeddings_dir,
+        normalized_dir=normalized_dir,
+        teacher_dir=teacher_dir,
+        repo_root=repo_root,
+        emit_run_bundle=emit_bundle,
+        bundle_dvc_targets=validated_dvc_targets,
+    )
+    if dry_run:
+        _render_dry_run_plan(plan_teacher_dry_run(req))
+        return 0
+
+    report = run_teacher_pipeline(req)
+    _render_audit_leaderboard(report, title=f"Teacher Training Summary ({dataset} / {mode})")
+    return 0 if report.passed else 1
+
+
 def _train_single_mode(
     *,
     dataset: str,
@@ -327,7 +531,7 @@ def _train_single_mode(
     config_dir: Path | None,
     override: list[str] | None,
 ) -> int:
-    cfg, dataset_cfg, teacher_cfg = _load_teacher_config(
+    cfg, _, _ = _load_teacher_config(
         dataset=dataset,
         mode=mode,
         trainer=trainer,
@@ -345,202 +549,127 @@ def _train_single_mode(
         raise TeacherError(msg)
 
     if backend in {"colab", "aws_spot"}:
-        # Optional pre-flight byte-budget estimate if local splits exist
-        estimated_bytes: int | None = None
-        if cfg.splits is not None and cfg.normalization is not None:
-            encoders_by_mod = resolve_encoders_for_mode(
-                teacher_cfg,
-                eeg_encoder=eeg_encoder,
-                ppg_encoder=ppg_encoder,
-            )
-            dirs = resolve_teacher_dirs(
-                config=cfg,
-                dataset_cfg=dataset_cfg,
-                splits_cfg=cfg.splits,
-                norm_cfg=cfg.normalization,
-                teacher_cfg=teacher_cfg,
-                dataset=dataset,
-                encoders_by_modality=encoders_by_mod,
-                synthetic=synthetic,
-                data_dir=eff_data_dir,
-                processed_dir=processed_dir,
-                splits_dir=splits_dir,
-                embeddings_dir=embeddings_dir,
-                normalized_dir=normalized_dir,
-                teacher_dir=teacher_dir,
-            )
-            if (dirs.processed_dir / "manifest.parquet").is_file() and all(
-                (dirs.splits_dir / f"{p}.parquet").is_file() for p in cfg.splits.protocols
-            ):
-                try:
-                    loaded = load_teacher_inputs(
-                        dirs=dirs,
-                        dataset=dataset,
-                        dataset_cfg=dataset_cfg,
-                        splits_cfg=cfg.splits,
-                        teacher_cfg=teacher_cfg,
-                        encoders_by_modality=encoders_by_mod,
-                        synthetic=synthetic,
-                        strict_full=strict_full,
-                    )
-                    estimated_bytes = loaded.estimated_latents_bytes
-                except TeacherError:
-                    # Upstream local caches may not exist on a laptop submitting to Colab/Spot.
-                    estimated_bytes = None
-
-        spec = build_remote_teacher_job_spec(
+        return _submit_remote_teacher(
             cfg=cfg,
-            dataset_cfg=dataset_cfg,
-            teacher_cfg=teacher_cfg,
-            eeg_encoder=eeg_encoder,
-            ppg_encoder=ppg_encoder,
+            dataset=dataset,
+            mode=mode,
             trainer=trainer,
             backend=backend,
-            gpu_type=gpu,
+            gpu=gpu,
+            export_notebook=export_notebook,
+            out_dir=out_dir,
+            gdrive_root=gdrive_root,
+            sync_mode=sync_mode,
+            rclone_remote=rclone_remote,
+            output_mode=output_mode,
+            embed_source=embed_source,
+            no_auto_disconnect=no_auto_disconnect,
+            eeg_encoder=eeg_encoder,
+            ppg_encoder=ppg_encoder,
             synthetic=synthetic,
-            force=force,
             strict_full=strict_full,
-            skip_cloud=effective_skip_cloud,
+            force=force,
+            dry_run=dry_run,
+            effective_skip_cloud=effective_skip_cloud,
             skip_dvc=skip_dvc,
-            estimated_latents_bytes=estimated_bytes,
-        )
-        if export_notebook:
-            eff_cfg = cfg.model_copy(
-                update={"paths": cfg.paths.model_copy(update={"data_dir": eff_data_dir})}
-            )
-            eff_sync_mode: NotebookSyncMode = (
-                sync_mode if sync_mode is not None else ("rclone" if rclone_remote else "none")
-            )
-            eff_output_mode: NotebookOutputMode = (
-                output_mode
-                if output_mode is not None
-                else ("drive" if eff_sync_mode == "rclone" else "download")
-            )
-            eff_embed_source: bool = (
-                embed_source if embed_source is not None else (eff_sync_mode != "rclone")
-            )
-            nb_res = export_colab_notebook(
-                spec,
-                config=eff_cfg,
-                repo_root=repo_root,
-                out_dir=out_dir,
-                gdrive_root=gdrive_root,
-                sync_mode=eff_sync_mode,
-                rclone_remote=rclone_remote,
-                output_mode=eff_output_mode,
-                embed_source=eff_embed_source,
-                auto_disconnect=not no_auto_disconnect,
-                dry_run=dry_run,
-            )
-            tag = "DRY RUN" if nb_res.dry_run else "EXPORTED"
-            _console.print(
-                f"Notebook Export [{tag}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
-                f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded}"
-            )
-            _console.print(f"  Notebook: {nb_res.notebook_path}")
-            _console.print(f"  Manifest: {nb_res.manifest_path}")
-            return 0
-
-        runner = get_compute_backend(
-            cfg,
-            profile=spec.profile,
+            eff_data_dir=eff_data_dir,
             repo_root=repo_root,
-            data_dir=eff_data_dir,
+            processed_dir=processed_dir,
+            splits_dir=splits_dir,
+            embeddings_dir=embeddings_dir,
+            normalized_dir=normalized_dir,
+            teacher_dir=teacher_dir,
+            override=override,
         )
-        submit_res = runner.submit(spec, dry_run=dry_run)
-        _render_submit_table(submit_res, mode=mode)
-        if not dry_run and submit_res.exit_code == 0:
-            if cfg.splits is None or cfg.normalization is None:
-                msg = "SamavConfig requires splits and normalization blocks for post-submit verify"
-                raise TeacherError(msg)
-            encoders_by_mod = resolve_encoders_for_mode(
-                teacher_cfg,
-                eeg_encoder=eeg_encoder,
-                ppg_encoder=ppg_encoder,
-            )
-            dirs = resolve_teacher_dirs(
-                config=cfg,
-                dataset_cfg=dataset_cfg,
-                splits_cfg=cfg.splits,
-                norm_cfg=cfg.normalization,
-                teacher_cfg=teacher_cfg,
-                dataset=dataset,
-                encoders_by_modality=encoders_by_mod,
-                synthetic=synthetic,
-                data_dir=eff_data_dir,
-                processed_dir=processed_dir,
-                splits_dir=splits_dir,
-                embeddings_dir=embeddings_dir,
-                normalized_dir=normalized_dir,
-                teacher_dir=teacher_dir,
-            )
-            if submit_res.mlflow_run_id is not None:
-                _backfill_remote_mlflow_run_id(
-                    cfg=cfg,
-                    teacher_cfg=teacher_cfg,
-                    teacher_dir=dirs.teacher_dir,
-                    mlflow_run_id=submit_res.mlflow_run_id,
-                )
-            ver = verify_teacher(
-                config=cfg,
-                dataset=dataset,
-                eeg_encoder=eeg_encoder,
-                ppg_encoder=ppg_encoder,
-                synthetic=synthetic,
-                strict_full=strict_full,
-                check_dvc=not skip_dvc,
-                data_dir=eff_data_dir,
-                processed_dir=processed_dir,
-                splits_dir=splits_dir,
-                embeddings_dir=embeddings_dir,
-                normalized_dir=normalized_dir,
-                teacher_dir=teacher_dir,
-            )
-            _render_verification_table(ver, title=f"Post-Submit Verification ({dataset}/{mode})")
-            return 0 if ver.passed else 1
-        return submit_res.exit_code
 
-    if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
-        msg = f"Invalid --reported-profile value {reported_profile!r}"
-        raise TeacherError(msg)
-    validated_dvc_targets = _validate_bundle_dvc_targets(bundle_dvc_target)
-
-    req = TeacherPipelineRequest(
-        config=cfg,
+    return _run_local_teacher(
+        cfg=cfg,
         dataset=dataset,
+        mode=mode,
         trainer=trainer,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
         synthetic=synthetic,
         strict_full=strict_full,
         force=force,
-        skip_cloud=effective_skip_cloud,
+        dry_run=dry_run,
+        effective_skip_cloud=effective_skip_cloud,
         skip_dvc=skip_dvc,
-        backend="local",
+        emit_bundle=emit_bundle,
         reported_backend=reported_backend,
         reported_profile=reported_profile,
-        data_dir=eff_data_dir,
+        bundle_dvc_target=bundle_dvc_target,
+        eff_data_dir=eff_data_dir,
+        repo_root=repo_root,
         processed_dir=processed_dir,
         splits_dir=splits_dir,
         embeddings_dir=embeddings_dir,
         normalized_dir=normalized_dir,
         teacher_dir=teacher_dir,
-        repo_root=repo_root,
-        emit_run_bundle=emit_bundle,
-        bundle_dvc_targets=validated_dvc_targets,
     )
 
-    if dry_run:
-        plan = plan_teacher_dry_run(req)
-        _render_dry_run_plan(plan)
-        return 0
 
-    report = run_teacher_pipeline(req)
-    _render_audit_leaderboard(
-        report,
-        title=f"Teacher Training Summary ({dataset} / {mode})",
+def _validate_mode_all_flags(
+    *,
+    teacher_dir: Path | None,
+    override: list[str] | None,
+    export_notebook: bool = False,
+    emit_bundle: bool = False,
+) -> None:
+    if teacher_dir is not None:
+        msg = "--teacher-dir cannot be combined with --mode all"
+        raise TeacherError(msg)
+    if any(ov.startswith("teacher=") for ov in (override or ())):
+        msg = "-o teacher=... group override cannot be combined with --mode all"
+        raise TeacherError(msg)
+    if export_notebook:
+        msg = "--export-notebook cannot be combined with --mode all; run one mode at a time"
+        raise TeacherError(msg)
+    if emit_bundle:
+        msg = "--emit-bundle cannot be combined with --mode all"
+        raise TeacherError(msg)
+
+
+def _verify_single_mode(
+    *,
+    dataset: str,
+    mode: TeacherMode,
+    eeg_encoder: EncoderName,
+    ppg_encoder: EncoderName,
+    synthetic: bool,
+    strict_full: bool,
+    skip_dvc: bool,
+    data_dir: Path | None,
+    processed_dir: Path | None,
+    splits_dir: Path | None,
+    embeddings_dir: Path | None,
+    normalized_dir: Path | None,
+    teacher_dir: Path | None,
+    config_dir: Path | None,
+    override: list[str] | None,
+) -> TeacherVerificationResult:
+    cfg, _, _ = _load_teacher_config(
+        dataset=dataset,
+        mode=mode,
+        trainer=None,
+        config_dir=config_dir,
+        overrides=override,
     )
-    return 0 if report.passed else 1
+    return verify_teacher(
+        config=cfg,
+        dataset=dataset,
+        eeg_encoder=eeg_encoder,
+        ppg_encoder=ppg_encoder,
+        synthetic=synthetic,
+        strict_full=strict_full,
+        check_dvc=not skip_dvc,
+        data_dir=data_dir,
+        processed_dir=processed_dir,
+        splits_dir=splits_dir,
+        embeddings_dir=embeddings_dir,
+        normalized_dir=normalized_dir,
+        teacher_dir=teacher_dir,
+    )
 
 
 @teacher_app.command("train")
@@ -680,18 +809,12 @@ def teacher_train_cmd(
     """Train and verify the Multimodal and/or EEG-Only Teacher across P1-S04 splits."""
     try:
         if mode == "all":
-            if teacher_dir is not None:
-                msg = "--teacher-dir cannot be combined with --mode all"
-                raise TeacherError(msg)
-            if any(ov.startswith("teacher=") for ov in (override or ())):
-                msg = "-o teacher=... group override cannot be combined with --mode all"
-                raise TeacherError(msg)
-            if export_notebook:
-                msg = "--export-notebook cannot be combined with --mode all; run one mode at a time"
-                raise TeacherError(msg)
-            if emit_bundle:
-                msg = "--emit-bundle cannot be combined with --mode all"
-                raise TeacherError(msg)
+            _validate_mode_all_flags(
+                teacher_dir=teacher_dir,
+                override=override,
+                export_notebook=export_notebook,
+                emit_bundle=emit_bundle,
+            )
             modes_to_run: tuple[TeacherMode, ...] = TEACHER_MODES
         else:
             modes_to_run = (mode,)
@@ -810,36 +933,27 @@ def teacher_verify_cmd(
     """Read-only 5-gate verification of persisted Teacher artifacts."""
     try:
         if mode == "all":
-            if teacher_dir is not None:
-                msg = "--teacher-dir cannot be combined with --mode all"
-                raise TeacherError(msg)
-            if any(ov.startswith("teacher=") for ov in (override or ())):
-                msg = "-o teacher=... group override cannot be combined with --mode all"
-                raise TeacherError(msg)
-            results: dict[TeacherMode, TeacherVerificationResult] = {}
-            for single_mode in TEACHER_MODES:
-                cfg, _, _ = _load_teacher_config(
+            _validate_mode_all_flags(teacher_dir=teacher_dir, override=override)
+            results: dict[TeacherMode, TeacherVerificationResult] = {
+                single_mode: _verify_single_mode(
                     dataset=dataset,
                     mode=single_mode,
-                    trainer=None,
-                    config_dir=config_dir,
-                    overrides=override,
-                )
-                results[single_mode] = verify_teacher(
-                    config=cfg,
-                    dataset=dataset,
                     eeg_encoder=eeg_encoder,
                     ppg_encoder=ppg_encoder,
                     synthetic=synthetic,
                     strict_full=strict_full,
-                    check_dvc=not skip_dvc,
+                    skip_dvc=skip_dvc,
                     data_dir=data_dir,
                     processed_dir=processed_dir,
                     splits_dir=splits_dir,
                     embeddings_dir=embeddings_dir,
                     normalized_dir=normalized_dir,
                     teacher_dir=None,
+                    config_dir=config_dir,
+                    override=override,
                 )
+                for single_mode in TEACHER_MODES
+            }
             envelope = MultiModeTeacherVerificationResult(
                 passed=all(r.passed for r in results.values()),
                 dataset=dataset,
@@ -855,27 +969,22 @@ def teacher_verify_cmd(
                     )
             raise typer.Exit(code=0 if envelope.passed else 1)
 
-        cfg, _, _ = _load_teacher_config(
+        res = _verify_single_mode(
             dataset=dataset,
             mode=mode,
-            trainer=None,
-            config_dir=config_dir,
-            overrides=override,
-        )
-        res = verify_teacher(
-            config=cfg,
-            dataset=dataset,
             eeg_encoder=eeg_encoder,
             ppg_encoder=ppg_encoder,
             synthetic=synthetic,
             strict_full=strict_full,
-            check_dvc=not skip_dvc,
+            skip_dvc=skip_dvc,
             data_dir=data_dir,
             processed_dir=processed_dir,
             splits_dir=splits_dir,
             embeddings_dir=embeddings_dir,
             normalized_dir=normalized_dir,
             teacher_dir=teacher_dir,
+            config_dir=config_dir,
+            override=override,
         )
         if output_format == "json":
             typer.echo(json.dumps(res.model_dump(mode="json"), indent=2, sort_keys=True))

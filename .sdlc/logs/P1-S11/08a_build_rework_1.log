@@ -1,0 +1,28 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature build-rework P1-S11"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I have applied the fixes for all 9 build review items (`B-1` through `B-9`) and updated `.sdlc/build_review/P1-S11.md`. `ruff check` and `mypy` both passed with zero issues; waiting for the targeted test run to finish before running the full test suite.
+Targeted teacher, boundary, and repo-hygiene tests passed (`28 passed, 1 skipped`). Running the full `ruff format --check`, `ruff check`, `mypy`, and `pytest` suite now.
+Completed `build-rework` for **P1-S11** — all 9 build review items (`B-1` through `B-9`) are fixed, marked `accepted` (with `action status: open`) in [P1-S11.md](file:///E:/dev/samav/.sdlc/build_review/P1-S11.md), and verified green.
+
+### Summary of Fixes
+
+- **B-1 (Transactional promotion & backup preservation):** Updated `_promote_staged_outputs()` in [pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py) to back up all 5 live artifacts (`teacher_audit.json` first, then `checkpoints/` and all 3 Parquet files) into `.backup_<uuid>`, roll back the entire previous generation on failure (restoring `teacher_audit.json` last only if all other restores succeed), and delete the backup only after the commit marker succeeds or rollback completes cleanly.
+- **B-2 (Decomposition & shared context/trainer helpers):** Extracted `_resolve_with_ro_fallback()` and `resolve_teacher_context()` in [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py), `resolve_dirs_from_request()` in [pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py), shared `is_better_vk_epoch()`, `assemble_checkpoint_inference_output()`, and `build_fold_training_record()` in [_metrics.py](file:///E:/dev/samav/src/samav/teacher/_metrics.py), and split oversized orchestration/validation functions across [pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py), [trainer_torch.py](file:///E:/dev/samav/src/samav/teacher/trainer_torch.py), [trainer_mock.py](file:///E:/dev/samav/src/samav/teacher/trainer_mock.py), [job_spec.py](file:///E:/dev/samav/src/samav/teacher/job_spec.py), [verifier.py](file:///E:/dev/samav/src/samav/teacher/verifier.py), and [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py).
+- **B-3 (Split-only remote byte estimate):** Added `estimate_local_latents_bytes_from_splits()` in [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py) and wired `_submit_remote_teacher()` in [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py) to read only local split tables (returning `None` only when split files are absent and surfacing corrupt/symlinked splits instead of swallowing `TeacherError`).
+- **B-4 (Fold-slice z-scoring & pre-grouped splits):** Pre-extracted and finite-checked `base_matrix` once per modality and pre-grouped `FoldSplitIndices` once per protocol in [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py), scaling only the active fold slices via `extract_fold_zscore_params()`.
+- **B-5 (Vectorized streaming output & verification):** Replaced row-wise Python tuple assembly in [pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py) with vectorized NumPy/PyArrow per-fold tables streamed via `pq.ParquetWriter`, and vectorized OOF threshold/probability/metric checks in [verifier.py](file:///E:/dev/samav/src/samav/teacher/verifier.py).
+- **B-6 (Config-derived DVC paths & forwarded overrides):** Updated [job_spec.py](file:///E:/dev/samav/src/samav/teacher/job_spec.py) to derive `dvc_targets` and `dvc_pull_targets` from config `*_subdir` fields and validate/forward non-`compute` `-o` Hydra overrides to the remote command.
+- **B-7 (Post-promotion DVC status):** Moved `check_dvc_status()` into `_finalize_post_promotion()` in [pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py) so it inspects the promoted directory.
+- **B-8 (Branch hygiene):** Reverted `.sdlc/config.json` to `main` (`git diff main -- .sdlc/config.json` is empty).
+- **B-9 (Batched Torch validation & strict `{0, 1}` labels):** Reused batched `_infer_split()` for validation in [trainer_torch.py](file:///E:/dev/samav/src/samav/teacher/trainer_torch.py) and enforced strict non-bool `{0, 1}` validation for `valence_bin`/`arousal_bin` in [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py).
+- **Tests:** Updated the mid-promotion rollback assertion and added regression tests for `B-3`, `B-6`, and `B-9` in [test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py).
+
+### Verification
+- `uv run ruff format --check .` -> `157 files already formatted`
+- `uv run ruff check .` -> `All checks passed!`
+- `uv run mypy` -> `Success: no issues found in 156 source files`
+- `uv run pytest` -> `334 passed, 4 skipped, 1 warning in 617.03s`
+
+STATUS: EXIT 0 (1289.5s)

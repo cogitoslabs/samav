@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import math
 from collections import defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -17,10 +16,8 @@ from samav.compute.runtime import read_bounded_json
 from samav.config.schema import (
     BaselineTarget,
     CheckpointType,
-    DatasetConfig,
     EncoderName,
     Modality,
-    NormalizationConfig,
     SamavConfig,
     SplitProtocol,
     SplitsConfig,
@@ -44,8 +41,7 @@ from samav.teacher._safetensors_io import (
 from samav.teacher.data_loader import (
     LoadedTeacherInputs,
     load_teacher_inputs,
-    resolve_encoders_for_mode,
-    resolve_teacher_dirs,
+    resolve_teacher_context,
 )
 from samav.teacher.schemas import (
     ACTIVE_LATENT_ROLES,
@@ -330,8 +326,8 @@ def _validate_history_and_vk_selection(
     errors: list[str],
 ) -> None:
     protos = history_tbl.column("protocol").to_pylist()
-    fids = [int(v) for v in history_tbl.column("fold_id").to_pylist()]
-    epochs = [int(v) for v in history_tbl.column("epoch").to_pylist()]
+    fids = history_tbl.column("fold_id").to_numpy(zero_copy_only=False)
+    epochs = history_tbl.column("epoch").to_numpy(zero_copy_only=False)
     train_losses = history_tbl.column("train_loss").to_numpy(zero_copy_only=False)
     val_losses = history_tbl.column("val_loss").to_numpy(zero_copy_only=False)
     val_av = history_tbl.column("val_auroc_valence").to_numpy(zero_copy_only=False)
@@ -350,9 +346,9 @@ def _validate_history_and_vk_selection(
 
     by_fold: dict[tuple[str, int], list[tuple[int, float, float]]] = defaultdict(list)
     for p, f, ep, am, vl in zip(
-        protos, fids, epochs, val_am.tolist(), val_losses.tolist(), strict=True
+        protos, fids.tolist(), epochs.tolist(), val_am.tolist(), val_losses.tolist(), strict=True
     ):
-        by_fold[(str(p), int(f))].append((ep, float(am), float(vl)))
+        by_fold[(str(p), int(f))].append((int(ep), float(am), float(vl)))
 
     expected_epochs = list(range(1, report.max_epochs + 1))
     records_by_key = {(r.protocol, r.fold_id): r for r in report.fold_records}
@@ -394,10 +390,10 @@ def _validate_latents_and_anti_collapse(
 ) -> dict[tuple[str, str, int, int], tuple[float, float]]:
     """Validate active-role coverage, numerical hygiene, anti-collapse, and return test logits."""
     protos = latents_tbl.column("protocol").to_pylist()
-    fids = [int(v) for v in latents_tbl.column("fold_id").to_pylist()]
+    fids = latents_tbl.column("fold_id").to_numpy(zero_copy_only=False)
     ckpts = latents_tbl.column("checkpoint_type").to_pylist()
     roles = latents_tbl.column("role").to_pylist()
-    wids = [int(v) for v in latents_tbl.column("window_id").to_pylist()]
+    wids = latents_tbl.column("window_id").to_numpy(zero_copy_only=False)
     sids = latents_tbl.column("subject_id").to_pylist()
     lv_arr = latents_tbl.column("logit_valence").to_numpy(zero_copy_only=False)
     la_arr = latents_tbl.column("logit_arousal").to_numpy(zero_copy_only=False)
@@ -421,22 +417,25 @@ def _validate_latents_and_anti_collapse(
     bad_roles: set[str] = set()
     subj_mismatch = 0
     for idx, (p, f, ck, role, wid, sid) in enumerate(
-        zip(protos, fids, ckpts, roles, wids, sids, strict=True)
+        zip(protos, fids.tolist(), ckpts, roles, wids.tolist(), sids, strict=True)
     ):
         role_s = str(role)
         if role_s not in ACTIVE_LATENT_ROLES:
             bad_roles.add(role_s)
-        key = (str(p), f, str(ck), role_s, wid)
+        key = (str(p), int(f), str(ck), role_s, int(wid))
         if key in actual_keys:
             errors.append(f"Gate 2: Duplicate row in teacher_latents.parquet: {key}")
             break
         actual_keys.add(key)
-        if inputs.subject_ids_by_window.get(wid) != str(sid):
+        if inputs.subject_ids_by_window.get(int(wid)) != str(sid):
             subj_mismatch += 1
         if role_s == "test" and str(ck) in test_indices_by_ckpt:
-            test_logits[(str(p), str(ck), f, wid)] = (float(lv_arr[idx]), float(la_arr[idx]))
+            test_logits[(str(p), str(ck), int(f), int(wid))] = (
+                float(lv_arr[idx]),
+                float(la_arr[idx]),
+            )
             test_indices_by_ckpt[str(ck)].append(idx)
-            test_indices_by_ckpt_fold[(str(ck), str(p), f)].append(idx)
+            test_indices_by_ckpt_fold[(str(ck), str(p), int(f))].append(idx)
 
     if bad_roles:
         errors.append(
@@ -452,7 +451,6 @@ def _validate_latents_and_anti_collapse(
             f"got {len(actual_keys)} rows, expected {len(expected_active_keys)}"
         )
 
-    # Gate 4: Per-fold and pooled OOF (role == 'test') anti-collapse checks
     for ckpt_type in CHECKPOINT_TYPES:
         pooled_idxs = test_indices_by_ckpt[ckpt_type]
         if not pooled_idxs:
@@ -493,112 +491,122 @@ def _validate_latents_and_anti_collapse(
     return test_logits
 
 
-def _validate_oof_and_metrics(
+def _validate_oof_rows(
     *,
     oof_tbl: pa.Table,
     report: TeacherAuditReport,
     inputs: LoadedTeacherInputs,
-    splits_cfg: SplitsConfig,
     teacher_cfg: TeacherConfig,
     expected_test_keys: set[tuple[str, str, str, int, int]],
     test_logits: Mapping[tuple[str, str, int, int], tuple[float, float]],
     errors: list[str],
-) -> None:
+) -> tuple[
+    dict[tuple[str, str, str], list[int]],
+    NDArray[np.int64],
+    NDArray[np.float64],
+    NDArray[np.int64],
+    NDArray[np.int64],
+    list[str],
+]:
+    """Validate OOF numerical bounds, threshold parity, logit parity, and coverage."""
     protos = oof_tbl.column("protocol").to_pylist()
     models = oof_tbl.column("model_name").to_pylist()
     ckpts = oof_tbl.column("checkpoint_type").to_pylist()
     targets = oof_tbl.column("target").to_pylist()
-    fids = [int(v) for v in oof_tbl.column("fold_id").to_pylist()]
-    wids = [int(v) for v in oof_tbl.column("window_id").to_pylist()]
-    sids = oof_tbl.column("subject_id").to_pylist()
-    y_trues = [int(v) for v in oof_tbl.column("y_true").to_pylist()]
-    y_probs = oof_tbl.column("y_prob").to_numpy(zero_copy_only=False)
-    y_preds = [int(v) for v in oof_tbl.column("y_pred").to_pylist()]
+    fids = oof_tbl.column("fold_id").to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
+    wids = oof_tbl.column("window_id").to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
+    sids: list[str] = [str(s) for s in oof_tbl.column("subject_id").to_pylist()]
+    y_trues = oof_tbl.column("y_true").to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
+    y_probs = oof_tbl.column("y_prob").to_numpy(zero_copy_only=False).astype(np.float64, copy=False)
+    y_preds = oof_tbl.column("y_pred").to_numpy(zero_copy_only=False).astype(np.int64, copy=False)
 
-    if not bool(np.all(np.isfinite(y_probs))):
+    probs_finite = bool(np.all(np.isfinite(y_probs)))
+    if not probs_finite:
         errors.append("Gate 3: oof_predictions.y_prob contains NaN or Inf")
     elif bool(np.any((y_probs < 0.0) | (y_probs > 1.0))):
         errors.append("Gate 3: oof_predictions.y_prob contains values outside [0.0, 1.0]")
 
+    pred_mismatches = int(np.count_nonzero(y_preds != (y_probs >= teacher_cfg.pred_threshold)))
+    if pred_mismatches > 0:
+        errors.append(
+            f"Gate 3: oof_predictions.y_pred threshold mismatch on {pred_mismatches} row(s)"
+        )
+
+    # Precompute expected probabilities from test_logits in vectorized float64
+    logit_keys = list(test_logits.keys())
+    exp_probs_by_key: dict[tuple[str, str, int, int], tuple[float, float, float]] = {}
+    if logit_keys:
+        lv_vec = np.asarray([test_logits[k][0] for k in logit_keys], dtype=np.float64)
+        la_vec = np.asarray([test_logits[k][1] for k in logit_keys], dtype=np.float64)
+        pv_vec = sigmoid_f64(lv_vec)
+        pa_vec = sigmoid_f64(la_vec)
+        ps_vec = derive_stress_prob_f64(pv_vec, pa_vec)
+        exp_probs_by_key = {
+            k: (float(pv), float(pa_v), float(ps))
+            for k, pv, pa_v, ps in zip(
+                logit_keys, pv_vec.tolist(), pa_vec.tolist(), ps_vec.tolist(), strict=True
+            )
+        }
+
     actual_keys: set[tuple[str, str, str, int, int]] = set()
-    grouped: dict[tuple[str, str, str], list[tuple[int, float, int, int, str]]] = defaultdict(list)
+    grouped_idxs: dict[tuple[str, str, str], list[int]] = defaultdict(list)
     label_mismatches = 0
-    pred_mismatches = 0
     logit_mismatches = 0
     model_mismatches = 0
 
-    for p, m_name, ck, tgt, f, wid, sid, yt, yp, ypred in zip(
-        protos,
-        models,
-        ckpts,
-        targets,
-        fids,
-        wids,
-        sids,
-        y_trues,
-        y_probs.tolist(),
-        y_preds,
-        strict=True,
+    for idx, (p, m_name, ck, tgt, f, wid, sid, yt, yp) in enumerate(
+        zip(
+            protos,
+            models,
+            ckpts,
+            targets,
+            fids.tolist(),
+            wids.tolist(),
+            sids,
+            y_trues.tolist(),
+            y_probs.tolist(),
+            strict=True,
+        )
     ):
         if str(m_name) != report.model_name:
             model_mismatches += 1
-        key = (str(p), str(ck), str(tgt), f, wid)
+        key = (str(p), str(ck), str(tgt), int(f), int(wid))
         if key in actual_keys:
             errors.append(f"Gate 2: Duplicate OOF prediction row: {key}")
             break
         actual_keys.add(key)
 
-        exp_sid = inputs.subject_ids_by_window.get(wid)
-        if exp_sid != str(sid):
+        if inputs.subject_ids_by_window.get(int(wid)) != sid:
             label_mismatches += 1
         exp_yt = (
-            inputs.valence_by_window.get(wid)
+            inputs.valence_by_window.get(int(wid))
             if tgt == "valence"
             else (
-                inputs.arousal_by_window.get(wid)
+                inputs.arousal_by_window.get(int(wid))
                 if tgt == "arousal"
-                else inputs.stress_by_window.get(wid)
+                else inputs.stress_by_window.get(int(wid))
             )
         )
-        if exp_yt != yt:
+        if exp_yt != int(yt):
             label_mismatches += 1
 
-        exp_ypred = 1 if yp >= teacher_cfg.pred_threshold else 0
-        if ypred != exp_ypred:
-            pred_mismatches += 1
-
-        logit_pair = test_logits.get((str(p), str(ck), f, wid))
-        if logit_pair is not None and math.isfinite(yp):
-            pv = float(sigmoid_f64(np.asarray([logit_pair[0]], dtype=np.float64))[0])
-            pa_val = float(sigmoid_f64(np.asarray([logit_pair[1]], dtype=np.float64))[0])
+        prob_triple = exp_probs_by_key.get((str(p), str(ck), int(f), int(wid)))
+        if prob_triple is not None and probs_finite:
             exp_prob = (
-                pv
+                prob_triple[0]
                 if tgt == "valence"
-                else (
-                    pa_val
-                    if tgt == "arousal"
-                    else float(
-                        derive_stress_prob_f64(
-                            np.asarray([pv], dtype=np.float64),
-                            np.asarray([pa_val], dtype=np.float64),
-                        )[0]
-                    )
-                )
+                else (prob_triple[1] if tgt == "arousal" else prob_triple[2])
             )
-            if abs(yp - exp_prob) > _PROB_LOGIT_ATOL:
+            if abs(float(yp) - exp_prob) > _PROB_LOGIT_ATOL:
                 logit_mismatches += 1
 
-        grouped[(str(p), str(ck), str(tgt))].append((yt, float(yp), ypred, f, str(sid)))
+        grouped_idxs[(str(p), str(ck), str(tgt))].append(idx)
 
     if model_mismatches > 0:
         errors.append(f"Gate 2: oof_predictions.model_name mismatch on {model_mismatches} row(s)")
     if label_mismatches > 0:
         errors.append(
             f"Gate 2: oof_predictions manifest label/subject mismatch on {label_mismatches} row(s)"
-        )
-    if pred_mismatches > 0:
-        errors.append(
-            f"Gate 3: oof_predictions.y_pred threshold mismatch on {pred_mismatches} row(s)"
         )
     if logit_mismatches > 0:
         errors.append(
@@ -611,7 +619,22 @@ def _validate_oof_and_metrics(
             f"got {len(actual_keys)} rows, expected {len(expected_test_keys)}"
         )
 
-    # Gate 5: Recompute all 18 (protocol, checkpoint_type, target) metrics
+    return grouped_idxs, y_trues, y_probs, y_preds, fids, sids
+
+
+def _recompute_and_verify_metrics(
+    *,
+    report: TeacherAuditReport,
+    splits_cfg: SplitsConfig,
+    grouped_idxs: Mapping[tuple[str, str, str], list[int]],
+    y_trues: NDArray[np.int64],
+    y_probs: NDArray[np.float64],
+    y_preds: NDArray[np.int64],
+    fids: NDArray[np.int64],
+    sids: list[str],
+    errors: list[str],
+) -> None:
+    """Gate 5: Recompute all 18 (protocol, checkpoint_type, target) metrics and compare."""
     audit_metrics_by_key: dict[
         tuple[SplitProtocol, CheckpointType, BaselineTarget], CheckpointMetricSummary
     ] = {(m.protocol, m.checkpoint_type, m.target): m for m in report.metrics}
@@ -631,13 +654,14 @@ def _validate_oof_and_metrics(
     for proto in splits_cfg.protocols:
         for ck in CHECKPOINT_TYPES:
             for tgt in TEACHER_TARGETS:
-                rows = grouped.get((proto, ck, tgt), [])
-                if not rows:
+                idxs = grouped_idxs.get((proto, ck, tgt))
+                if not idxs:
                     errors.append(f"Gate 5: Missing OOF rows for ({proto}, {ck}, {tgt})")
                     continue
-                yt_arr = np.asarray([r[0] for r in rows], dtype=np.int64)
-                yp_arr = np.asarray([r[1] for r in rows], dtype=np.float64)
-                ypred_arr = np.asarray([r[2] for r in rows], dtype=np.int64)
+                idx_arr = np.asarray(idxs, dtype=np.int64)
+                yt_arr = y_trues[idx_arr]
+                yp_arr = y_probs[idx_arr]
+                ypred_arr = y_preds[idx_arr]
                 if splits_cfg.require_both_classes and np.unique(yt_arr).size < 2:
                     errors.append(
                         f"Gate 5: Pooled OOF y_true for ({proto}, {ck}, {tgt}) has < 2 classes"
@@ -649,18 +673,53 @@ def _validate_oof_and_metrics(
                     yt_arr, yp_arr, ypred_arr
                 )
                 audit_m = audit_metrics_by_key[(proto, ck, tgt)]
+                n_folds = int(np.unique(fids[idx_arr]).size)
+                n_subjs = len({sids[i] for i in idxs})
                 if (
                     abs(bal_acc - audit_m.balanced_accuracy) > _METRIC_ATOL
                     or abs(macro_f1 - audit_m.macro_f1) > _METRIC_ATOL
                     or abs(auroc - audit_m.auroc) > _METRIC_ATOL
                     or cm != audit_m.confusion_matrix
-                    or len(rows) != audit_m.n_test_samples
-                    or len({r[3] for r in rows}) != audit_m.num_folds
-                    or len({r[4] for r in rows}) != audit_m.n_subjects
+                    or len(idxs) != audit_m.n_test_samples
+                    or n_folds != audit_m.num_folds
+                    or n_subjs != audit_m.n_subjects
                 ):
                     errors.append(
                         f"Gate 5: Metric recomputation mismatch for ({proto}, {ck}, {tgt})"
                     )
+
+
+def _validate_oof_and_metrics(
+    *,
+    oof_tbl: pa.Table,
+    report: TeacherAuditReport,
+    inputs: LoadedTeacherInputs,
+    splits_cfg: SplitsConfig,
+    teacher_cfg: TeacherConfig,
+    expected_test_keys: set[tuple[str, str, str, int, int]],
+    test_logits: Mapping[tuple[str, str, int, int], tuple[float, float]],
+    errors: list[str],
+) -> None:
+    grouped_idxs, y_trues, y_probs, y_preds, fids, sids = _validate_oof_rows(
+        oof_tbl=oof_tbl,
+        report=report,
+        inputs=inputs,
+        teacher_cfg=teacher_cfg,
+        expected_test_keys=expected_test_keys,
+        test_logits=test_logits,
+        errors=errors,
+    )
+    _recompute_and_verify_metrics(
+        report=report,
+        splits_cfg=splits_cfg,
+        grouped_idxs=grouped_idxs,
+        y_trues=y_trues,
+        y_probs=y_probs,
+        y_preds=y_preds,
+        fids=fids,
+        sids=sids,
+        errors=errors,
+    )
 
 
 def evaluate_teacher_dir(
@@ -691,20 +750,21 @@ def evaluate_teacher_dir(
     expected_folds: set[tuple[SplitProtocol, int]] = set()
     expected_test_keys: set[tuple[str, str, str, int, int]] = set()
     expected_active_keys: set[tuple[str, int, str, str, int]] = set()
-    for proto, split_tbl in inputs.split_tables_by_protocol.items():
-        fids = [int(v) for v in split_tbl.column("fold_id").to_pylist()]
-        wids = [int(v) for v in split_tbl.column("window_id").to_pylist()]
-        roles = split_tbl.column("role").to_pylist()
-        for f, wid, role in zip(fids, wids, roles, strict=True):
-            expected_folds.add((proto, f))
-            role_s = str(role)
-            if role_s in ACTIVE_LATENT_ROLES:
-                for ck in CHECKPOINT_TYPES:
-                    expected_active_keys.add((proto, f, ck, role_s, wid))
-            if role_s == "test":
-                for ck in CHECKPOINT_TYPES:
-                    for tgt in TEACHER_TARGETS:
-                        expected_test_keys.add((proto, ck, tgt, f, wid))
+    for proto, folds_map in inputs.fold_indices_by_protocol.items():
+        for fid, fold_idx in folds_map.items():
+            expected_folds.add((proto, fid))
+            for role_name, wids_arr in (
+                ("train", fold_idx.train_window_ids),
+                ("val", fold_idx.val_window_ids),
+                ("test", fold_idx.test_window_ids),
+            ):
+                for wid in wids_arr.tolist():
+                    for ck in CHECKPOINT_TYPES:
+                        expected_active_keys.add((proto, fid, ck, role_name, int(wid)))
+                    if role_name == "test":
+                        for ck in CHECKPOINT_TYPES:
+                            for tgt in TEACHER_TARGETS:
+                                expected_test_keys.add((proto, ck, tgt, fid, int(wid)))
 
     _validate_checkpoints_and_tensors(
         report=candidate_report,
@@ -781,33 +841,11 @@ def verify_teacher(
     teacher_dir: Path | None = None,
 ) -> TeacherVerificationResult:
     """Read-only 5-gate verification entry point for a live teacher output directory."""
-    if (
-        config.dataset is None
-        or config.splits is None
-        or config.normalization is None
-        or config.teacher is None
-    ):
-        msg = "SamavConfig requires dataset, splits, normalization, and teacher blocks"
-        raise TeacherError(msg)
-
-    dataset_cfg: DatasetConfig = config.dataset
-    splits_cfg: SplitsConfig = config.splits
-    norm_cfg: NormalizationConfig = config.normalization
-    teacher_cfg: TeacherConfig = config.teacher
-
-    encoders_by_mod = resolve_encoders_for_mode(
-        teacher_cfg,
+    ctx = resolve_teacher_context(
+        config=config,
+        dataset=dataset,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
-    )
-    dirs = resolve_teacher_dirs(
-        config=config,
-        dataset_cfg=dataset_cfg,
-        splits_cfg=splits_cfg,
-        norm_cfg=norm_cfg,
-        teacher_cfg=teacher_cfg,
-        dataset=dataset,
-        encoders_by_modality=encoders_by_mod,
         synthetic=synthetic,
         data_dir=data_dir,
         processed_dir=processed_dir,
@@ -817,19 +855,19 @@ def verify_teacher(
         teacher_dir=teacher_dir,
     )
 
-    audit_path = dirs.teacher_dir / TEACHER_AUDIT_FILENAME
+    audit_path = ctx.dirs.teacher_dir / TEACHER_AUDIT_FILENAME
     if audit_path.is_symlink():
         return TeacherVerificationResult(
             passed=False,
-            teacher_dir=dirs.teacher_dir,
-            mode=teacher_cfg.mode,
+            teacher_dir=ctx.dirs.teacher_dir,
+            mode=ctx.teacher_cfg.mode,
             errors=(f"Refusing symlink {TEACHER_AUDIT_FILENAME}: {audit_path}",),
         )
     if not audit_path.is_file():
         return TeacherVerificationResult(
             passed=False,
-            teacher_dir=dirs.teacher_dir,
-            mode=teacher_cfg.mode,
+            teacher_dir=ctx.dirs.teacher_dir,
+            mode=ctx.teacher_cfg.mode,
             errors=(f"Missing {TEACHER_AUDIT_FILENAME}: {audit_path}",),
         )
 
@@ -837,50 +875,49 @@ def verify_teacher(
         audit_report = read_bounded_json(
             audit_path,
             TeacherAuditReport,
-            max_bytes=teacher_cfg.max_audit_json_bytes,
+            max_bytes=ctx.teacher_cfg.max_audit_json_bytes,
         )
     except ComputeError as exc:
         return TeacherVerificationResult(
             passed=False,
-            teacher_dir=dirs.teacher_dir,
-            mode=teacher_cfg.mode,
+            teacher_dir=ctx.dirs.teacher_dir,
+            mode=ctx.teacher_cfg.mode,
             errors=(f"Invalid {TEACHER_AUDIT_FILENAME}: {exc}",),
         )
 
     try:
         inputs = load_teacher_inputs(
-            dirs=dirs,
+            dirs=ctx.dirs,
             dataset=dataset,
-            dataset_cfg=dataset_cfg,
-            splits_cfg=splits_cfg,
-            teacher_cfg=teacher_cfg,
-            encoders_by_modality=encoders_by_mod,
+            dataset_cfg=ctx.dataset_cfg,
+            splits_cfg=ctx.splits_cfg,
+            teacher_cfg=ctx.teacher_cfg,
+            encoders_by_modality=ctx.encoders_by_modality,
             synthetic=synthetic,
             strict_full=strict_full,
         )
     except TeacherError as exc:
         return TeacherVerificationResult(
             passed=False,
-            teacher_dir=dirs.teacher_dir,
-            mode=teacher_cfg.mode,
+            teacher_dir=ctx.dirs.teacher_dir,
+            mode=ctx.teacher_cfg.mode,
             audit_report=audit_report,
             errors=(str(exc),),
         )
 
-    artifact_paths = TeacherArtifactPaths(
-        checkpoints_dir=dirs.teacher_dir / CHECKPOINTS_DIRNAME,
-        oof_path=dirs.teacher_dir / OOF_FILENAME,
-        latents_path=dirs.teacher_dir / LATENTS_FILENAME,
-        history_path=dirs.teacher_dir / HISTORY_FILENAME,
-        audit_path=audit_path,
-    )
     return evaluate_teacher_dir(
         inputs=inputs,
-        splits_cfg=splits_cfg,
-        teacher_cfg=teacher_cfg,
+        splits_cfg=ctx.splits_cfg,
+        teacher_cfg=ctx.teacher_cfg,
         dataset=dataset,
         synthetic=synthetic,
         candidate_report=audit_report,
-        artifact_paths=artifact_paths,
+        artifact_paths=TeacherArtifactPaths(
+            checkpoints_dir=ctx.dirs.teacher_dir / CHECKPOINTS_DIRNAME,
+            oof_path=ctx.dirs.teacher_dir / OOF_FILENAME,
+            latents_path=ctx.dirs.teacher_dir / LATENTS_FILENAME,
+            history_path=ctx.dirs.teacher_dir / HISTORY_FILENAME,
+            audit_path=audit_path,
+        ),
         check_dvc=check_dvc,
     )

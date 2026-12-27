@@ -14,14 +14,15 @@ from samav.config.schema import CheckpointType, Modality, TeacherConfig
 from samav.embeddings.verifier import compute_file_sha256
 from samav.errors import TeacherError
 from samav.teacher._metrics import (
-    VK_TIE_ATOL,
     CheckpointInferenceOutput,
     FoldEpochMetrics,
     FoldTrainOutcome,
+    assemble_checkpoint_inference_output,
+    build_fold_training_record,
     compute_clamped_pos_weight,
     compute_fold_seed,
     compute_safe_auroc,
-    derive_stress_prob_f64,
+    is_better_vk_epoch,
     sigmoid_f64,
 )
 from samav.teacher.data_loader import FoldMatrices
@@ -34,7 +35,6 @@ from samav.teacher.schemas import (
     CHECKPOINTS_DIRNAME,
     FINAL_CHECKPOINT_FILENAME,
     VK_CHECKPOINT_FILENAME,
-    FoldTrainingRecord,
 )
 from samav.utils.seed import set_global_seed
 
@@ -100,45 +100,134 @@ def _evaluate_reloaded_torch_checkpoint(
     load_teacher_checkpoint(model, ckpt_path, max_bytes=teacher_cfg.max_checkpoint_bytes)
     model.to(device)
     model.eval()
-    train_lt, train_lv, train_la = _infer_split(
-        model,
-        fold.train_x,
-        modalities=teacher_cfg.modalities,
-        batch_size=teacher_cfg.batch_size,
-        device=device,
+    return assemble_checkpoint_inference_output(
+        checkpoint_type=checkpoint_type,
+        train_out=_infer_split(
+            model,
+            fold.train_x,
+            modalities=teacher_cfg.modalities,
+            batch_size=teacher_cfg.batch_size,
+            device=device,
+        ),
+        val_out=_infer_split(
+            model,
+            fold.val_x,
+            modalities=teacher_cfg.modalities,
+            batch_size=teacher_cfg.batch_size,
+            device=device,
+        ),
+        test_out=_infer_split(
+            model,
+            fold.test_x,
+            modalities=teacher_cfg.modalities,
+            batch_size=teacher_cfg.batch_size,
+            device=device,
+        ),
     )
-    val_lt, val_lv, val_la = _infer_split(
+
+
+def _train_one_epoch_torch(
+    *,
+    model: TeacherFusionNet,
+    train_tensors: Mapping[Modality, Tensor],
+    y_train_v: Tensor,
+    y_train_a: Tensor,
+    bce_v: nn.BCEWithLogitsLoss,
+    bce_a: nn.BCEWithLogitsLoss,
+    optimizer: torch.optim.Optimizer,
+    generator: torch.Generator,
+    teacher_cfg: TeacherConfig,
+    device: torch.device,
+    use_cuda_amp: bool,
+    amp_torch_dtype: torch.dtype,
+    protocol: str,
+    fold_id: int,
+    epoch: int,
+) -> float:
+    model.train()
+    n_train = int(y_train_v.numel())
+    perm = torch.randperm(n_train, generator=generator).to(device)
+    epoch_loss_sum = 0.0
+    epoch_count = 0
+
+    for start in range(0, n_train, teacher_cfg.batch_size):
+        idx = perm[start : start + teacher_cfg.batch_size]
+        batch_in = {m: train_tensors[m].index_select(0, idx) for m in teacher_cfg.modalities}
+        bv = _smooth_targets(y_train_v.index_select(0, idx), teacher_cfg.label_smoothing)
+        ba = _smooth_targets(y_train_a.index_select(0, idx), teacher_cfg.label_smoothing)
+
+        optimizer.zero_grad(set_to_none=True)
+        ctx = (
+            torch.autocast(device_type="cuda", dtype=amp_torch_dtype)
+            if use_cuda_amp
+            else nullcontext()
+        )
+        with ctx:
+            _, logit_v, logit_a = model(batch_in)
+        loss = 0.5 * (bce_v(logit_v.float(), bv) + bce_a(logit_a.float(), ba))
+        if not bool(torch.isfinite(loss)):
+            msg = (
+                f"Non-finite training loss at protocol={protocol!r} fold_id={fold_id} epoch={epoch}"
+            )
+            raise TeacherError(msg)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), teacher_cfg.grad_clip_norm)
+        optimizer.step()
+
+        batch_n = int(idx.numel())
+        epoch_loss_sum += float(loss.detach().cpu().item()) * batch_n
+        epoch_count += batch_n
+
+    return epoch_loss_sum / float(max(epoch_count, 1))
+
+
+def _evaluate_val_torch(
+    *,
+    model: TeacherFusionNet,
+    fold: FoldMatrices,
+    y_val_v_cpu: Tensor,
+    y_val_a_cpu: Tensor,
+    bce_v_cpu: nn.BCEWithLogitsLoss,
+    bce_a_cpu: nn.BCEWithLogitsLoss,
+    teacher_cfg: TeacherConfig,
+    device: torch.device,
+    epoch: int,
+    warnings: list[str],
+) -> tuple[float, float, float, float]:
+    """Run batched validation inference to bound GPU memory and return (val_loss, av, aa, mean)."""
+    _, val_lv_np, val_la_np = _infer_split(
         model,
         fold.val_x,
         modalities=teacher_cfg.modalities,
         batch_size=teacher_cfg.batch_size,
         device=device,
     )
-    test_lt, test_lv, test_la = _infer_split(
-        model,
-        fold.test_x,
-        modalities=teacher_cfg.modalities,
-        batch_size=teacher_cfg.batch_size,
-        device=device,
+    with torch.inference_mode():
+        val_lv_t = torch.from_numpy(val_lv_np)
+        val_la_t = torch.from_numpy(val_la_np)
+        val_loss = float(
+            (
+                0.5
+                * (
+                    bce_v_cpu(val_lv_t, _smooth_targets(y_val_v_cpu, teacher_cfg.label_smoothing))
+                    + bce_a_cpu(val_la_t, _smooth_targets(y_val_a_cpu, teacher_cfg.label_smoothing))
+                )
+            ).item()
+        )
+
+    val_auroc_v = compute_safe_auroc(
+        fold.y_val_valence,
+        sigmoid_f64(val_lv_np),
+        label=f"{fold.protocol}/fold_{fold.fold_id}/epoch_{epoch}/valence",
+        warnings=warnings if epoch == 1 else None,
     )
-    prob_v = sigmoid_f64(test_lv)
-    prob_a = sigmoid_f64(test_la)
-    prob_s = derive_stress_prob_f64(prob_v, prob_a)
-    return CheckpointInferenceOutput(
-        checkpoint_type=checkpoint_type,
-        train_lt=train_lt,
-        train_logit_valence=train_lv,
-        train_logit_arousal=train_la,
-        val_lt=val_lt,
-        val_logit_valence=val_lv,
-        val_logit_arousal=val_la,
-        test_lt=test_lt,
-        test_logit_valence=test_lv,
-        test_logit_arousal=test_la,
-        test_prob_valence=prob_v,
-        test_prob_arousal=prob_a,
-        test_prob_stress=prob_s,
+    val_auroc_a = compute_safe_auroc(
+        fold.y_val_arousal,
+        sigmoid_f64(val_la_np),
+        label=f"{fold.protocol}/fold_{fold.fold_id}/epoch_{epoch}/arousal",
+        warnings=warnings if epoch == 1 else None,
     )
+    return val_loss, val_auroc_v, val_auroc_a, 0.5 * (val_auroc_v + val_auroc_a)
 
 
 def train_fold_torch(
@@ -186,25 +275,22 @@ def train_fold_torch(
     bce_a = nn.BCEWithLogitsLoss(
         pos_weight=torch.tensor([pos_w_a], dtype=torch.float32, device=device)
     )
+    bce_v_cpu = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([pos_w_v], dtype=torch.float32))
+    bce_a_cpu = nn.BCEWithLogitsLoss(pos_weight=torch.tensor([pos_w_a], dtype=torch.float32))
 
     optimizer = torch.optim.AdamW(
         model.parameters(),
         lr=teacher_cfg.lr,
         weight_decay=teacher_cfg.weight_decay,
     )
-    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(
-        optimizer,
-        T_max=teacher_cfg.max_epochs,
-    )
+    scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=teacher_cfg.max_epochs)
 
     train_tensors = _to_device_dict(fold.train_x, modalities=teacher_cfg.modalities, device=device)
-    val_tensors = _to_device_dict(fold.val_x, modalities=teacher_cfg.modalities, device=device)
     y_train_v = torch.from_numpy(fold.y_train_valence.astype(np.float32)).to(device)
     y_train_a = torch.from_numpy(fold.y_train_arousal.astype(np.float32)).to(device)
-    y_val_v_t = torch.from_numpy(fold.y_val_valence.astype(np.float32)).to(device)
-    y_val_a_t = torch.from_numpy(fold.y_val_arousal.astype(np.float32)).to(device)
+    y_val_v_cpu = torch.from_numpy(fold.y_val_valence.astype(np.float32))
+    y_val_a_cpu = torch.from_numpy(fold.y_val_arousal.astype(np.float32))
 
-    n_train = int(fold.train_window_ids.size)
     generator = torch.Generator(device="cpu")
     generator.manual_seed(fold_seed)
 
@@ -227,74 +313,36 @@ def train_fold_torch(
     final_val_loss = 0.0
 
     for epoch in range(1, teacher_cfg.max_epochs + 1):
-        model.train()
-        perm = torch.randperm(n_train, generator=generator).to(device)
-        epoch_loss_sum = 0.0
-        epoch_count = 0
-
-        for start in range(0, n_train, teacher_cfg.batch_size):
-            idx = perm[start : start + teacher_cfg.batch_size]
-            batch_in = {m: train_tensors[m].index_select(0, idx) for m in teacher_cfg.modalities}
-            bv = _smooth_targets(y_train_v.index_select(0, idx), teacher_cfg.label_smoothing)
-            ba = _smooth_targets(y_train_a.index_select(0, idx), teacher_cfg.label_smoothing)
-
-            optimizer.zero_grad(set_to_none=True)
-            ctx = (
-                torch.autocast(device_type="cuda", dtype=amp_torch_dtype)
-                if use_cuda_amp
-                else nullcontext()
-            )
-            with ctx:
-                _, logit_v, logit_a = model(batch_in)
-            loss = 0.5 * (bce_v(logit_v.float(), bv) + bce_a(logit_a.float(), ba))
-            if not bool(torch.isfinite(loss)):
-                msg = (
-                    f"Non-finite training loss at protocol={fold.protocol!r} "
-                    f"fold_id={fold.fold_id} epoch={epoch}"
-                )
-                raise TeacherError(msg)
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), teacher_cfg.grad_clip_norm)
-            optimizer.step()
-
-            batch_n = int(idx.numel())
-            epoch_loss_sum += float(loss.detach().cpu().item()) * batch_n
-            epoch_count += batch_n
-
+        train_loss = _train_one_epoch_torch(
+            model=model,
+            train_tensors=train_tensors,
+            y_train_v=y_train_v,
+            y_train_a=y_train_a,
+            bce_v=bce_v,
+            bce_a=bce_a,
+            optimizer=optimizer,
+            generator=generator,
+            teacher_cfg=teacher_cfg,
+            device=device,
+            use_cuda_amp=use_cuda_amp,
+            amp_torch_dtype=amp_torch_dtype,
+            protocol=fold.protocol,
+            fold_id=fold.fold_id,
+            epoch=epoch,
+        )
         scheduler.step()
-        train_loss = epoch_loss_sum / float(max(epoch_count, 1))
-
-        model.eval()
-        with torch.inference_mode():
-            _, val_lv_t, val_la_t = model(val_tensors)
-            val_loss_t = 0.5 * (
-                bce_v(
-                    val_lv_t.float(),
-                    _smooth_targets(y_val_v_t, teacher_cfg.label_smoothing),
-                )
-                + bce_a(
-                    val_la_t.float(),
-                    _smooth_targets(y_val_a_t, teacher_cfg.label_smoothing),
-                )
-            )
-            val_loss = float(val_loss_t.cpu().item())
-            val_lv_np = val_lv_t.to(device="cpu", dtype=torch.float32).numpy()
-            val_la_np = val_la_t.to(device="cpu", dtype=torch.float32).numpy()
-
-        val_auroc_v = compute_safe_auroc(
-            fold.y_val_valence,
-            sigmoid_f64(val_lv_np),
-            label=f"{fold.protocol}/fold_{fold.fold_id}/epoch_{epoch}/valence",
-            warnings=warnings if epoch == 1 else None,
+        val_loss, val_av, val_aa, val_am = _evaluate_val_torch(
+            model=model,
+            fold=fold,
+            y_val_v_cpu=y_val_v_cpu,
+            y_val_a_cpu=y_val_a_cpu,
+            bce_v_cpu=bce_v_cpu,
+            bce_a_cpu=bce_a_cpu,
+            teacher_cfg=teacher_cfg,
+            device=device,
+            epoch=epoch,
+            warnings=warnings,
         )
-        val_auroc_a = compute_safe_auroc(
-            fold.y_val_arousal,
-            sigmoid_f64(val_la_np),
-            label=f"{fold.protocol}/fold_{fold.fold_id}/epoch_{epoch}/arousal",
-            warnings=warnings if epoch == 1 else None,
-        )
-        val_auroc_mean = 0.5 * (val_auroc_v + val_auroc_a)
-
         history_rows.append(
             FoldEpochMetrics(
                 protocol=fold.protocol,
@@ -302,40 +350,30 @@ def train_fold_torch(
                 epoch=epoch,
                 train_loss=train_loss,
                 val_loss=val_loss,
-                val_auroc_valence=val_auroc_v,
-                val_auroc_arousal=val_auroc_a,
-                val_auroc_mean=val_auroc_mean,
+                val_auroc_valence=val_av,
+                val_auroc_arousal=val_aa,
+                val_auroc_mean=val_am,
             )
         )
-
-        if (
-            epoch == 1
-            or val_auroc_mean > best_auroc + VK_TIE_ATOL
-            or (
-                abs(val_auroc_mean - best_auroc) <= VK_TIE_ATOL
-                and val_loss < best_loss - VK_TIE_ATOL
-            )
+        if is_better_vk_epoch(
+            epoch=epoch,
+            val_auroc_mean=val_am,
+            val_loss=val_loss,
+            best_auroc=best_auroc,
+            best_loss=best_loss,
         ):
-            best_epoch = epoch
-            best_auroc = val_auroc_mean
-            best_loss = val_loss
+            best_epoch, best_auroc, best_loss = epoch, val_am, val_loss
             save_teacher_checkpoint(
                 model,
                 vk_path,
                 metadata={**base_meta, "checkpoint_type": "vk", "epoch": str(best_epoch)},
             )
-
-        final_val_auroc_mean = val_auroc_mean
-        final_val_loss = val_loss
+        final_val_auroc_mean, final_val_loss = val_am, val_loss
 
     save_teacher_checkpoint(
         model,
         final_path,
-        metadata={
-            **base_meta,
-            "checkpoint_type": "final",
-            "epoch": str(teacher_cfg.max_epochs),
-        },
+        metadata={**base_meta, "checkpoint_type": "final", "epoch": str(teacher_cfg.max_epochs)},
     )
 
     vk_output = _evaluate_reloaded_torch_checkpoint(
@@ -356,7 +394,7 @@ def train_fold_torch(
     )
 
     rel_prefix = f"{CHECKPOINTS_DIRNAME}/{fold.protocol}/fold_{fold.fold_id}"
-    record = FoldTrainingRecord(
+    record = build_fold_training_record(
         protocol=fold.protocol,
         fold_id=fold.fold_id,
         fold_seed=fold_seed,
