@@ -21,7 +21,7 @@
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Output path (real)** | `data/teacher/deap/multimodal/` | `data/teacher/deap/eeg_only/` | Local disk | Synced back via `P1-S07` | Synced back via `P1-S07` |
 | **Output path (synthetic)** | `data/synthetic/teacher/deap/multimodal/` | `data/synthetic/teacher/deap/eeg_only/` | Supported | **Rejected** (no idle GPU spend) | **Rejected** (no idle GPU spend) |
-| **DVC stage** | `train_teacher_deap_multimodal` *(incl. uncentered PPG raw embeddings)* | `train_teacher_deap_eeg_only` *(EEG deps only)* | Manual `dvc repro` / `dvc push` | Registered for default encoders (`luna` / `normwear2`) | Pulls `processed`, `splits`, `normalized`, and uncentered `ppg` raw embeddings |
+| **DVC stage** | `train_teacher_deap_multimodal` *(incl. `data/embeddings/deap/ppg/<ppg_encoder>` whenever `"ppg"` is in `encoders_by_mod`)* | `train_teacher_deap_eeg_only` *(EEG deps only)* | Manual `dvc repro` / `dvc push` | Registered for default encoders (`luna` / `normwear2`) | Pulls config-derived `processed`, `splits`, `normalized`, and (when `"ppg"` is in `encoders_by_mod`) raw `ppg` embeddings |
 | **Trainer** | `torch` (default) or `mock` | `torch` (default) or `mock` | Both (`torch` needs `--extra gpu`) | `torch` only (`mock` **rejected**) | `torch` only (`mock` **rejected**) |
 | **Default GPU profile** | — | — | CPU or local CUDA | `colab_gpu` (`T4`, `max_bundle_bytes=128 MiB`, `mount_gdrive_ro=True`) | `spot_gpu` (`L4`, or `heavy_gpu` for `--gpu L40S`, `128 MiB`) |
 | **Byte-budget guard** | Checked pre-flight | Checked pre-flight | `<= max_parquet_bytes` (`256 MiB`) | `<= min(max_parquet_bytes, 128 MiB)` | `<= min(max_parquet_bytes, 128 MiB)` |
@@ -31,7 +31,18 @@
 
 ---
 
-## 1. Initial Setup
+## How to Use
+
+### Parameters That Cannot Be Set Automatically (Configure First)
+
+`P1-S11` introduces no new cloud buckets, Terraform resources, or `.env` keys. Only these external settings cannot be auto-set:
+
+| Setting | Why It Cannot Be Auto-Set | Where to Set / Run |
+| :--- | :--- | :--- |
+| **`SAMAV_MLFLOW_TRACKING_URI` / MLflow tunnel** *(optional live logging)* | Depends on whether the `dev` MLflow tunnel is running on your host. Already defaults to `http://127.0.0.1:5000` in `configs/tracking/mlflow.yaml`. | Start `uv run samav control-plane tunnel --env dev` in a separate terminal, set `SAMAV_MLFLOW_TRACKING_URI` only for non-default URIs, or pass `--skip-cloud`. |
+| **AWS CLI / SSO credentials** *(optional DVC push & `aws_spot`)* | IAM user/SSO identity cannot be stored in the repo. | Run `aws configure` or `aws sso login` (or pass `--skip-dvc`). |
+| **`compute.gdrive_cache_dir`** *(required for `--backend colab`)* | User-specific Google Drive mount path. Already defaults to `/content/drive/MyDrive/samav_cache` in `configs/compute/colab_gpu.yaml`. | Override with `-o compute.gdrive_cache_dir=...` when using a custom Drive path. |
+| **Upstream cached artifacts** | `P1-S11` consumes existing `P1-S03` manifest, `P1-S04` splits, `P1-S08`/`P1-S09` embeddings (raw PPG when uncentered), and `P1-S10` normalized caches. | Generate or pull matching synthetic or real artifacts before training. |
 
 > **Offline quick path:** You can train, verify, and inspect both `multimodal` and `eeg_only` teachers immediately on CPU using `--trainer mock --eeg-encoder mock --ppg-encoder mock --synthetic --backend local --skip-cloud --skip-dvc` — no GPU packages, no cloud credentials, no Colab Drive, and no MLflow tunnel required.
 
@@ -53,17 +64,6 @@ export UV_PROJECT_ENVIRONMENT="$HOME/.venvs/samav"
 uv sync --frozen --group ui --group mlops
 # Add `--extra gpu` when running `--trainer torch` locally
 ```
-
-### Manual One-Time Settings
-
-`P1-S11` introduces no new cloud buckets, Terraform resources, or `.env` keys. Only these external settings cannot be auto-set:
-
-| Setting | Why It Cannot Be Auto-Set | Where to Set / Run |
-| :--- | :--- | :--- |
-| **`SAMAV_MLFLOW_TRACKING_URI` / MLflow tunnel** *(optional live logging)* | Depends on whether the `dev` MLflow tunnel is running on your host. Already defaults to `http://127.0.0.1:5000` in `configs/tracking/mlflow.yaml`. | Start `uv run samav control-plane tunnel --env dev` in a separate terminal, set `SAMAV_MLFLOW_TRACKING_URI` only for non-default URIs, or pass `--skip-cloud`. |
-| **AWS CLI / SSO credentials** *(optional DVC push & `aws_spot`)* | IAM user/SSO identity cannot be stored in the repo. | Run `aws configure` or `aws sso login` (or pass `--skip-dvc`). |
-| **`compute.gdrive_cache_dir`** *(required for `--backend colab`)* | User-specific Google Drive mount path. Already defaults to `/content/drive/MyDrive/samav_cache` in `configs/compute/colab_gpu.yaml`. | Override with `-o compute.gdrive_cache_dir=...` when using a custom Drive path. |
-| **Upstream cached artifacts** | `P1-S11` consumes existing `P1-S03` manifest, `P1-S04` splits, `P1-S08`/`P1-S09` embeddings (raw PPG when uncentered), and `P1-S10` normalized caches. | Generate or pull matching synthetic or real artifacts before training. |
 
 ---
 
@@ -104,6 +104,8 @@ uv run samav norm run deap --modality all --eeg-encoder mock --ppg-encoder mock 
 
 uv run samav teacher train deap --mode all --trainer mock --eeg-encoder mock --ppg-encoder mock --synthetic --backend local --dry-run
 uv run samav teacher train deap --mode all --trainer mock --eeg-encoder mock --ppg-encoder mock --synthetic --backend local --skip-cloud --skip-dvc
+# 4. Confirm staleness-proof cache hit (re-run without --force -> Cache Hit: True)
+uv run samav teacher train deap --mode all --trainer mock --eeg-encoder mock --ppg-encoder mock --synthetic --backend local --skip-cloud --skip-dvc
 uv run samav teacher verify deap --mode all --eeg-encoder mock --ppg-encoder mock --synthetic --skip-dvc
 uv run samav teacher verify deap --mode all --eeg-encoder mock --ppg-encoder mock --synthetic --skip-dvc --format json
 ```
@@ -138,7 +140,7 @@ uv run samav teacher verify deap --mode all --eeg-encoder luna --ppg-encoder nor
 ### Common Variations & Encoder Ablations
 
 * **Single mode only:** pass `--mode multimodal` or `--mode eeg_only`.
-* **Ad-hoc encoder ablation (e.g., REVE EEG):** pass `--teacher-dir` so you do not overwrite canonical `data/teacher/deap/multimodal/`. (`--teacher-dir` and `-o teacher=...` are rejected with `--mode all`.)
+* **Ad-hoc encoder ablation (e.g., REVE EEG):** pass `--teacher-dir` so you do not overwrite canonical `data/teacher/deap/multimodal/`. (`--teacher-dir`, `-o teacher=...`, `--export-notebook`, and `--emit-bundle` are rejected with `--mode all`.)
 * **Hyperparameter override:** use repeatable `-o KEY=VAL` (for example `-o teacher.lr=0.0005 -o teacher.max_epochs=60`). Changing `teacher.*` or `seed` automatically invalidates any cached run.
 
 ```powershell
@@ -150,11 +152,21 @@ uv run --frozen --extra gpu samav teacher train deap --mode multimodal --trainer
 
 ## 4. Remote GPU Training (Colab Pro CLI, Colab Web `.ipynb`, and AWS Spot)
 
-Remote backends enforce single-mode jobs (`--mode multimodal` or `--mode eeg_only` for notebook export / worker bundles), reject `--synthetic` and `--trainer mock`, and validate estimated active-role `teacher_latents.parquet` bytes against `min(max_parquet_bytes, profile.max_bundle_bytes)` (`128 MiB` on `colab_gpu`, `spot_gpu`, and `heavy_gpu`). Always run `--dry-run` before provisioning a GPU.
+Remote backends allow `--mode all --backend colab|aws_spot` (looping sequentially to submit two single-mode jobs) and reject `--mode all` only when combined with `--export-notebook`, `--emit-bundle`, `--teacher-dir`, or `-o teacher=...`. They reject `--synthetic` and `--trainer mock`, and validate estimated active-role `teacher_latents.parquet` bytes against `min(max_parquet_bytes, profile.max_bundle_bytes)` (`128 MiB` on `colab_gpu`, `spot_gpu`, and `heavy_gpu`). Always run `--dry-run` before provisioning a GPU.
 
 ### Colab Pro — CLI & 1-Cell Web Notebook Export
 
-`colab` enforces `mount_gdrive_ro=True` and resolves upstream trees from `$SAMAV_COLAB_CACHE_RO` when local `<data_dir>` lacks them.
+`colab` enforces `mount_gdrive_ro=True` and resolves upstream trees from `$SAMAV_COLAB_CACHE_RO` when `not synthetic`, no explicit `--*-dir` override is passed, and local `<data_dir>` lacks them.
+
+```powershell
+# Windows PowerShell (dry-runs and --export-notebook work on Windows; same flags on WSL2 / Linux / macOS)
+# 1. Preview Colab CLI job spec
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --dry-run -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+
+# 2. Preview or export a 1-cell Colab Web .ipynb notebook (--export-notebook requires single mode + --backend colab)
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --dry-run --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+```
 
 ```bash
 # WSL2 Ubuntu / Linux / macOS (dry-runs work without GPU or Colab auth)
@@ -173,9 +185,18 @@ Useful notebook-export flags: `--gdrive-root`, `--sync-mode auto|mount|rclone|no
 
 ### AWS Spot (`spot_gpu` / `heavy_gpu`)
 
-`aws_spot` automatically includes `data/processed/<dataset>`, `data/splits/<dataset>`, `data/normalized/<dataset>/eeg/<eeg_encoder>`, and (for `multimodal`) `data/normalized/<dataset>/ppg/<ppg_encoder>` + uncentered `data/embeddings/<dataset>/ppg/<ppg_encoder>` in `dvc_pull_targets`. Passing `--gpu L40S` switches the default compute profile from `spot_gpu` to `heavy_gpu`.
+`aws_spot` derives all pull and DVC target prefixes from config subdirs (`processed_subdir`, `splits_subdir`, `normalized_subdir`, `embeddings_subdir`, `teacher_subdir`), automatically including `data/<processed_subdir>`, `data/<splits_subdir>/<dataset>`, `data/<normalized_subdir>/<dataset>/eeg/<eeg_encoder>`, and—unconditionally whenever `"ppg"` is in `encoders_by_mod`—`data/<normalized_subdir>/<dataset>/ppg/<ppg_encoder>` plus `data/<embeddings_subdir>/<dataset>/ppg/<ppg_encoder>` in `dvc_pull_targets`. Passing `--gpu L40S` switches the default compute profile from `spot_gpu` to `heavy_gpu`.
+
+> **Platform constraint:** `--backend aws_spot --dry-run` works on Windows PowerShell, but **live `--backend aws_spot` submission requires WSL2 Ubuntu, Linux, or macOS** because `skypilot[aws]` is gated on `sys_platform != 'win32'` in `pyproject.toml`.
+
+```powershell
+# Windows PowerShell — dry-run only (live submit requires WSL2 Ubuntu / Linux / macOS)
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend aws_spot --dry-run
+uv run samav teacher train deap --mode eeg_only --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend aws_spot --dry-run
+```
 
 ```bash
+# WSL2 Ubuntu / Linux / macOS
 # 1. Dry-run first (no cloud provisioning)
 uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend aws_spot --dry-run
 uv run samav teacher train deap --mode eeg_only --trainer torch --eeg-encoder luna --backend aws_spot --dry-run
@@ -194,7 +215,7 @@ uv run samav teacher train deap --mode eeg_only --trainer torch --eeg-encoder lu
 To log dual-checkpoint metrics (58 metrics) and `teacher_audit.json` to `dev` **MLflow** (`samav-teacher` experiment), keep the tunnel open in a dedicated terminal:
 
 ```powershell
-# Terminal 1 — Windows PowerShell (leave running while logging)
+# Terminal 1 — Windows PowerShell (identical command on WSL2 Ubuntu / Linux / macOS; leave running while logging)
 uv run samav control-plane tunnel --env dev
 ```
 
@@ -249,11 +270,11 @@ All widgets use namespaced `teacher_*` session-state keys. Changing `(dataset, s
 | **Teacher variant** (`teacher_mode`) | `multimodal`, `eeg_only`, `all` | `multimodal` | Selecting `all` trains both modes sequentially; KPI/curve/PCA panels inspect `multimodal`. |
 | **EEG encoder** (`teacher_eeg_encoder`) | `mock`, `luna`, `reve` | `mock` | Switch manually to `luna` / `reve` for real runs. |
 | **PPG encoder** (`teacher_ppg_encoder`) | `mock`, `normwear2` | `mock` | Switch manually to `normwear2` for real runs. |
-| **Trainer** (`teacher_trainer`) | `mock`, `torch` | `mock` | Selecting `torch` + `local` with `Dry-run` off in a lean CPU venv displays an actionable warning banner (`uv sync --extra gpu`) without a traceback. |
+| **Trainer** (`teacher_trainer`) | `mock`, `torch` | `mock` | After clicking **`Train & verify teacher`** with `torch` + `local` and `Dry-run` off in a lean CPU venv, displays an actionable warning banner (`uv sync --extra gpu`) without a traceback. |
 | **Backend** (`teacher_backend`) | `local`, `colab`, `aws_spot` | `local` | Remote backends lock `Dry-run` to `true` on switch. |
 | **Dry-run** (`teacher_dry_run`) | Checkbox | `false` (`local`) / `true` (remote) | Validates plans without writing artifacts or provisioning GPUs. |
 | **Force retrain** (`teacher_force`) | Checkbox | `false` | Bypasses staleness-proof cache hit. |
-| **Train & verify teacher** (`teacher_run_btn`) | Button | — | Runs immediately (no confirmation dialog; local runs always pass `skip_cloud=True, skip_dvc=True, strict_full=False`). |
+| **Train & verify teacher** (`teacher_run_btn`) | Button | — | Runs immediately (no confirmation dialog; both local and remote runs on Page 9 always pass `skip_cloud=True, skip_dvc=True, strict_full=False`). |
 
 ### Main Panels, KPIs & Interactive Charts
 
@@ -297,10 +318,10 @@ uv run dvc status train_teacher_deap_multimodal train_teacher_deap_eeg_only
 | `Colab non-synthetic teacher training requires compute.gdrive_cache_dir` | `compute.gdrive_cache_dir` was set to `null`. | Pass `-o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache`. |
 | `SHA-256 drift` on raw PPG `window_embeddings.parquet` | Uncentered PPG embeddings changed after `P1-S10` normalization. | Re-run `samav norm run deap --modality ppg --force`, then re-run `samav teacher train`. |
 | `per-fold oof l_t collapsed` / `pooled oof l_t collapsed` *(Gate 4 fail)* | OOF `role == "test"` latent median per-dim std `<= anti_collapse_min_median_std` (`1e-4`). | Inspect learning rate, dropout, weight decay, and normalized input variance; re-run with `--force`. |
-| `legacy-serialization or ZIP header` / `orphan` file under `checkpoints/` *(Gate 2 fail)* | Corrupt, non-safetensors, or unexpected extra file in `checkpoints/`. | Re-run `samav teacher train ... --force` to rebuild and atomically swap `checkpoints/`. |
-| `Atomic promotion of teacher artifacts failed (rolled back=complete)` | OS error during swap (e.g., locked file handle). Prior healthy cache is restored automatically. | Close any process holding Parquet/checkpoint handles and re-run `samav teacher train ... --force`. |
-| `MLflow tracking skipped/failed` *(non-fatal warning)* vs. `connection refused` | MLflow tunnel is down (connection refused) or restarting (empty reply). | Start `uv run samav control-plane tunnel --env dev` in Terminal 1, or pass `--skip-cloud`. |
-| `Stale lock` warning *(non-fatal)* | Previous crashed run left `.teacher.lock` past `stale_lock_ttl_seconds`. | Automatic recovery occurs; no manual deletion required. |
+| `legacy-serialization or ZIP header` / `Orphan file(s) detected under checkpoints/` *(Gate 2 fail)* | Corrupt, non-safetensors, or unexpected extra file in `checkpoints/`. | Re-run `samav teacher train ... --force` to rebuild and atomically swap `checkpoints/`. |
+| `Atomic promotion of teacher artifacts failed (rolled back=complete)` *(or `rolled back=partial; backup preserved`)* | OS error during swap (e.g., locked file handle). On `complete`, the prior healthy cache is restored and `.backup_<uuid>` is removed; on `partial; backup preserved`, `.backup_<uuid>` is kept for manual recovery. | Close any process holding Parquet/checkpoint handles, recover from `.backup_<uuid>` if `partial`, and re-run `samav teacher train ... --force`. |
+| `MLflow tracking skipped/failed` *(non-fatal warning)* | MLflow tunnel is down (wrapped `TrackingError`/HTTP `connection refused`) or restarting (empty reply). | Start `uv run samav control-plane tunnel --env dev` in Terminal 1, or pass `--skip-cloud`. |
+| `Recovered stale pipeline lock: <path>` *(non-fatal warning)* | Previous crashed run left `.teacher.lock` past `stale_lock_ttl_seconds`. | Automatic recovery occurs; no manual deletion required. |
 | `Invalid manifest valence_bin/arousal_bin` | Non-`{0, 1}` integer or bool label in `manifest.parquet`. | Re-run `samav data verify deap` / `samav data run deap`. |
 | Slow/quiet training step on CPU or GPU | Pure-PyTorch fold training buffers stdout across 15+ folds (especially with `max_epochs=40`). | Expected behavior; run `--dry-run` first to verify fold count and estimated bytes, or check GPU utilization (`nvidia-smi`). |
 
@@ -330,7 +351,7 @@ Compute profile update (`configs/compute/{colab_gpu,spot_gpu,heavy_gpu}.yaml`): 
 
 ### Persisted Outputs (`data/[synthetic/]teacher/<dataset>/<mode>/`)
 
-Only these 5 declared artifacts remain after a clean run (`.teacher.lock` and staging files are cleaned in `finally`):
+Only these 5 declared artifacts remain after a clean run (`.teacher.lock` and staging files are cleaned in `finally`; `.backup_<uuid>` is removed after `teacher_audit.json` succeeds, and is kept only on the rare `rolled back=partial; backup preserved` failure outcome):
 
 * **`checkpoints/<protocol>/fold_<f>/{best_val,final_epoch}.safetensors`**: `F32` state-dict tensors (`projectors.{m}.{0,1}.{weight,bias}`, `fusion.{0,1,4,5}.{weight,bias}`, `head_valence.{weight,bias}`, `head_arousal.{weight,bias}`) + `__metadata__`.
 * **`oof_predictions.parquet`** *(strictly `role == "test"`, non-nullable `zstd`, `P1-S06`-aligned)*: `protocol: string`, `model_name: string`, `checkpoint_type: string`, `target: string`, `fold_id: int64`, `window_id: int64`, `subject_id: string`, `y_true: int64`, `y_prob: float64`, `y_pred: int64`.
@@ -340,23 +361,23 @@ Only these 5 declared artifacts remain after a clean run (`.teacher.lock` and st
 
 ### MLflow / `RunBundle` Params (Non-Colliding `teacher_*` Keys)
 
-`teacher_mode`, `teacher_model_name`, `teacher_trainer`, `teacher_param_count`, `teacher_manifest_sha256`, `teacher_eeg_encoder`, and (for `multimodal`) `teacher_ppg_encoder`. Metrics: 54 pooled OOF metrics (`<protocol>.<ckpt>.<target>.{balanced_accuracy,macro_f1,auroc}`) + 4 latent std metrics (`latent.<ckpt>.{pooled_median_std,min_fold_median_std}`). `RunBundle.artifact_rel_paths` stores strictly `teacher_audit.json`.
+`teacher_mode`, `teacher_model_name`, `teacher_trainer`, `teacher_param_count`, `teacher_manifest_sha256`, `teacher_eeg_encoder`, and (for `multimodal`) `teacher_ppg_encoder`. Metrics: 54 pooled OOF metrics (`<protocol>.<ckpt>.<target>.{balanced_accuracy,macro_f1,auroc}`) + 4 latent std metrics (`latent.<ckpt>.{pooled_median_std,min_fold_median_std}`). `RunBundle.artifact_rel_paths` stores the `data_dir`-relative POSIX path to `teacher_audit.json` (e.g., `teacher/deap/multimodal/teacher_audit.json`).
 
 ### Exact Environment Variables
 
-| Variable | Effect |
+| Variable | Effect & Scope |
 | :--- | :--- |
-| `SAMAV_COLAB_CACHE_RO` | Read-only upstream cache root fallback across `processed`, `splits`, `embeddings`, and `normalized` trees when `not synthetic` and no explicit `--*-dir` override is passed. |
-| `SAMAV_BUNDLE_ID` | Optional override for the emitted `RunBundle` ID when running remote workers (`--emit-bundle`). |
-| `SAMAV_SKIP_CLOUD` | Truthy values force `skip_cloud=True` in local CLI commands. |
-| `SAMAV_MLFLOW_TRACKING_URI` | Optional override for MLflow URI (defaults to `http://127.0.0.1:5000` in `configs/tracking/mlflow.yaml`). |
-| `UV_PROJECT_ENVIRONMENT` | Isolates Linux/WSL2 venv from Windows `.venv/`. |
+| `SAMAV_COLAB_CACHE_RO` | Read-only upstream cache root fallback across `processed`, `splits`, `embeddings`, and `normalized` trees when `not synthetic` and no explicit `--*-dir` override is passed. Auto-populated by remote Colab workers (`colab.py`); not a user `.env` or container var in `.env.example` / `infra/control-plane/docker-compose.yml`. |
+| `SAMAV_BUNDLE_ID` | Optional override for the emitted `RunBundle` ID when running remote workers (`--emit-bundle`). Auto-populated by remote workers (`colab.py`, `aws_spot.py`); not a user `.env` or container var in `.env.example` / `infra/control-plane/docker-compose.yml`. |
+| `SAMAV_SKIP_CLOUD` | Accepted truthy values: `1`, `true`, `yes` (case-insensitive) force `skip_cloud=True` in local CLI commands. Auto-injected as `"1"` inside remote workers (`colab.py`, `aws_spot.py`); absent from `.env.example` and `infra/control-plane/docker-compose.yml`. |
+| `SAMAV_MLFLOW_TRACKING_URI` | Local client setting overriding the MLflow URI (defaults to `http://127.0.0.1:5000` in `configs/tracking/mlflow.yaml`). Present in `.env.example`; not forwarded by `infra/control-plane/docker-compose.yml`. |
+| `UV_PROJECT_ENVIRONMENT` | Local shell only; isolates Linux/WSL2 venv from Windows `.venv/`. |
 
 ### CLI Subcommands & Exit Codes
 
 * **`samav teacher train <dataset>`**: `--mode multimodal|eeg_only|all` (`multimodal`), `--trainer torch|mock` (`torch`), `--backend local|colab|aws_spot` (`local`), `--gpu CPU|T4|L4|A10G|A100|L40S`, `--export-notebook`, `--out-dir`, `--gdrive-root`, `--sync-mode auto|mount|rclone|none`, `--rclone-remote`, `--output-mode download|drive`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`, `--eeg-encoder luna|reve|mock` (`luna`), `--ppg-encoder normwear2|mock` (`normwear2`), `--synthetic`, `--strict-full`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, `--data-dir`, `--processed-dir`, `--splits-dir`, `--embeddings-dir`, `--normalized-dir`, `--teacher-dir`, `--config-dir`, `-o/--override` *(plus hidden remote-worker flags `--emit-bundle`, `--reported-backend`, `--reported-profile`, `--bundle-dvc-target`)*.
 * **`samav teacher verify <dataset>`**: `--mode multimodal|eeg_only|all` (`multimodal`), `--eeg-encoder luna|reve|mock` (`luna`), `--ppg-encoder normwear2|mock` (`normwear2`), `--synthetic`, `--strict-full`, `--skip-dvc`, path overrides, `--config-dir`, `-o/--override`, `--format text|json` (`text`).
-* **Exit codes:** `0` = success (all gates passed / dry-run valid); `1` = validation, provenance, guard, or verification failure; `2` = invalid CLI option or choice rejected by Typer.
+* **Exit codes:** `0` = success (all gates passed / dry-run valid); `1` = validation, provenance, guard, or verification failure (including passing a valid `EncoderName` for the wrong modality, e.g., `--eeg-encoder normwear2`, because both encoder options are typed as `EncoderName` and fail inside `resolve_encoders_for_mode()` with `TeacherError`); `2` = invalid CLI option or unknown choice rejected by Typer.
 
 ### Key Modules & Test Results
 
@@ -364,10 +385,13 @@ Only these 5 declared artifacts remain after a clean run (`.teacher.lock` and st
 * Errors, config, CLI & UI: `src/samav/errors.py` (`TeacherError`), `src/samav/config/schema.py` (`TeacherConfig`, `ComputeConfig.max_bundle_bytes <= 256 MiB`), `src/samav/cli/main.py` (`teacher_app`), `src/samav/cli/teacher.py`, `src/samav/ui/app.py`, `src/samav/ui/teacher_helpers.py`, `src/samav/ui/pages/09_teacher_training.py`
 * Repo & CI wiring: `configs/teacher/{default,eeg_only,mock}.yaml`, `configs/config.yaml`, `configs/compute/{colab_gpu,spot_gpu,heavy_gpu}.yaml`, `dvc.yaml`, `.gitignore`, `.dockerignore`, `.github/workflows/ci.yml`
 * Tests: `tests/test_teacher_pipeline.py`, `tests/test_teacher_verifier.py`, `tests/test_ui_teacher.py`, `tests/test_boundaries.py`, `tests/test_repo_hygiene.py`
-* Verified test report (27/27 checks passing, `334 passed, 4 skipped` in CPU CI): [../.sdlc/test_results/P1-S11.md](../.sdlc/test_results/P1-S11.md)
+* Verified test report (27/27 checks passing; `334 passed, 4 skipped, 1 warning` run locally in a CPU-only Windows PowerShell test environment): [../.sdlc/test_results/P1-S11.md](../.sdlc/test_results/P1-S11.md)
 
-### Limitations & Deferred Scope
+---
 
-* **Real DEAP `--trainer torch` run requires `[gpu]` extra:** In lean CPU CI environments where `torch` and `safetensors` are absent, `test_torch_trainer_and_safetensors_interop` skips cleanly and real DEAP training must run in a `[gpu]` environment, Colab Pro, or AWS Spot.
-* **Page 9 encoder dropdowns & title casing:** Toggling `Synthetic mode` in Page 9 does not auto-reset `teacher_eeg_encoder` / `teacher_ppg_encoder`; Page 9 always passes `skip_cloud=True, skip_dvc=True, strict_full=False`.
+## Limitations & Known Issues
+
+* **Real DEAP `--trainer torch` run requires `[gpu]` extra:** In lean CPU environments where `torch` and `safetensors` are absent, `test_torch_trainer_and_safetensors_interop` skips cleanly and real DEAP training must run in a `[gpu]` environment, Colab Pro, or AWS Spot.
+* **Live `--backend aws_spot` requires WSL2 / Linux / macOS:** `skypilot[aws]` is gated on `sys_platform != 'win32'` in `pyproject.toml`; Windows PowerShell supports `--dry-run` only.
+* **Page 9 encoder dropdowns & title casing:** Toggling `Synthetic mode` in Page 9 does not auto-reset `teacher_eeg_encoder` / `teacher_ppg_encoder`; both local and remote runs on Page 9 always pass `skip_cloud=True, skip_dvc=True, strict_full=False`; and the sidebar label (`09 Teacher Training` in `src/samav/ui/app.py`) uses shorter title casing than the page heading (`09 — Multimodal teacher training & dual checkpoints` in `src/samav/ui/pages/09_teacher_training.py`).
 * **Deferred to later stories:** paired subject-level bootstrap CIs & Gate 1 (`P1-S12`), EDA modality under `full_multimodal` (`P1-S13`), MAHNOB-HCI validation (`P1-S14`, `P1-S15`), subject-identity linear probe audit on $L_T$ (`P1-S16`), and Teacher freeze (`P1-S17`).

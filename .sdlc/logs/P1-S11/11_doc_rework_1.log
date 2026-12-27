@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S11"
+
+--- OUTPUT ---
+Applied all 7 doc-rework fixes (`DOC-1` through `DOC-7`) to [Doc-P1-S11.md](file:///E:/dev/samav/docs/Doc-P1-S11.md) and updated all rows in [P1-S11.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S11.md) to `acceptance status: accepted` (leaving `action status: open` with existing table columns and `DOC-*` IDs intact).
+
+### Summary of Changes
+
+- **DOC-1 (med):** Replaced `## 1. Initial Setup` with `## How to Use` opening directly with `### Parameters That Cannot Be Set Automatically (Configure First)`, followed by `### Prerequisites (OS & Dependency Groups)`, and moved limitations out of the appendix into a standalone top-level `## Limitations & Known Issues` section at the end.
+- **DOC-2 (med):** Clarified that the missing-`torch` warning banner on Page 9 appears **after clicking `Train & verify teacher`** (not on dropdown selection), updated `Train & verify teacher` so both **local and remote** runs pass `skip_cloud=True, skip_dvc=True, strict_full=False`, and documented the sidebar vs. page heading title casing difference (`09 Teacher Training` vs. `09 — Multimodal teacher training & dual checkpoints`) in the limitations bullet.
+- **DOC-3 (med):** Added step 4 (cache-hit re-run) to the Section 2 POSIX `bash` block, added Windows PowerShell blocks for Colab `--dry-run` / `--export-notebook` and AWS Spot `--dry-run`, noted that live `--backend aws_spot` submission requires WSL2 Ubuntu/Linux/macOS (`skypilot[aws]` gated on `sys_platform != 'win32'` in `pyproject.toml`), and noted POSIX parity for `samav control-plane tunnel --env dev`.
+- **DOC-4 (low):** Updated `Exact Environment Variables` with exact `SAMAV_SKIP_CLOUD` truthy values (`1`, `true`, `yes`, case-insensitive), remote-worker auto-injection/auto-population scope (`colab.py` / `aws_spot.py`), and `.env.example` / `infra/control-plane/docker-compose.yml` presence notes (plus local-client / shell-only scope for `SAMAV_MLFLOW_TRACKING_URI` and `UV_PROJECT_ENVIRONMENT`).
+- **DOC-5 (low):** Clarified that `--mode all --backend colab|aws_spot` loops sequentially and rejects `--mode all` only with `--export-notebook`, `--emit-bundle`, `--teacher-dir`, or `-o teacher=...` (updated in both Sections 3 and 4), added the `not synthetic` and no explicit `--*-dir` conditions for `$SAMAV_COLAB_CACHE_RO`, and clarified that `data/embeddings/<dataset>/ppg/<ppg_encoder>` is pulled unconditionally whenever `"ppg"` is in `encoders_by_mod` with config-derived subdir prefixes.
+- **DOC-6 (low):** Aligned exact message strings (`"Recovered stale pipeline lock: <path>"`, `"Orphan file(s) detected under checkpoints/"`, wrapped `TrackingError`/HTTP `connection refused` inside the non-fatal warning), documented `.backup_<uuid>` cleanup and `rolled back=partial; backup preserved`, clarified `RunBundle.artifact_rel_paths` stores the `data_dir`-relative POSIX path (e.g., `teacher/deap/multimodal/teacher_audit.json`), and corrected the test report provenance to a local CPU-only Windows PowerShell run (`334 passed, 4 skipped, 1 warning`).
+- **DOC-7 (low):** Noted that `--eeg-encoder` and `--ppg-encoder` are both typed as `EncoderName`, so a valid encoder for the wrong modality exits `1` via `TeacherError` in `resolve_encoders_for_mode()`, whereas unknown choices exit `2` via Typer.
+
+No `scripts/` helper updates were needed (no manual-lookup gap was flagged). Ready for `/feature doc-rework-verify P1-S11`.
+
+STATUS: EXIT 0 (137.9s)
