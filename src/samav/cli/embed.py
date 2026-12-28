@@ -314,6 +314,8 @@ def _run_embed_command(
                     _console.print(f"  Bootstrap: {nb_res.bootstrap_path}")
                 _console.print(f"  Archive:   {nb_res.archive_path}")
                 _console.print(f"  Manifest:  {nb_res.manifest_path}")
+                if nb_res.synced_cache_rel_paths:
+                    _console.print(f"  Cache:    {', '.join(nb_res.synced_cache_rel_paths)}")
                 if nb_res.uploaded_via_rclone and nb_res.rclone_remote is not None:
                     _console.print(
                         f"  rclone:   uploaded to {nb_res.rclone_remote} "

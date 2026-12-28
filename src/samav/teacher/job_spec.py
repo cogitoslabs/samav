@@ -109,8 +109,8 @@ def _build_remote_dvc_paths(
     encoders_by_mod: Mapping[Modality, EncoderName],
     backend: ComputeBackendName,
     skip_dvc: bool,
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
-    """Derive output_rel_paths, dvc_targets, and dvc_pull_targets strictly from config."""
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]]:
+    """Derive output_rel_paths, dvc_targets, dvc_pull_targets, and cache_rel_paths from config."""
     rel_root = f"{teacher_cfg.teacher_subdir}/{dataset_cfg.name}/{teacher_cfg.mode}"
     output_rel_paths = (
         f"{rel_root}/{CHECKPOINTS_DIRNAME}",
@@ -129,25 +129,29 @@ def _build_remote_dvc_paths(
     ):
         dvc_targets = (f"data/{rel_root}",)
 
-    dvc_pull_targets: tuple[str, ...] = ()
-    if backend == "aws_spot":
-        splits_sub = cfg.splits.splits_subdir if cfg.splits is not None else "splits"
-        norm_sub = (
-            cfg.normalization.normalized_subdir if cfg.normalization is not None else "normalized"
-        )
-        emb_sub = cfg.embeddings.embeddings_subdir if cfg.embeddings is not None else "embeddings"
-        pulls = [
-            f"data/{dataset_cfg.processed_subdir}",
-            f"data/{splits_sub}/{dataset_cfg.name}",
-            f"data/{norm_sub}/{dataset_cfg.name}/eeg/{encoders_by_mod['eeg']}",
-        ]
-        if "ppg" in encoders_by_mod:
-            ppg_enc = encoders_by_mod["ppg"]
-            pulls.append(f"data/{norm_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
-            pulls.append(f"data/{emb_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
-        dvc_pull_targets = tuple(pulls)
+    splits_sub = cfg.splits.splits_subdir if cfg.splits is not None else "splits"
+    norm_sub = (
+        cfg.normalization.normalized_subdir if cfg.normalization is not None else "normalized"
+    )
+    emb_sub = cfg.embeddings.embeddings_subdir if cfg.embeddings is not None else "embeddings"
+    input_rel_paths = [
+        dataset_cfg.processed_subdir,
+        f"{splits_sub}/{dataset_cfg.name}",
+        f"{norm_sub}/{dataset_cfg.name}/eeg/{encoders_by_mod['eeg']}",
+    ]
+    if "ppg" in encoders_by_mod:
+        ppg_enc = encoders_by_mod["ppg"]
+        input_rel_paths.append(f"{norm_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
+        input_rel_paths.append(f"{emb_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
 
-    return output_rel_paths, dvc_targets, dvc_pull_targets
+    dvc_pull_targets: tuple[str, ...] = ()
+    cache_rel_paths: tuple[str, ...] = ()
+    if backend == "aws_spot":
+        dvc_pull_targets = tuple(f"data/{rel}" for rel in input_rel_paths)
+    elif backend == "colab":
+        cache_rel_paths = tuple(input_rel_paths)
+
+    return output_rel_paths, dvc_targets, dvc_pull_targets, cache_rel_paths
 
 
 def _build_remote_command(
@@ -224,7 +228,7 @@ def build_remote_teacher_job_spec(
         estimated_latents_bytes=estimated_latents_bytes,
     )
     forwarded_overrides = _validate_remote_overrides(overrides)
-    output_rel_paths, dvc_targets, dvc_pull_targets = _build_remote_dvc_paths(
+    output_rel_paths, dvc_targets, dvc_pull_targets, cache_rel_paths = _build_remote_dvc_paths(
         cfg=cfg,
         dataset_cfg=dataset_cfg,
         teacher_cfg=teacher_cfg,
@@ -252,6 +256,7 @@ def build_remote_teacher_job_spec(
         output_rel_paths=output_rel_paths,
         dvc_targets=dvc_targets,
         dvc_pull_targets=dvc_pull_targets,
+        cache_rel_paths=cache_rel_paths,
         passthrough_env_vars=(),
         skip_cloud=skip_cloud,
         skip_dvc=skip_dvc,

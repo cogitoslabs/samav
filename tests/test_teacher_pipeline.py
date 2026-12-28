@@ -593,6 +593,14 @@ def test_job_spec_run_bundle_sync_and_cli_mode_all(
     assert colab_spec.profile.mount_gdrive_ro is True
     assert "teacher/deap/multimodal/checkpoints" in colab_spec.output_rel_paths
     assert colab_spec.dvc_targets == ("data/teacher/deap/multimodal",)
+    assert colab_spec.dvc_pull_targets == ()
+    assert colab_spec.cache_rel_paths == (
+        "processed/deap",
+        "splits/deap",
+        "normalized/deap/eeg/luna",
+        "normalized/deap/ppg/normwear2",
+        "embeddings/deap/ppg/normwear2",
+    )
 
     cfg_spot = load_config(
         ConfigLoadRequest(config_dir=CONFIG_DIR, overrides=("compute=spot_gpu",))

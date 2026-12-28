@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import textwrap
 import uuid
+from collections.abc import Sequence
 from pathlib import Path, PurePosixPath
 from typing import Final, Literal
 
@@ -39,6 +40,9 @@ SOURCE_ARCHIVE_FILENAME: Final[str] = "samav_src.tar.gz"
 OUTPUT_ARCHIVE_FILENAME: Final[str] = "samav_out.tar.gz"
 DEFAULT_GDRIVE_JOBS_DIR: Final[str] = "/content/drive/MyDrive/samav_jobs"
 MAX_EMBEDDED_ARCHIVE_BYTES: Final[int] = 5 * 1024 * 1024
+MAX_GDRIVE_CACHE_BYTES: Final[int] = 4 * 1024**3  # Matches colab.py staging cap (4 GiB).
+EXCLUDED_CACHE_DIR_PREFIXES: Final[tuple[str, ...]] = (".staging-",)
+EXCLUDED_CACHE_FILE_SUFFIXES: Final[tuple[str, ...]] = (".tmp",)
 NotebookSyncMode = Literal["auto", "mount", "rclone", "none"]
 NotebookOutputMode = Literal["download", "drive"]
 _RCLONE_REMOTE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}:$")
@@ -92,6 +96,7 @@ class ColabNotebookExportResult(BaseModel):
     gdrive_mount_dir: StrictPath | None = None
     copied_to_gdrive: bool = False
     uploaded_via_rclone: bool = False
+    synced_cache_rel_paths: tuple[str, ...] = ()
     rclone_remote: str | None = None
     rclone_hint: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
@@ -389,6 +394,142 @@ def _build_rclone_hint(
     return tuple(cmd)
 
 
+def _build_rclone_cache_command(
+    src_dir: Path,
+    rclone_remote: str,
+    cache_rel: str,
+    rel_path: str,
+) -> tuple[str, ...]:
+    norm = normalize_rclone_remote(rclone_remote)
+    dest = f"{norm}{cache_rel}/{rel_path}"
+    return (
+        "rclone",
+        "copy",
+        str(src_dir),
+        dest,
+        "--exclude",
+        ".staging-*/**",
+        "--exclude",
+        "*.tmp",
+        "--progress",
+    )
+
+
+def _collect_cache_dir_files(
+    src_dir: Path,
+    *,
+    running_bytes: int,
+    max_bytes: int,
+) -> tuple[list[tuple[Path, str, int]], int]:
+    """Collect non-symlink, non-staging files under src_dir while enforcing max_bytes."""
+    files: list[tuple[Path, str, int]] = []
+    total = running_bytes
+    for root_str, dir_names, file_names in os.walk(src_dir, followlinks=False):
+        root_path = Path(root_str)
+        dir_names[:] = sorted(
+            d
+            for d in dir_names
+            if not d.startswith(EXCLUDED_CACHE_DIR_PREFIXES) and not (root_path / d).is_symlink()
+        )
+        for fname in sorted(file_names):
+            fp = root_path / fname
+            if fp.is_symlink() or fname.endswith(EXCLUDED_CACHE_FILE_SUFFIXES) or not fp.is_file():
+                continue
+            size = int(fp.stat().st_size)
+            total += size
+            if total > max_bytes:
+                msg = (
+                    f"Colab cache staging exceeds limit ({total} > {max_bytes} bytes) "
+                    f"while scanning {src_dir}."
+                )
+                raise ComputeError(msg)
+            files.append((fp, fp.relative_to(src_dir).as_posix(), size))
+    return files, total
+
+
+def _cache_files_match(src: Path, dst: Path, *, src_size: int) -> bool:
+    if not dst.is_file() or dst.is_symlink():
+        return False
+    dst_stat = dst.stat()
+    if dst_stat.st_size != src_size:
+        return False
+    src_stat = src.stat()
+    return abs(dst_stat.st_mtime - src_stat.st_mtime) < 2.0
+
+
+def _sync_gdrive_cache_inputs(
+    spec: ComputeJobSpec,
+    *,
+    data_dir: Path,
+    sync_mode: NotebookSyncMode,
+    norm_rclone: str | None,
+    mount_root: Path | None,
+    dry_run: bool,
+    warnings: list[str],
+) -> tuple[str, ...]:
+    """Idempotently upload spec.cache_rel_paths into Google Drive cache before job launch."""
+    if (
+        not spec.cache_rel_paths
+        or not spec.profile.mount_gdrive_ro
+        or spec.profile.gdrive_cache_dir is None
+        or sync_mode == "none"
+    ):
+        return ()
+
+    cache_rel = extract_mydrive_relpath(
+        spec.profile.gdrive_cache_dir,
+        field_name="compute.gdrive_cache_dir",
+    )
+    if sync_mode == "auto" and mount_root is None:
+        warnings.append(
+            "Google Drive mount not detected; skipping automatic cache upload for: "
+            + ", ".join(spec.cache_rel_paths)
+        )
+        return ()
+
+    resolved_data = data_dir.resolve()
+    synced: list[str] = []
+    running_bytes = 0
+    for rel in spec.cache_rel_paths:
+        src_dir = resolved_data / Path(rel)
+        if src_dir.is_symlink():
+            msg = f"Refusing symlink cache directory for Colab upload: {src_dir}"
+            raise ComputeError(msg)
+        if not src_dir.is_dir():
+            if dry_run:
+                warnings.append(
+                    f"Required Colab cache directory not found locally (would fail live): {src_dir}"
+                )
+                continue
+            msg = (
+                f"Required cache directory not found for Colab upload: {src_dir}. "
+                "Generate or pull the upstream artifact locally before exporting."
+            )
+            raise ComputeError(msg)
+
+        files, running_bytes = _collect_cache_dir_files(
+            src_dir,
+            running_bytes=running_bytes,
+            max_bytes=MAX_GDRIVE_CACHE_BYTES,
+        )
+        if dry_run:
+            continue
+
+        if sync_mode == "rclone" and norm_rclone is not None:
+            cmd = _build_rclone_cache_command(src_dir, norm_rclone, cache_rel, rel)
+            _run_rclone_command(cmd, action=f"upload cache {rel}")
+            synced.append(rel)
+        elif sync_mode in {"auto", "mount"} and mount_root is not None:
+            dst_dir = mount_root / Path(cache_rel) / Path(rel)
+            for src_file, file_rel, size in files:
+                dst_file = dst_dir / file_rel
+                if _cache_files_match(src_file, dst_file, src_size=size):
+                    continue
+                _atomic_copy_file(src_file, dst_file)
+            synced.append(rel)
+    return tuple(synced)
+
+
 def _run_rclone_command(cmd: tuple[str, ...], *, action: str) -> None:
     if shutil.which("rclone") is None:
         msg = (
@@ -538,6 +679,15 @@ def export_colab_notebook(
                 exclude_archive=embed_source,
             )
             warnings.append("Google Drive mount not detected; would stage locally only.")
+        _sync_gdrive_cache_inputs(
+            spec,
+            data_dir=config.paths.data_dir,
+            sync_mode=sync_mode,
+            norm_rclone=norm_rclone,
+            mount_root=mount_root,
+            dry_run=True,
+            warnings=warnings,
+        )
         return ColabNotebookExportResult(
             job_id=job_id,
             bundle_id=bundle_id,
@@ -628,6 +778,15 @@ def export_colab_notebook(
 
     copied = False
     uploaded_rclone = False
+    synced_cache_rel_paths = _sync_gdrive_cache_inputs(
+        spec,
+        data_dir=config.paths.data_dir,
+        sync_mode=sync_mode,
+        norm_rclone=norm_rclone,
+        mount_root=mount_root,
+        dry_run=False,
+        warnings=warnings,
+    )
     if sync_mode == "rclone" and norm_rclone is not None:
         rclone_hint = _build_rclone_hint(
             local_dir,
@@ -673,41 +832,54 @@ def export_colab_notebook(
         gdrive_mount_dir=gdrive_mount_dir,
         copied_to_gdrive=copied,
         uploaded_via_rclone=uploaded_rclone,
+        synced_cache_rel_paths=synced_cache_rel_paths,
         rclone_remote=norm_rclone,
         rclone_hint=rclone_hint,
         warnings=tuple(warnings),
     )
 
 
-def resolve_latest_job_id(exports_dir: Path) -> str:
-    """Return the most recently exported job_id under exports_dir by manifest created_at_utc."""
-    if not exports_dir.is_dir() or exports_dir.is_symlink():
-        msg = (
-            f"No exported jobs found under {exports_dir}. "
-            "Pass a tarball path or --job-id explicitly."
-        )
+def find_export_manifest(job_id: str, search_dirs: Sequence[Path]) -> Path | None:
+    """Return the first non-symlink export_manifest.json found for job_id across search_dirs."""
+    for root in search_dirs:
+        if not root.is_dir() or root.is_symlink():
+            continue
+        cand = root / job_id / EXPORT_MANIFEST_FILENAME
+        if cand.is_file() and not cand.is_symlink():
+            return cand
+    return None
+
+
+def resolve_latest_job_id(exports_dir: Path, *, extra_dirs: Sequence[Path] = ()) -> str:
+    """Return the most recently exported job_id across exports_dir and extra_dirs."""
+    search_dirs = [d for d in (exports_dir, *extra_dirs) if d.is_dir() and not d.is_symlink()]
+    if not search_dirs:
+        checked = ", ".join(str(d) for d in (exports_dir, *extra_dirs))
+        msg = f"No exported jobs found under {checked}. Pass a tarball path or --job-id explicitly."
         raise ComputeError(msg)
 
     candidates: list[tuple[str, str]] = []
-    for entry in exports_dir.iterdir():
-        if not entry.is_dir() or entry.is_symlink():
-            continue
-        manifest_file = entry / EXPORT_MANIFEST_FILENAME
-        if not manifest_file.is_file() or manifest_file.is_symlink():
-            continue
-        try:
-            manifest = read_bounded_json(
-                manifest_file,
-                ColabNotebookExportManifest,
-                max_bytes=1_048_576,
-            )
-        except ComputeError:
-            continue
-        candidates.append((manifest.created_at_utc, manifest.job_id))
+    for root in search_dirs:
+        for entry in root.iterdir():
+            if not entry.is_dir() or entry.is_symlink():
+                continue
+            manifest_file = entry / EXPORT_MANIFEST_FILENAME
+            if not manifest_file.is_file() or manifest_file.is_symlink():
+                continue
+            try:
+                manifest = read_bounded_json(
+                    manifest_file,
+                    ColabNotebookExportManifest,
+                    max_bytes=1_048_576,
+                )
+            except ComputeError:
+                continue
+            candidates.append((manifest.created_at_utc, manifest.job_id))
 
     if not candidates:
+        checked = ", ".join(str(d) for d in search_dirs)
         msg = (
-            f"No valid export_manifest.json files found under {exports_dir}. "
+            f"No valid export_manifest.json files found under {checked}. "
             "Pass a tarball path or --job-id explicitly."
         )
         raise ComputeError(msg)
@@ -719,6 +891,7 @@ def resolve_full_job_id(
     job_id: str,
     *,
     exports_dir: Path | None = None,
+    extra_dirs: Sequence[Path] = (),
     gdrive_jobs_dir: str | None = None,
     gdrive_root: Path | None = None,
 ) -> str:
@@ -728,8 +901,13 @@ def resolve_full_job_id(
         raise ComputeError(msg)
 
     search_roots: list[Path] = []
-    if exports_dir is not None and exports_dir.is_dir() and not exports_dir.is_symlink():
-        search_roots.append(exports_dir)
+    for candidate_root in (exports_dir, *extra_dirs):
+        if (
+            candidate_root is not None
+            and candidate_root.is_dir()
+            and not candidate_root.is_symlink()
+        ):
+            search_roots.append(candidate_root)
     if gdrive_root is not None and gdrive_root.is_dir():
         resolved_jobs_dir = (gdrive_jobs_dir or DEFAULT_GDRIVE_JOBS_DIR).rstrip("/")
         jobs_rel = extract_mydrive_relpath(resolved_jobs_dir, field_name="compute.gdrive_jobs_dir")

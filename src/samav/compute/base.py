@@ -225,6 +225,7 @@ class ComputeJobSpec(BaseModel):
     output_rel_paths: tuple[str, ...] = Field(default=(), max_length=MAX_BUNDLE_ARTIFACTS)
     dvc_targets: tuple[str, ...] = Field(default=(), max_length=MAX_BUNDLE_DVC_TARGETS)
     dvc_pull_targets: tuple[str, ...] = Field(default=(), max_length=MAX_BUNDLE_DVC_TARGETS)
+    cache_rel_paths: tuple[str, ...] = Field(default=(), max_length=MAX_BUNDLE_DVC_TARGETS)
     passthrough_env_vars: tuple[str, ...] = Field(default=(), max_length=8)
     skip_cloud: bool = False
     skip_dvc: bool = False
@@ -234,6 +235,7 @@ class ComputeJobSpec(BaseModel):
         _validate_rel_path_tuple(self.output_rel_paths, field_name="output_rel_paths")
         _validate_rel_path_tuple(self.dvc_targets, field_name="dvc_targets")
         _validate_rel_path_tuple(self.dvc_pull_targets, field_name="dvc_pull_targets")
+        _validate_rel_path_tuple(self.cache_rel_paths, field_name="cache_rel_paths")
         seen_env: set[str] = set()
         for env_name in self.passthrough_env_vars:
             if env_name not in ALLOWED_PASSTHROUGH_ENV_VARS:

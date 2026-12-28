@@ -604,6 +604,23 @@ def test_layer_dag_isolation_ast() -> None:
                 f"{torch_free_teacher} must remain torch-free (found {forbidden})"
             )
 
+    for ui_file in sorted((src_root / "ui").rglob("*.py")):
+        mods = _extract_imported_modules(ui_file)
+        for forbidden in (
+            "samav.cli",
+            "typer",
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "torch",
+            "safetensors",
+            "braindecode",
+            "transformers",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{ui_file} must not import {forbidden}"
+
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
         for forbidden in (

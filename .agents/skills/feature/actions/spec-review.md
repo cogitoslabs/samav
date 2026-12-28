@@ -9,14 +9,14 @@ Critically reviews a feature specification for gaps, revises it to address them,
 
 ## Steps
 1. Resolve `[feature-name]` from the parsed argument. If `.specs/features/backlog/[feature-name].md` does not exist, stop and report the missing spec path.
-2. Read `.specs/features/backlog/[feature-name].md`, `.specs/coding-standards.md`, and only the relevant sections of the Solution Spec / Implementation Plan.
+2. Read `.specs/features/backlog/[feature-name].md`, `.specs/coding-standards.md`, relevant Solution Spec / Implementation Plan sections, and live upstream schemas, `dvc.yaml`, `.gitignore`, and `pyproject.toml`.
 3. Critically review the spec for gaps across:
-   - **Requirements & Acceptance Criteria:** Missing, vague, or untestable requirements, edge cases, and non-goals.
-   - **Inputs, Outputs & Data Contracts:** Unspecified schemas, keys, types, units, nullability, tie-breaking, or date/scope semantics.
-   - **Error Paths & Degraded Modes:** Missing failure handling, soft-error/empty/malformed payload behavior, fallback paths, and retry/recovery expectations.
-   - **Constraints & Bounds:** Unstated limits on lists, payload sizes, memory, concurrency, timeouts, or idempotency.
-   - **Security & Validation:** Missing input validation, secret/path leak considerations, or sanitization requirements (where applicable).
-   - **Architecture & Dependencies:** Misalignment with the Solution Spec, Implementation Plan, prior stories, or cloud-provider independence.
+   - **Requirements & Acceptance Criteria:** Missing, vague, or untestable requirements, `--synthetic`/strict-full counts, edge cases, and non-goals.
+   - **Inputs, Outputs & Data Contracts:** Unspecified Arrow/Pydantic schemas, exact live upstream audit field names, multi-modality path depth, nullability, tie-breaking, or units.
+   - **Error Paths & Degraded Modes:** Missing failure handling, empty/malformed payload behavior, fallback paths, and atomic staging/cache-staleness recovery.
+   - **Constraints & Bounds:** Unstated file/collection/timeout limits, `MAX_RUN_PARAMS` / `max_bundle_bytes` ceilings, or lock/idempotency rules.
+   - **Security & Validation:** Missing symlink/traversal guards, pinned 40-char SHAs, `.safetensors`-only loading, or secret hygiene.
+   - **Architecture & Dependencies:** Misalignment with Solution Spec, prior stories, disjoint `dvc.yaml` `outs:` + `.gitignore` coverage, or torch/scipy-free CPU CI boundaries.
    - **Zero-Manual-Lookup Check:** Any step assuming manual copy-paste of dynamic infra IDs, ARNs, buckets, endpoints, or remote `.env` edits (must call for an idempotent CLI under `scripts/`).
    - **Testability:** Missing offline verification criteria or deterministic fixture expectations.
 4. Revise the spec to close all identified gaps while preserving its original intent and scope:
@@ -34,5 +34,5 @@ Critically reviews a feature specification for gaps, revises it to address them,
    - Include a **Final Verdict**: `Ready to proceed` (no `decision deferred to human` rows) or `Paused — human review and approval required`.
    - Also record a brief note reminding reviewers that any contention or ambiguity is deferred to a human and stops the pipeline until approved.
 7. Summarize the gaps found, revisions applied, and any items marked `decision deferred to human` requiring human approval.
-8. Give the features implemented so far now, review Solution Specification to see if it can be enhanced based on learnings from the implementation so far. However, do not make any changes to Solution Specification document. Log the suggestions and ask for Human agent to review and approve.
+8. Review `.specs/Solution Specificaiton.md` against implementation learnings so far; without modifying it, log candidate enhancements for human approval.
 

@@ -2,9 +2,10 @@
 
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -119,6 +120,27 @@ def test_gitignore_and_dockerignore_contain_required_guards() -> None:
     dockerignore_lines = _non_comment_lines(REPO_ROOT / ".dockerignore")
     missing_docker = REQUIRED_DOCKERIGNORE_PATTERNS - dockerignore_lines
     assert not missing_docker, f"Missing .dockerignore patterns: {sorted(missing_docker)}"
+
+    dvc_doc = yaml.safe_load((REPO_ROOT / "dvc.yaml").read_text(encoding="utf-8"))
+    out_paths: list[PurePosixPath] = []
+    for stage_name, stage in dvc_doc.get("stages", {}).items():
+        cmd = str(stage.get("cmd", ""))
+        assert "--skip-cloud" in cmd, f"DVC stage {stage_name} missing --skip-cloud"
+        if stage_name != "canonicalize_deap":
+            assert "--skip-dvc" in cmd, f"DVC stage {stage_name} missing --skip-dvc"
+        for raw_out in stage.get("outs", ()):
+            out_path = PurePosixPath(str(raw_out).rstrip("/"))
+            if len(out_path.parts) >= 2 and out_path.parts[0] == "data":
+                assert f"data/{out_path.parts[1]}/" in gitignore_lines, (
+                    f"DVC output root data/{out_path.parts[1]}/ missing from .gitignore"
+                )
+            for prev in out_paths:
+                assert (
+                    out_path != prev
+                    and prev not in out_path.parents
+                    and out_path not in prev.parents
+                ), f"Overlapping DVC outs: {prev} vs {out_path}"
+            out_paths.append(out_path)
 
 
 def test_env_example_contains_no_real_secrets() -> None:

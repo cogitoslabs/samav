@@ -393,6 +393,10 @@ def _submit_remote_teacher(
         )
         _console.print(f"  Notebook: {nb_res.notebook_path}")
         _console.print(f"  Manifest: {nb_res.manifest_path}")
+        if nb_res.synced_cache_rel_paths:
+            _console.print(f"  Cache:    {', '.join(nb_res.synced_cache_rel_paths)}")
+        for warn in nb_res.warnings:
+            _console.print(f"[yellow]WARN:[/yellow] {warn}")
         return 0
 
     runner = get_compute_backend(

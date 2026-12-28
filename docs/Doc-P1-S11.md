@@ -158,14 +158,19 @@ Remote backends allow `--mode all --backend colab|aws_spot` (looping sequentiall
 
 `colab` enforces `mount_gdrive_ro=True` and resolves upstream trees from `$SAMAV_COLAB_CACHE_RO` when `not synthetic`, no explicit `--*-dir` override is passed, and local `<data_dir>` lacks them.
 
+For Colab Web notebook export, use **`--rclone-remote colab_gdrive:` by default** so the job folder is uploaded directly to your Colab Google Drive (`colab_gdrive:samav_jobs/<job_id>/`). Passing `--rclone-remote colab_gdrive:` implies `--sync-mode rclone`, `--output-mode drive`, `--no-embed-source`, and `AUTO_DISCONNECT=True`. (See [Doc-P1-S07.md](Doc-P1-S07.md#web-ui-fallback-no-colab-cli) for one-time `rclone` setup.)
+
 ```powershell
 # Windows PowerShell (dry-runs and --export-notebook work on Windows; same flags on WSL2 / Linux / macOS)
 # 1. Preview Colab CLI job spec
 uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --dry-run -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
 
-# 2. Preview or export a 1-cell Colab Web .ipynb notebook (--export-notebook requires single mode + --backend colab)
-uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --dry-run --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
-uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+# 2. Preview or export & upload a 1-cell Colab Web .ipynb notebook via rclone (recommended default; requires single mode + --backend colab)
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --rclone-remote colab_gdrive: --dry-run --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --rclone-remote colab_gdrive: --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+
+# 3. After running run_<job_id>.ipynb on colab.google.com, pull & import results via rclone
+uv run samav compute import-bundle --rclone-remote colab_gdrive: --confirm-stopped
 ```
 
 ```bash
@@ -173,15 +178,20 @@ uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder 
 # 1. Preview Colab CLI job spec
 uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --dry-run -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
 
-# 2. Preview or export a 1-cell Colab Web .ipynb notebook (--export-notebook requires single mode + --backend colab)
-uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --dry-run --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
-uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+# 2. Preview or export & upload a 1-cell Colab Web .ipynb notebook via rclone (recommended default; requires single mode + --backend colab)
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --rclone-remote colab_gdrive: --dry-run --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --rclone-remote colab_gdrive: --out-dir data/compute/notebooks -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
 
-# 3. Live Colab CLI submit (repeat with --mode eeg_only; verifies locally & backfills mlflow_run_id on exit 0)
+# 3. After running run_<job_id>.ipynb on colab.google.com, pull & import results via rclone
+uv run samav compute import-bundle --rclone-remote colab_gdrive: --confirm-stopped
+
+# 4. Live Colab CLI submit (repeat with --mode eeg_only; verifies locally & backfills mlflow_run_id on exit 0)
 uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
 ```
 
-Useful notebook-export flags: `--gdrive-root`, `--sync-mode auto|mount|rclone|none`, `--rclone-remote`, `--output-mode download|drive`, `--embed-source/--no-embed-source`, and `--no-auto-disconnect`.
+*(No-`rclone` fallback: omit `--rclone-remote` to export locally only with `--sync-mode none`, `--output-mode download`, and source embedded in the `.ipynb`, then upload manually to `colab.google.com` and download `/content/samav_out.tar.gz` via the **Files** sidebar.)*
+
+Other notebook-export flags: `--gdrive-root`, `--sync-mode auto|mount|rclone|none`, `--output-mode download|drive`, `--embed-source/--no-embed-source`, and `--no-auto-disconnect`. *(Note: `-o compute.gdrive_cache_dir=...` only configures the in-Colab read-only cache mount path and does not trigger upload; omitting both `--rclone-remote` and `--sync-mode` currently defaults to `--sync-mode none` in the CLI.)*
 
 ### AWS Spot (`spot_gpu` / `heavy_gpu`)
 
