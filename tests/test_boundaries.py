@@ -529,6 +529,98 @@ def test_layer_dag_isolation_ast() -> None:
         ):
             assert not _has_prefix(mods, forbidden), f"{norm_file} must not import {forbidden}"
 
+    teacher_schemas_mods = _extract_imported_modules(src_root / "teacher" / "schemas.py")
+    for forbidden in (
+        "numpy",
+        "pyarrow",
+        "pandas",
+        "sklearn",
+        "torch",
+        "safetensors",
+        "pytorch_lightning",
+        "lightning",
+        "hydra",
+        "omegaconf",
+        "boto3",
+        "botocore",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "typer",
+    ):
+        assert not _has_prefix(teacher_schemas_mods, forbidden), (
+            f"teacher/schemas.py must not import {forbidden}"
+        )
+
+    for teacher_file in sorted((src_root / "teacher").glob("*.py")):
+        mods = _extract_imported_modules(teacher_file)
+        for forbidden in (
+            "pandas",
+            "pytorch_lightning",
+            "lightning",
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "s3fs",
+            "google.cloud",
+            "azure",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "samav.audit",
+            "samav.baselines",
+            "pickle",
+            "_pickle",
+            "dill",
+            "cloudpickle",
+            "joblib",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{teacher_file} must not import {forbidden}"
+        text = teacher_file.read_text(encoding="utf-8")
+        for forbidden_tok in ("torch.load", "torch.save", "weights_only=False"):
+            assert forbidden_tok not in text, (
+                f"Forbidden {forbidden_tok!r} reference in {teacher_file}"
+            )
+
+    for torch_free_teacher in (
+        src_root / "teacher" / "__init__.py",
+        src_root / "teacher" / "schemas.py",
+        src_root / "teacher" / "_safetensors_io.py",
+        src_root / "teacher" / "_metrics.py",
+        src_root / "teacher" / "data_loader.py",
+        src_root / "teacher" / "trainer_mock.py",
+        src_root / "teacher" / "job_spec.py",
+        src_root / "teacher" / "pipeline.py",
+        src_root / "teacher" / "verifier.py",
+        src_root / "cli" / "teacher.py",
+    ):
+        mods = _extract_imported_modules(torch_free_teacher)
+        for forbidden in ("torch", "safetensors", "pytorch_lightning", "lightning"):
+            assert not _has_prefix(mods, forbidden), (
+                f"{torch_free_teacher} must remain torch-free (found {forbidden})"
+            )
+
+    for ui_file in sorted((src_root / "ui").rglob("*.py")):
+        mods = _extract_imported_modules(ui_file)
+        for forbidden in (
+            "samav.cli",
+            "typer",
+            "hydra",
+            "omegaconf",
+            "boto3",
+            "botocore",
+            "mlflow",
+            "torch",
+            "safetensors",
+            "braindecode",
+            "transformers",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{ui_file} must not import {forbidden}"
+
     for src_file in sorted(src_root.rglob("*.py")):
         mods = _extract_imported_modules(src_file)
         for forbidden in (
@@ -785,3 +877,27 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert norm_probe.returncode == 0, norm_probe.stderr
+
+    teacher_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.teacher, samav.teacher.schemas, "
+                "samav.teacher._safetensors_io, samav.teacher.data_loader, "
+                "samav.teacher.trainer_mock, samav.teacher.job_spec, "
+                "samav.teacher.pipeline, samav.teacher.verifier, samav.cli.teacher; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'safetensors' not in sys.modules; "
+                "assert 'pandas' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'streamlit' not in sys.modules; "
+                "assert 'plotly' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert teacher_probe.returncode == 0, teacher_probe.stderr

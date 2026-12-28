@@ -54,3 +54,4 @@ data/*
 *.pt
 *.pth
 *.onnx
+*.safetensors

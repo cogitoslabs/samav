@@ -108,6 +108,18 @@ jobs:
           uv run samav norm run deap --modality all --eeg-encoder mock --ppg-encoder mock --synthetic --skip-cloud --skip-dvc
           uv run samav norm verify deap --modality all --eeg-encoder mock --ppg-encoder mock --synthetic --skip-dvc
 
+      - name: Run synthetic teacher training, verification & remote dry-run smoke checks
+        run: |
+          uv run samav teacher train deap --mode all --trainer mock --eeg-encoder mock --ppg-encoder mock --synthetic --backend local --skip-cloud --skip-dvc
+          uv run samav teacher verify deap --mode all --eeg-encoder mock --ppg-encoder mock --synthetic --skip-dvc
+          SMOKE_TMP_DIR="$(mktemp -d)"
+          uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --dry-run --data-dir "${SMOKE_TMP_DIR}" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend colab --export-notebook --dry-run --data-dir "${SMOKE_TMP_DIR}" --out-dir "${SMOKE_TMP_DIR}/nb" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          uv run samav teacher train deap --mode eeg_only --trainer torch --eeg-encoder luna --backend colab --dry-run --data-dir "${SMOKE_TMP_DIR}" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav teacher train deap --mode eeg_only --trainer torch --eeg-encoder luna --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          rm -rf "${SMOKE_TMP_DIR}"
+
   terraform-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10

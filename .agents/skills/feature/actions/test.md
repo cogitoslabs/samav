@@ -14,11 +14,11 @@ Audits automated test coverage for the feature, runs the project quality gate, a
    - Confirm endpoints, parameters, and response shapes against official docs or a sanitized one-time capture saved under `tests/fixtures/` (preserving real nesting, keys, `null`/omitted fields, and units).
    - Always include a **Fixture & Network Isolation** line in the report recording what was verified (or stating no external APIs/fixtures were added).
 3. **Fill Any Test Gaps (100% offline, zero live network calls):**
-   - Add missing offline tests for uncovered acceptance criteria, negative/ordering variants, rendered UI output, or end-to-end layer chaining using local fixtures/stubs.
-4. Run the exact quality-gate command from `.sdlc/config.json` (`test_cmd`).
+   - Add missing offline tests for uncovered criteria, verifier/provenance drift, negative/ordering variants, and lightweight empty + populated/error `AppTest` UI states (stubbing external `wsl`/`colab`/`sky` CLIs and checking live YAML defaults / auto-logged MLflow artifacts).
+4. Ensure optional locked groups (`ui`, `biosignal`, `mlops`) are installed via `uv sync --frozen --inexact --no-install-project`, then run `test_cmd` from `.sdlc/config.json`.
 5. Write the test results to `.sdlc/test_results/[feature-name].md` (create the directory if needed):
    - **Summary:** exact gate command results (pass/fail counts, duration, and coverage if configured) plus the **Fixture & Network Isolation** note.
-   - **Results Table** (one focused row per scenario/criterion — avoid bundling unrelated checks into mega-rows):
+   - **Results Table** (one focused row per scenario; never put unescaped `|` characters inside cell text, which breaks `.sdlc/gates.py` parsing):
      ```markdown
      | test # | test description | expected result | actual result | status |
      ```

@@ -1,0 +1,21 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature build-review P1-S11"
+
+--- OUTPUT ---
+I reviewed `feat/P1-S11` and wrote the findings to [P1-S11.md](file:///E:/dev/samav/.sdlc/build_review/P1-S11.md). The verdict is **Needs changes**, because of three medium-severity issues.
+
+I did not re-run the test suite. `ruff check`, `ruff format --check` and `mypy` pass on the teacher modules. I relied on `.sdlc/test_results/P1-S11.md` for the pytest results.
+
+**Medium severity**
+- **B-1:** `_promote_staged_outputs()` can lose a healthy cache if promotion fails partway. Only `checkpoints/` is rolled back, so new Parquet files can end up next to old checkpoints with no audit file. The `finally` block can also delete the only backup copy.
+- **B-2:** Several functions are oversized, mostly in `pipeline.py`, `cli/teacher.py`, the two trainers and `verifier.py`. The same directory-resolution block is copy-pasted at least four times. The torch and mock trainers also duplicate their checkpoint-reload code.
+- **B-3:** For Colab and Spot runs, the CLI pre-flight loads and hashes all embeddings just to estimate a byte size. It then swallows every `TeacherError`, so a drifted or corrupt local cache silently skips the byte-budget check.
+
+**Low severity (B-4 to B-9):** Each bullet below gives the finding's ID.
+- **B-4:** `apply_fold_zscore()` rescales the whole table for every fold and modality.
+- **B-5:** Output tables are built row by row in Python, with all fold outputs held in memory.
+- **B-6:** DVC and pull paths are hard-coded rather than taken from config, and user `-o` overrides are dropped from the remote command.
+- **B-7:** `dvc status` runs before the outputs are promoted, so it describes the previous run.
+- **B-8:** An unrelated `.sdlc/config.json` change is bundled into the feature branch.
+- **B-9:** The torch validation pass runs the whole val set in one batch, and manifest labels aren't checked to be exactly 0 or 1.
+
+STATUS: EXIT 0 (142.3s)

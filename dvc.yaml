@@ -74,3 +74,25 @@ stages:
     outs:
       - data/normalized/deap/eeg/luna
       - data/normalized/deap/ppg/normwear2
+  train_teacher_deap_multimodal:
+    cmd: uv run samav teacher train deap --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/teacher/default.yaml
+      - src/samav/teacher
+      - data/processed/deap/manifest.parquet
+      - data/splits/deap
+      - data/normalized/deap/eeg/luna
+      - data/normalized/deap/ppg/normwear2
+      - data/embeddings/deap/ppg/normwear2
+    outs:
+      - data/teacher/deap/multimodal
+  train_teacher_deap_eeg_only:
+    cmd: uv run samav teacher train deap --mode eeg_only --trainer torch --eeg-encoder luna --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/teacher/eeg_only.yaml
+      - src/samav/teacher
+      - data/processed/deap/manifest.parquet
+      - data/splits/deap
+      - data/normalized/deap/eeg/luna
+    outs:
+      - data/teacher/deap/eeg_only

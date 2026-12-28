@@ -1,0 +1,19 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature build-rework-verify P1-S11"
+
+--- OUTPUT ---
+P1-S11 build rework verification: **Fixes verified.** All 9 items (B-1 to B-9) are now `closed`, with 0 open. I updated [P1-S11.md](file:///E:/dev/samav/.sdlc/build_review/P1-S11.md). I didn't re-run lint, mypy or the tests. The rework log reports ruff, mypy and pytest passing (334 passed, 4 skipped), and that is where the green status comes from.
+
+I checked each fix against the code in commit `cf7c352`:
+
+- **B-1:** `_promote_staged_outputs` now backs up all live artifacts into a `.backup_<uuid>` directory. It rolls back the whole previous generation on failure and restores the audit file last. It deletes the backup only after the commit marker succeeds.
+- **B-2 (accepted as closed):** The duplicated directory-resolution code now goes through shared helpers. Some functions are still long: `run_teacher_pipeline` (179 lines, was 263), `train_fold_torch` (191, was 243), and `teacher_train_cmd` (190, was 197). I closed it because the duplication is gone and the coding standards set no length limit, but you may want a further split.
+- **B-3:** The byte estimate now comes from the split tables only. A missing split returns `None`, and corrupt splits raise an error.
+- **B-4 and B-5:** The embedding matrix is extracted once and splits are grouped once. Output tables are built with NumPy and PyArrow and streamed to Parquet.
+- **B-6:** DVC targets and pull targets are built from the config `*_subdir` fields. Overrides are validated and forwarded to the remote command.
+- **B-7:** The DVC status check now runs after promotion.
+- **B-8:** `.sdlc/config.json` matches `main`.
+- **B-9:** Validation reuses the batched `_infer_split`, and labels must be exactly 0 or 1.
+
+The working tree also has a modified `.sdlc/state/P1-S11/state.json` and an untracked `08d_build_rework_verify_1.log`. Nothing is committed yet. Do you want me to commit the review update?
+
+STATUS: EXIT 0 (65.9s)

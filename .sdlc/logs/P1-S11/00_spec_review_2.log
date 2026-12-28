@@ -1,0 +1,40 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S11"
+
+--- OUTPUT ---
+Completed `/feature spec-review P1-S11`, leaving the raw input spec [P1-S11.md](file:///E:/dev/samav/.specs/features/backlog/P1-S11.md) and [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) untouched, updating the reviewed functional spec in [FS-P1-S11.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S11.md) (`v0.3`), and appending Pass 2 findings (`SPEC-12`–`SPEC-16`) to [P1-S11.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S11.md) (preserving `SPEC-1`–`SPEC-11`).
+
+### Summary of Additional Gaps Found & Revisions Applied (`SPEC-12` – `SPEC-16`)
+
+1. **`SPEC-12` (`high`, `spec revised`) — Multi-Modality `--embeddings-dir` / `--normalized-dir` Depth & Colab Pro 4-Tree Cache Mounting:**
+   - Locked `--embeddings-dir` and `--normalized-dir` in `samav teacher` as **dataset-scoped roots** (`<data_dir>/[synthetic/]<stage>/<dataset>`), resolving `<root>/<modality>/<encoder>/` across `multimodal`, `eeg_only`, and `--mode all`.
+   - Required `teacher/job_spec.py` on `--backend colab` to verify `compute.gdrive_cache_dir` and set `mount_gdrive_ro=True` (`colab_gpu.yaml` defaults to `false`), and defined deterministic `$SAMAV_COLAB_CACHE_RO` read-only fallback across all four upstream trees (`processed`, `splits`, `normalized`, and uncentered `embeddings`).
+2. **`SPEC-13` (`high`, `spec revised`) — Staleness-Proof Cache Hits, Cross-Platform Atomic `checkpoints/` Swap & `--dry-run` / `--strict-full` Contracts:**
+   - Added `teacher_config_hash` to `TeacherAuditReport` and required verified cache hits (`not --force`) to match `verify_teacher().passed` **plus** `trainer`, `seed`, `teacher_config_hash`, and per-modality `encoder_name` (still emitting `RunBundle` when `--emit-bundle` is set).
+   - Specified a two-step backup/swap promotion (`checkpoints` $\rightarrow$ `checkpoints.old_<uuid>`, `os.replace(staged, checkpoints)`, rollback on error, cleanup in `finally`) to avoid Windows/Linux `OSError` on non-empty directories and prevent orphan fold checkpoints.
+   - Defined `plan_teacher_dry_run()` (`--backend local --dry-run` without locks/writes) and `--strict-full` subject/window count assertions.
+3. **`SPEC-14` (`med`, `spec revised`) — Deferred `RunBundle` Param Collision Safety, Post-Submit Verification & Colab Web `--export-notebook` Parity:**
+   - Scoped `RunBundle.params` to $\le 7$ flat `teacher_*` keys (`244 + 7 = 251 <= MAX_RUN_PARAMS = 256`) so deferred `samav compute sync` under default `SamavConfig` (`multimodal`) never collides when replaying `eeg_only` bundles.
+   - Added `backend: ComputeBackendName` to `TeacherAuditReport`, required post-`submit()` local `verify_teacher()` + `mlflow_run_id` backfill, and added Colab Web `--export-notebook` (+ `rclone`/Drive transport flags delegating to `export_colab_notebook()`).
+4. **`SPEC-15` (`med`, `spec revised`) — Pre-Flight Active-Latent Byte-Budget Guard & `TeacherConfig` Cross-Field Invariants:**
+   - Added pre-flight estimated byte-budget validation against `max_parquet_bytes` (and remote `profile.max_bundle_bytes`) so high-`k_folds` overrides fail fast before GPU training, and locked `TeacherConfig` `@model_validator` rules (`mode` $\leftrightarrow$ `modalities` bijections, `allow_inf_nan=False`, and `R1.2` `eda` guard).
+5. **`SPEC-16` (`med`, `spec revised`) — Per-Fold + Pooled Gate 4 Anti-Collapse, Page 9 Single-Fold PCA Basis Default & Missing-`torch` UI Guard:**
+   - Updated Gate 4 to require `> anti_collapse_min_median_std` on **both** `latent_min_fold_median_std_by_checkpoint` and `latent_median_std_by_checkpoint` (preventing opposite-sign constant-fold collapse from false-passing pooled std).
+   - Defaulted Page 9's 2D PCA to single-fold (`fold_id = 0`) so projected $L_T$ points share a single coherent neural basis (with an optional `"pooled_test"` toggle), and added an actionable UI banner when `trainer == "torch"` runs locally without `--extra gpu`.
+
+- **Deferred Human Contentions:** None (`0` rows marked `decision deferred to human`; prior `SPEC-1`–`SPEC-3` human decisions remain locked).
+- **Final Verdict:** **`Ready to proceed`** (ready for `/feature load P1-S11` and `/feature design P1-S11`).
+
+---
+
+### Proposed Enhancements to `Solution Specificaiton.md` (Logged Only — Awaiting Human Review & Approval)
+
+No edits were made to [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md). Based on `P1-S01`–`P1-S11` implementation learnings, five optional sync enhancements are logged at the bottom of [P1-S11.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S11.md) for your review and approval:
+1. **§2.1 & §5 (Hybrid GPU Compute):** Reflect the 3-backend `ComputeBackend` (`local`, `colab` CLI + 1-cell Colab Web `.ipynb`/`rclone`, and `aws_spot` multi-region SkyPilot + `RunBundle` replay).
+2. **§3.2 (Normalization Rules):** Document post-centering `all_train` fold-local standardization for EEG and the valence-agnostic `(arousal_bin == 0) | is_neutral_arousal` peripheral calibration subset (`min_calibration_windows = 32` fallback).
+3. **§5 & §6.1 (FM & Checkpoint Security):** Record 40-char HuggingFace SHA pinning, `.safetensors`-only weights, AST bans on `trust_remote_code` / `torch.load` / `pickle`, and pure-PyTorch `TeacherFusionNet` training in §5.
+4. **§6.1 & §7 (Grouped $k=5$ Default, Active-Role Latent Cache & `R1.2`/`R1.3` Mode Preservation):** Note grouped $k=5$ default splits (`15` folds), active-role (`train`/`val`/`test`) + logit caching in `teacher_latents.parquet` (`<= 128 MiB` remote bundle cap), and side-by-side DVC preservation of `R1.2` `multimodal` (`eeg + ppg`) vs. `R1.3` `full_multimodal` (`eeg + ppg + eda`).
+5. **§5 & §6.2 (SAMAV Workbench):** Document the multi-page offline Streamlit + Plotly verification suite (`samav ui`, Pages 1–9).
+
+Please let me know if you approve any of these [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) updates or if you'd like to proceed directly to `/feature load P1-S11`.
+
+STATUS: EXIT 0 (646.9s)

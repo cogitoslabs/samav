@@ -1,0 +1,45 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature build P1-S11"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I have implemented the P1-S11 teacher engine, CLI (`samav teacher train`/`verify`), Workbench Page 9 (`09_teacher_training.py`), MLOps hooks (`dvc.yaml`, CI), and test suites, and I am currently running Ruff and Mypy checks.
+Ruff formatting, Ruff linting, and Mypy strict type-checking all passed cleanly (0 issues across 156 files). Now running the P1-S11 test suites (`test_teacher_pipeline.py`, `test_teacher_verifier.py`, `test_ui_teacher.py`, `test_boundaries.py`, and `test_repo_hygiene.py`).
+The P1-S11 test run is still in progress (`....Fs........`) and making steady progress; waiting for completion so we can inspect the failure and fix it.
+Fixed the stale-lock fixture in `tests/test_teacher_pipeline.py` to use the real JSON lock payload expected by `try_recover_stale_lock`, and re-running the test now.
+Closed the `pq.ParquetFile` handle with a context manager in `tests/test_teacher_pipeline.py` (preventing Windows `os.replace` access-denied lock) and re-running the atomic swap & staleness test now.
+Fixed the mid-promotion failure injection in `tests/test_teacher_pipeline.py` to target `oof_predictions.parquet` specifically. Ruff format, Ruff lint, and Mypy all passed (0 issues across 156 files); running the full `pytest` suite now.
+The full `pytest` suite is still running through the repository's tests; waiting for completion.
+Implemented **P1-S11: Multimodal Teacher Training & Dual Checkpoints** on branch `feat/P1-S11` and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Build in Progress`.
+
+### Summary of Changes
+
+- **Configs, Errors & Schema Extensions**
+  - Added `TeacherError` to [errors.py](file:///E:/dev/samav/src/samav/errors.py).
+  - Added `TeacherConfig` (22 flat fields + R1.2 mode/modality invariants, reserving `eda` for `P1-S13`) and raised `ComputeConfig.max_bundle_bytes` ceiling to `256 MiB` in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py).
+  - Created [default.yaml](file:///E:/dev/samav/configs/teacher/default.yaml), [eeg_only.yaml](file:///E:/dev/samav/configs/teacher/eeg_only.yaml), and [mock.yaml](file:///E:/dev/samav/configs/teacher/mock.yaml), wired `- teacher: default` in [config.yaml](file:///E:/dev/samav/configs/config.yaml), and raised `max_bundle_bytes` to `128 MiB` in [colab_gpu.yaml](file:///E:/dev/samav/configs/compute/colab_gpu.yaml), [spot_gpu.yaml](file:///E:/dev/samav/configs/compute/spot_gpu.yaml), and [heavy_gpu.yaml](file:///E:/dev/samav/configs/compute/heavy_gpu.yaml).
+- **Core Teacher Engine (`src/samav/teacher/`)**
+  - [schemas.py](file:///E:/dev/samav/src/samav/teacher/schemas.py): Pure Pydantic v2 audit, dry-run, metric, and verification schemas.
+  - [_safetensors_io.py](file:///E:/dev/samav/src/samav/teacher/_safetensors_io.py): Pure-Python/NumPy wire-compatible F32 `.safetensors` writer, bounded header/offset/shape verifier, and reader.
+  - [_metrics.py](file:///E:/dev/samav/src/samav/teacher/_metrics.py): Deterministic fold seeding, `float64` sigmoid/stress probability derivation, clamped `pos_weight`, sequential `vk_epoch` selection, and OOF classification/anti-collapse metrics.
+  - [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py): Dataset-scoped 4-tree directory resolver with `$SAMAV_COLAB_CACHE_RO` read-only fallback, `--strict-full` guard, pre-flight active-latent byte-budget check, upstream `P1-S10` provenance validation, and per-fold `apply_fold_zscore()` assembly.
+  - [model.py](file:///E:/dev/samav/src/samav/teacher/model.py) & [trainer_torch.py](file:///E:/dev/samav/src/samav/teacher/trainer_torch.py): Lazy-torch `TeacherFusionNet` and deterministic pure-PyTorch dual-checkpoint (`vk` vs. `final`) trainer saving exclusively via `safetensors.torch`.
+  - [trainer_mock.py](file:///E:/dev/samav/src/samav/teacher/trainer_mock.py): Pure-NumPy deterministic mock trainer emitting wire-compatible `.safetensors` checkpoints for CPU CI.
+  - [job_spec.py](file:///E:/dev/samav/src/samav/teacher/job_spec.py): Torch-free `ComputeJobSpec` builder for `colab` (`mount_gdrive_ro=True`) and `aws_spot` (including uncentered PPG raw embedding DVC pulls).
+  - [verifier.py](file:///E:/dev/samav/src/samav/teacher/verifier.py) & [pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py): Read-only 5-gate verifier (provenance/bounds/schema, dual-checkpoint & active-role coverage, numerical hygiene, per-fold + pooled anti-collapse, metric & sequential `vk_epoch` parity) and `.teacher.lock`-guarded orchestrator with staleness-proof cache hits, audit-last two-step atomic `checkpoints/` swap + rollback, string-only dictionary encoding on `teacher_latents.parquet`, `RunBundle` emission, and MLflow logging.
+- **CLI, Workbench Page 9 & MLOps Hooks**
+  - Added [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py) (`samav teacher train` / `verify`, `--mode all`, `--export-notebook`) and registered it in [main.py](file:///E:/dev/samav/src/samav/cli/main.py).
+  - Added [teacher_helpers.py](file:///E:/dev/samav/src/samav/ui/teacher_helpers.py), [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py), and updated [app.py](file:///E:/dev/samav/src/samav/ui/app.py).
+  - Updated [.gitignore](file:///E:/dev/samav/.gitignore), [.dockerignore](file:///E:/dev/samav/.dockerignore), [dvc.yaml](file:///E:/dev/samav/dvc.yaml) (`train_teacher_deap_multimodal` & `train_teacher_deap_eeg_only`), and [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+- **Tests**
+  - Added [test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py), [test_teacher_verifier.py](file:///E:/dev/samav/tests/test_teacher_verifier.py), and [test_ui_teacher.py](file:///E:/dev/samav/tests/test_ui_teacher.py), and extended [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) and [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py).
+
+### Quality Gate Verification
+
+- `uv run ruff format --check .` — **157 files already formatted**
+- `uv run ruff check .` — **All checks passed**
+- `uv run mypy` — **Success: no issues found in 156 source files**
+- `uv run pytest` — **330 passed, 4 skipped, 0 failed**
+
+Would you like me to commit these changes on `feat/P1-S11`, or proceed directly to `/feature test P1-S11`?
+
+STATUS: EXIT 0 (1952.9s)

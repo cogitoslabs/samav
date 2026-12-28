@@ -1,0 +1,21 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S11"
+
+--- OUTPUT ---
+Verified [Doc-P1-S11.md](file:///E:/dev/samav/docs/Doc-P1-S11.md) (rework commit `2e7ad92`) against [P1-S11.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S11.md), live code/configs, and [test_results/P1-S11.md](file:///E:/dev/samav/.sdlc/test_results/P1-S11.md). All `7` accepted review items (`DOC-1` through `DOC-7`) were addressed accurately and are now marked `closed` in [P1-S11.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S11.md).
+
+**Summary of verified fixes:**
+- **DOC-1:** Section ordering matches [Doc-P1-S10.md](file:///E:/dev/samav/docs/Doc-P1-S10.md) (`## How to Use` opens with `### Parameters That Cannot Be Set Automatically (Configure First)`, followed by prerequisites and workflows, ending with top-level `## Limitations & Known Issues`).
+- **DOC-2:** Page 9 warning triggers after clicking `Train & verify teacher` ([09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py#L141-L155)), both local and remote runs pass `skip_cloud=True, skip_dvc=True, strict_full=False` ([09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py#L193-L218)), and title casing difference vs. [app.py](file:///E:/dev/samav/src/samav/ui/app.py#L19) is documented.
+- **DOC-3:** Section 2 bash block includes cache-hit step 4; Section 4 adds PowerShell dry-run / `--export-notebook` blocks and documents the `sys_platform != 'win32'` constraint on `skypilot[aws]` ([pyproject.toml](file:///E:/dev/samav/pyproject.toml#L37)); Section 5 Terminal 1 notes POSIX parity.
+- **DOC-4:** `Exact Environment Variables` accurately documents `SAMAV_SKIP_CLOUD` (`1`/`true`/`yes`, auto-injected as `"1"`), `SAMAV_COLAB_CACHE_RO`, `SAMAV_BUNDLE_ID`, `SAMAV_MLFLOW_TRACKING_URI`, and `UV_PROJECT_ENVIRONMENT` scopes against [loader.py](file:///E:/dev/samav/src/samav/config/loader.py#L157-L162), [colab.py](file:///E:/dev/samav/src/samav/compute/colab.py#L381-L383), [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L371-L373), [.env.example](file:///E:/dev/samav/.env.example), and [docker-compose.yml](file:///E:/dev/samav/infra/control-plane/docker-compose.yml).
+- **DOC-5:** `--mode all` behavior and rejected flags ([cli/teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L811-L861)), `$SAMAV_COLAB_CACHE_RO` conditions ([data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py#L195-L253)), and config-derived/unconditional PPG `dvc_pull_targets` ([job_spec.py](file:///E:/dev/samav/src/samav/teacher/job_spec.py#L104-L150)) are accurate.
+- **DOC-6:** Exact strings and details match live code: `Recovered stale pipeline lock: <path>` ([locking.py](file:///E:/dev/samav/src/samav/utils/locking.py#L106)), `Orphan file(s) detected under checkpoints/` ([verifier.py](file:///E:/dev/samav/src/samav/teacher/verifier.py#L317)), wrapped MLflow warning ([pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py#L583)), `.backup_<uuid>` rollback/cleanup ([pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py#L757-L765)), `data_dir`-relative `RunBundle.artifact_rel_paths` ([pipeline.py](file:///E:/dev/samav/src/samav/teacher/pipeline.py#L604)), and local Windows PowerShell test provenance.
+- **DOC-7:** Cross-modality `EncoderName` exit code `1` nuance matches [cli/teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L728-L735).
+
+**Counts:** `7 closed`, `0 open`
+
+Docs verified — ready to complete
+
+*(Note: Changes in [P1-S11.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S11.md) are left uncommitted; let me know if you'd like to commit them.)*
+
+STATUS: EXIT 0 (115.9s)

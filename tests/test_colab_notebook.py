@@ -21,6 +21,7 @@ from samav.compute.colab_notebook import (
     SOURCE_ARCHIVE_FILENAME,
     ColabNotebookExportManifest,
     export_colab_notebook,
+    find_export_manifest,
     import_colab_bundle,
     normalize_rclone_remote,
     pull_colab_bundle_via_rclone,
@@ -660,3 +661,156 @@ def test_resolve_latest_job_id_uses_manifest_timestamp(tmp_path: Path) -> None:
         (d / EXPORT_MANIFEST_FILENAME).write_text(manifest.model_dump_json(), encoding="utf-8")
 
     assert resolve_latest_job_id(exports) == "embed-eeg-deap-reve-22222222"
+
+    # Also resolves newer jobs exported under extra_dirs (e.g. compute/notebooks).
+    notebooks = tmp_path / "notebooks"
+    nb_job_id = "teacher-deap-multimodal-33333333"
+    (notebooks / nb_job_id).mkdir(parents=True)
+    nb_manifest = ColabNotebookExportManifest(
+        job_id=nb_job_id,
+        bundle_id=nb_job_id,
+        job_name="teacher-deap-multimodal",
+        profile_name="colab_gpu",
+        gpu_type="L4",
+        git_sha="a" * 40,
+        config_hash="0" * 64,
+        created_at_utc="2026-12-28T09:00:00+00:00",
+    )
+    (notebooks / nb_job_id / EXPORT_MANIFEST_FILENAME).write_text(
+        nb_manifest.model_dump_json(), encoding="utf-8"
+    )
+    assert resolve_latest_job_id(exports, extra_dirs=(notebooks,)) == nb_job_id
+    assert (
+        resolve_full_job_id("33333333", exports_dir=exports, extra_dirs=(notebooks,)) == nb_job_id
+    )
+    assert (
+        find_export_manifest(nb_job_id, (exports, notebooks))
+        == notebooks / nb_job_id / EXPORT_MANIFEST_FILENAME
+    )
+    assert find_export_manifest("missing-job", (exports, notebooks)) is None
+
+
+def test_export_colab_notebook_syncs_cache_rel_paths_rclone_and_mount(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repo = _make_fake_repo(tmp_path)
+    cfg, profile = _load_colab_cfg_typed(tmp_path, gpu_type="L4")
+    profile = profile.model_copy(update={"mount_gdrive_ro": True})
+    data_dir = cfg.paths.data_dir
+
+    # Populate two required cache dirs plus staging/tmp junk that must be excluded.
+    splits_dir = data_dir / "splits" / "deap"
+    splits_dir.mkdir(parents=True)
+    (splits_dir / "loso.parquet").write_bytes(b"split-bytes")
+    (splits_dir / "partial.tmp").write_bytes(b"skip-me")
+    norm_dir = data_dir / "normalized" / "deap" / "eeg" / "luna"
+    staging_dir = norm_dir / ".staging-abc123"
+    staging_dir.mkdir(parents=True)
+    (norm_dir / "normalization_audit.json").write_text("{}", encoding="utf-8")
+    (staging_dir / "junk.bin").write_bytes(b"skip-staging")
+
+    spec = ComputeJobSpec(
+        job_name="teacher-cache-job",
+        command="echo ok",
+        profile=profile,
+        env="dev",
+        cache_rel_paths=("splits/deap", "normalized/deap/eeg/luna"),
+    )
+
+    called: list[list[str]] = []
+
+    class _FakeProc:
+        returncode = 0
+        stdout = ""
+        stderr = ""
+
+    monkeypatch.setattr(
+        "samav.compute.colab_notebook.shutil.which", lambda _name: "/usr/bin/rclone"
+    )
+    real_run = __import__("subprocess").run
+
+    def _fake_run(argv: list[str], **kwargs: Any) -> Any:
+        if argv and argv[0] == "rclone":
+            called.append(argv)
+            return _FakeProc()
+        return real_run(argv, **kwargs)
+
+    monkeypatch.setattr("samav.compute.colab_notebook.subprocess.run", _fake_run)
+
+    # rclone mode uploads both cache dirs (with staging/tmp excludes) before job folder.
+    res = export_colab_notebook(
+        spec,
+        config=cfg,
+        repo_root=repo,
+        out_dir=tmp_path / "exports_rclone",
+        sync_mode="rclone",
+        rclone_remote="colab_gdrive:",
+        output_mode="drive",
+        embed_source=False,
+    )
+    assert res.synced_cache_rel_paths == ("splits/deap", "normalized/deap/eeg/luna")
+    assert len(called) == 3
+    assert called[0][3] == "colab_gdrive:samav_cache/splits/deap"
+    assert ".staging-*/**" in called[0]
+    assert "*.tmp" in called[0]
+    assert called[1][3] == "colab_gdrive:samav_cache/normalized/deap/eeg/luna"
+    assert called[2][3] == f"colab_gdrive:samav_jobs/{res.job_id}"
+
+    # mount mode copies non-excluded cache files into Drive mount root.
+    drive_root = tmp_path / "My Drive"
+    drive_root.mkdir()
+    mount_res = export_colab_notebook(
+        spec,
+        config=cfg,
+        repo_root=repo,
+        out_dir=tmp_path / "exports_mount",
+        gdrive_root=drive_root,
+        sync_mode="mount",
+        output_mode="drive",
+    )
+    assert mount_res.synced_cache_rel_paths == ("splits/deap", "normalized/deap/eeg/luna")
+    assert (drive_root / "samav_cache" / "splits" / "deap" / "loso.parquet").is_file()
+    assert not (drive_root / "samav_cache" / "splits" / "deap" / "partial.tmp").exists()
+    assert (
+        drive_root
+        / "samav_cache"
+        / "normalized"
+        / "deap"
+        / "eeg"
+        / "luna"
+        / "normalization_audit.json"
+    ).is_file()
+    assert not (
+        drive_root / "samav_cache" / "normalized" / "deap" / "eeg" / "luna" / ".staging-abc123"
+    ).exists()
+
+    # Missing required cache dir warns in dry-run and fails fast in live mode.
+    missing_spec = ComputeJobSpec(
+        job_name="missing-cache-job",
+        command="echo ok",
+        profile=profile,
+        env="dev",
+        cache_rel_paths=("splits/missing",),
+    )
+    dry_missing = export_colab_notebook(
+        missing_spec,
+        config=cfg,
+        repo_root=repo,
+        out_dir=tmp_path / "exports_missing",
+        sync_mode="rclone",
+        rclone_remote="colab_gdrive:",
+        dry_run=True,
+    )
+    assert any("not found locally" in w for w in dry_missing.warnings)
+    assert dry_missing.synced_cache_rel_paths == ()
+
+    with pytest.raises(ComputeError, match="Required cache directory not found"):
+        export_colab_notebook(
+            missing_spec,
+            config=cfg,
+            repo_root=repo,
+            out_dir=tmp_path / "exports_missing",
+            sync_mode="rclone",
+            rclone_remote="colab_gdrive:",
+            dry_run=False,
+        )

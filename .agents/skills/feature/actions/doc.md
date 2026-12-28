@@ -11,18 +11,16 @@ Creates or updates clear, task-first, verified user documentation for the implem
 ## Steps
 1. Read the spec, design, and actual implemented code, configs, deploy/container manifests, and scripts so every documented path, flag, env var, error code, exit code, and UI label is verified directly against source.
 2. Create or update `docs/Doc-[feature-name].md` using this **task-first layout** (user workflows upfront, reference/architecture at the bottom):
-   - **Overview (short):** Plain-language summary before technical details. Add a compact comparison table when the feature has multiple backends, modes, or environments so OS support, auth, guardrails, and behavior are stated **once** instead of repeated everywhere.
-   - **1. Initial Setup:**
-     - Include a short quick-path callout if users can verify one workflow without setting up optional components (e.g., cloud tunnels or secondary backends).
-     - Give exact shell/OS entry steps and one-time prerequisites when platform-specific (e.g., `wsl -d Ubuntu` vs. bare `wsl` when Docker Desktop is default, venv isolation env vars, CLI plugins). Avoid mixing OSes against the same checkout for tools with OS-specific caches (e.g., `.venv/`, `.terraform/`).
-     - Summarize only parameters that truly cannot be auto-set in a compact **`Manual One-Time Settings`** table (**Setting**, **Why It Cannot Be Auto-Set**, **Where to Set / Run**).
-   - **Dedicated Workflow Sections (numbered in user order):**
-     - Give each major backend/workflow its own section (e.g., smoke test per backend, simple job submit per backend), leading with `--dry-run` before live commands and noting practical variations/fallbacks.
-     - **Dedicated UI Section (when the feature adds/updates a UI page):** Do not bury UI usage in one line. Document launch commands, OS/mode limits, sidebar controls & defaults, main panels/KPIs/charts, action buttons & confirmation guards, and any CLI-only capabilities.
-   - **Common Operations & Troubleshooting:** Day-2 commands (sync, monitor, teardown) plus a symptom → cause → fix table covering real failure modes — distinguish similar errors (e.g., connection refused vs. empty reply), call out expected warnings vs. real errors, and note buffered/quiet steps that look hung but are working.
-   - **Appendix: Architecture & Reference (compact, at the bottom):** Config profiles, key paths & exact env vars (no wildcards), CLI subcommands & exit codes, brief module pointers with a link to `.sdlc/test_results/[feature-name].md`, and genuine limitations/deferred scope.
+   - **Overview & Glossary (short):** Plain-language summary and glossary *before* technical tables, followed by one compact mode/backend comparison table when applicable.
+   - **How to Use:**
+     - Open directly with `### Parameters That Cannot Be Set Automatically (Configure First)` (**Setting**, **Why It Cannot Be Auto-Set**, **Where to Set / Run**).
+     - Follow with OS/shell prerequisites (combining required `uv sync --frozen` `--group`/`--extra` flags in one command so exact sync never uninstalls groups, and avoiding cross-OS `.venv`/`.terraform` sharing), then numbered workflows leading with `--dry-run` before live runs.
+     - **Dedicated UI Section *(when applicable)*:** Launch commands, OS/mode limits, sidebar controls & post-switch session-state defaults, KPIs/charts, action triggers/confirmations, and CLI-only flags.
+   - **Common Operations & Troubleshooting:** Day-2 commands plus a symptom → cause → fix table quoting exact source error/warning strings and noting quiet blocking steps.
+   - **Appendix: Architecture & Reference:** Config profiles, paths, exact env vars (no wildcards; state local, CI, container, and remote-worker scope + non-auto-loaded `.env`), CLI flags & exit codes (`0`/`1`/`2`), complete changed-files list (`git diff --name-only` vs. base) with module pointers, and a relative link to `.sdlc/test_results/[feature-name].md`.
+   - **Limitations & Known Issues:** Standalone final top-level section covering deferred scope and caveats.
 3. **Quality & Exactness Rules:**
-   - **Pre-Doc Automation Audit (Zero Manual Lookups):** Never document manual lookup/copy-paste of dynamic values or remote `.env` editing; automate via an idempotent CLI under `scripts/` (with `--dry-run` and overrides), or briefly note when an external tool requires manual setup.
-   - **Runnable Commands:** Verify every example command actually runs as written (real entrypoints, no unused flags, no commands queued after a foreground blocking command in the same terminal block — split `# Terminal 1` / `# Terminal 2`). Keep shell labels (`bash` vs. `powershell`) consistent with the recommended OS workflow.
-   - **No Noise or Repetition:** Omit review/audit history clutter (raw `git diff --name-only` dumps, linter version count deltas) and avoid repeating the same caveat across multiple sections.
+   - **Pre-Doc Automation Audit (Zero Manual Lookups):** Never document manual lookup/copy-paste of dynamic values or remote `.env` editing; automate via an idempotent `scripts/` CLI (`--dry-run` + overrides), or note external-tool manual setup.
+   - **Runnable Cross-Platform Commands:** Verify every command runs as written; split blocking foreground tunnels (`# Terminal 1` / `# Terminal 2`); pair PowerShell 5.1 (no `&&`; check `$LASTEXITCODE`) and POSIX/WSL2 `bash` blocks where shell syntax or OS support differs.
+   - **No Noise or Repetition:** Omit review-log chatter and avoid repeating caveats across sections.
 4. Update `.guidelines/changes.md` for `[feature-name]` with `Status` set to `Docs Completed` and today's date (`YYYY-MM-DD`).

@@ -2,9 +2,10 @@
 
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
+import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +28,7 @@ REQUIRED_GITIGNORE_PATTERNS = {
     "data/compute/",
     "data/embeddings/",
     "data/normalized/",
+    "data/teacher/",
     "data/synthetic/",
     "*.npy",
     "*.zip",
@@ -34,6 +36,7 @@ REQUIRED_GITIGNORE_PATTERNS = {
     "!data/**/*.dvc",
     "*.pt",
     "*.onnx",
+    "*.safetensors",
     "mlruns/",
     "outputs/",
     "multirun/",
@@ -82,6 +85,7 @@ REQUIRED_DOCKERIGNORE_PATTERNS = {
     "*.pkl",
     "*.pt",
     "*.onnx",
+    "*.safetensors",
 }
 
 
@@ -116,6 +120,27 @@ def test_gitignore_and_dockerignore_contain_required_guards() -> None:
     dockerignore_lines = _non_comment_lines(REPO_ROOT / ".dockerignore")
     missing_docker = REQUIRED_DOCKERIGNORE_PATTERNS - dockerignore_lines
     assert not missing_docker, f"Missing .dockerignore patterns: {sorted(missing_docker)}"
+
+    dvc_doc = yaml.safe_load((REPO_ROOT / "dvc.yaml").read_text(encoding="utf-8"))
+    out_paths: list[PurePosixPath] = []
+    for stage_name, stage in dvc_doc.get("stages", {}).items():
+        cmd = str(stage.get("cmd", ""))
+        assert "--skip-cloud" in cmd, f"DVC stage {stage_name} missing --skip-cloud"
+        if stage_name != "canonicalize_deap":
+            assert "--skip-dvc" in cmd, f"DVC stage {stage_name} missing --skip-dvc"
+        for raw_out in stage.get("outs", ()):
+            out_path = PurePosixPath(str(raw_out).rstrip("/"))
+            if len(out_path.parts) >= 2 and out_path.parts[0] == "data":
+                assert f"data/{out_path.parts[1]}/" in gitignore_lines, (
+                    f"DVC output root data/{out_path.parts[1]}/ missing from .gitignore"
+                )
+            for prev in out_paths:
+                assert (
+                    out_path != prev
+                    and prev not in out_path.parents
+                    and out_path not in prev.parents
+                ), f"Overlapping DVC outs: {prev} vs {out_path}"
+            out_paths.append(out_path)
 
 
 def test_env_example_contains_no_real_secrets() -> None:
@@ -199,10 +224,12 @@ def test_gitignore_sandbox_blocks_biosignals_artifacts_and_secrets(tmp_path: Pat
         "data/compute/gpu_smoke_report.json",
         "data/embeddings/deap/eeg/luna/embedding_audit.json",
         "data/normalized/deap/eeg/luna/normalization_audit.json",
+        "data/teacher/deap/multimodal/teacher_audit.json",
         "data/synthetic/processed/deap/manifest.parquet",
         "data_preprocessed_python.zip",
         "model.pt",
         "model.onnx",
+        "best_val.safetensors",
         ".env",
         "infra/control-plane/.env",
         "id.pem",

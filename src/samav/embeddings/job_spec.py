@@ -89,8 +89,11 @@ def build_remote_embedding_job_spec(
         dvc_targets = (f"data/embeddings/{dataset_cfg.name}/{modality}/{emb_cfg.encoder_name}",)
 
     dvc_pull_targets: tuple[str, ...] = ()
+    cache_rel_paths: tuple[str, ...] = ()
     if backend == "aws_spot":
-        dvc_pull_targets = (f"data/processed/{dataset_cfg.name}",)
+        dvc_pull_targets = (f"data/{dataset_cfg.processed_subdir}",)
+    elif backend == "colab":
+        cache_rel_paths = (dataset_cfg.processed_subdir,)
 
     cmd_parts = [
         f"uv run --frozen --extra gpu samav embed {modality}",
@@ -118,6 +121,7 @@ def build_remote_embedding_job_spec(
         output_rel_paths=output_rel_paths,
         dvc_targets=dvc_targets,
         dvc_pull_targets=dvc_pull_targets,
+        cache_rel_paths=cache_rel_paths,
         passthrough_env_vars=passthrough_env,
         skip_cloud=skip_cloud,
         skip_dvc=skip_dvc,

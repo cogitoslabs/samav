@@ -1,0 +1,24 @@
+mode: multimodal
+modalities:
+  - eeg
+  - ppg
+latent_dim: 32
+proj_dim: 32
+dropout: 0.3
+lr: 0.001
+weight_decay: 0.01
+batch_size: 64
+max_epochs: 6
+grad_clip_norm: 1.0
+label_smoothing: 0.0
+pos_weight_max: 10.0
+pred_threshold: 0.5
+anti_collapse_min_median_std: 0.0001
+max_param_count: 1000000
+teacher_subdir: teacher
+synthetic_teacher_subdir: synthetic/teacher
+mlflow_experiment_name: samav-teacher
+max_parquet_bytes: 268435456
+max_checkpoint_bytes: 33554432
+max_audit_json_bytes: 4194304
+ui_cache_entries: 16

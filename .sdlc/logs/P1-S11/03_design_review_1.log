@@ -1,0 +1,23 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S11"
+
+--- OUTPUT ---
+I reviewed the P1-S11 technical spec and wrote the feedback to [P1-S11.md](file:///E:/dev/samav/.sdlc/design_review/P1-S11.md). The verdict is **Needs changes**: there are no high-severity issues, but five medium ones are open (D-1 to D-5).
+
+I checked the spec against the live code and the other feature docs, but I haven't run the build or any tests.
+
+**Medium issues (D-1 to D-5)**
+- **D-1:** `pipeline_lock` in the spec omits the required `warnings: list[str]` argument, so the call as written would raise a `TypeError`.
+- **D-2:** The "run all 5 gates on staged outputs" step is circular. The verifier reads `teacher_audit.json` and the checkpoints at their final paths, and neither exists at staging time.
+- **D-3:** The promotion order lets readers see new checkpoints and Parquet files next to the old audit. The spec should delete the old audit first and write the new one last, and it needs a rollback rule for the Parquet files.
+- **D-4:** The spec doesn't say how `--trainer mock` picks its config. The CI command `--mode all --trainer mock` would train at the full default size (`latent_dim=128`, `max_epochs=40`) instead of the small `mock.yaml` settings.
+- **D-5:** Raising the `max_bundle_bytes` ceiling affects existing tests and the tarball size limits, and the spec lists none of them. The "30 checkpoints (~10–27 MB)" figure is also ambiguous.
+
+The four low-severity items (D-6 to D-9) are clarifications:
+- The byte-budget estimate is uncompressed and conservative.
+- The `"pickle"` text scan would flag the safetensors validator's own code.
+- The `vk_epoch` selection rule and the `y_prob` dtype path need to be stated precisely.
+- The lock and staging files sit inside a DVC output directory.
+
+Next step is `/feature design-rework P1-S11`.
+
+STATUS: EXIT 0 (99.8s)

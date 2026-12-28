@@ -17,6 +17,7 @@ data/baselines/
 data/compute/
 data/embeddings/
 data/normalized/
+data/teacher/
 data/synthetic/
 *.npy
 *.zip
@@ -27,6 +28,7 @@ data/synthetic/
 *.pt
 *.pth
 *.onnx
+*.safetensors
 mlruns/
 outputs/
 multirun/

@@ -10,17 +10,16 @@ Implements the feature according to its design specification, or applies accepte
 5. List the implementation goals from the design spec and implement them incrementally:
    - **Automation / Zero-Manual-Lookup**: automate any setup, deployment, remote configuration, or tunnel commands in `scripts/` as idempotent, cross-platform CLIs (with `--dry-run` and CLI overrides) that resolve outputs programmatically. Validate CLI arguments *before* branching into `--dry-run`.
    - **Coding & Structure Guidelines** (in addition to `.specs/coding-standards.md`):
-     - Split large modules and functions early: extract pure helpers, formatting, and parsing into focused units rather than letting a single file/function grow past the standard targets.
-     - Eliminate duplication (shared defaults, parsers, test setup, and constants); never leave dead code, unused imports/vars, no-op wrappers, or avoidable `# type: ignore` comments (narrow types cleanly instead).
-     - Keep config/env parity across settings, `.env` templates, and container/deploy configs; derive subsets from config rather than hardcoding fallbacks.
-     - Guard boundary inputs explicitly (e.g., reject booleans as ints, nested wrapper objects as records, empty/wrong-shaped payloads from overwriting valid state); sort explicitly rather than assuming input order.
-     - Keep failure paths resilient: record rate-limit/cooldown timestamps on *all* attempts (success or failure), preserve healthy caches/degraded paths when optional refreshes or fallback candidates fail, catch non-retryable client errors cleanly, and suppress expected teardown races on background callbacks.
-     - Route all derived numeric values through the same precision/quantization helper used for direct values.
-     - For rendered UI: never apply prose escaping inside code spans, omit empty/dangling separators for missing optional values, and clear/refresh stale errors and headers whenever selection or context changes.
+     - Split large modules and functions early: extract shared CLI `Annotated` option aliases, directory resolvers, upstream-audit checks, and UI helpers instead of copy-pasting across modalities/modes.
+     - Eliminate duplication, dead code, unused vars, and `# type: ignore` comments (narrow types cleanly).
+     - Keep config/env parity across schemas (`allow_inf_nan=False` on floats), `.env` templates, `dvc.yaml`, and container/remote jobs; derive paths from config subdirs, never fall back to dry-run placeholders on live runs, and omit `SAMAV_GIT_SHA` when `"unknown"`.
+     - Guard boundary inputs early (reject symlinks, `bool`-as-`int`, `NaN`/`Inf`, null Parquet keys, and `is_synthetic` mismatches before compute); return dedicated `--dry-run` plans rather than fabricated audit reports; sort explicitly.
+     - Stage-verify outputs before promotion, back up and roll back the *entire* artifact set on mid-swap failure (writing the audit JSON last and checking `dvc status` *after* promotion), and have verifiers cross-check recomputed summaries and row keys.
+     - Route derived numeric values through consistent precision (`float64` accumulation -> canonical cast).
+     - For Streamlit UI: namespace widget keys per page, key `@st.cache_data` on `lstat()`/SHA tokens, show `st.error` on corrupt/symlinked audits (`st.info` only when absent), and clear stale banners/errors on context switch.
 6. **Build-Time Testing & Self-Check** *(prevent rework before hand-off)*:
-   - **Real-shaped offline fixtures:** Replay local fixtures matching real nesting, keys, omitted/`null` fields, and units — never invent idealized shapes from memory; zero live network calls.
-   - **Cover the rework-prone cases:** Add tests for empty/wrong-shaped/wrapped payloads, reversed or tied ordering, malformed fallback candidates, missing optional fields, error paths, and (when multi-layer) one offline end-to-end chain through the real layers.
-   - **Assert contracts & rendered output:** Explicitly assert exact outputs, emitted warnings/codes, and *rendered* UI text (not just helper return values or incidental branch coverage). Avoid flaky tight wall-clock assertions.
-   - **Pre-handoff check:** Run the full quality-gate command from `.sdlc/config.json` (`test_cmd`) until green, and verify `git status`/`git diff` contains only files in scope for this feature.
+   - **Hermetic offline fixtures:** Use real-shaped local/synthetic fixtures, stub external CLIs (`wsl`/`colab`/`sky`), and skip cleanly when `.dockerignore`-excluded dirs (`infra/`) or `git` are absent in `Dockerfile.base`.
+   - **Cover rework-prone cases:** Test malformed/tampered/symlinked artifacts, mid-promotion rollback, provenance/key drift, and both empty and populated/error `AppTest` UI states (keeping UI tests lightweight).
+   - **Pre-handoff check:** Sync optional locked groups (`uv sync --frozen --inexact --no-install-project --group ui --group biosignal --group mlops`), run `test_cmd` + `uv run ruff format --check .` until green, and verify `git diff main...HEAD` excludes unrelated `.sdlc/` or `.agents/` edits.
 
 > For fixing unit test failures or addressing build review comments in `.sdlc/build_review/[feature-name].md`, use the `build-rework` action (`actions/build-rework.md`).

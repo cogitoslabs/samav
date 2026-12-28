@@ -1,0 +1,65 @@
+"""Torch-free public exports for P1-S11 multimodal & EEG-only teacher training."""
+
+from samav.teacher.job_spec import build_remote_teacher_job_spec
+from samav.teacher.pipeline import (
+    TeacherPipelineRequest,
+    plan_teacher_dry_run,
+    run_teacher_pipeline,
+)
+from samav.teacher.schemas import (
+    CHECKPOINT_TYPES,
+    CHECKPOINTS_DIRNAME,
+    FINAL_CHECKPOINT_FILENAME,
+    HISTORY_FILENAME,
+    LATENTS_FILENAME,
+    OOF_FILENAME,
+    TEACHER_AUDIT_FILENAME,
+    TEACHER_LOCK_FILENAME,
+    TEACHER_MODES,
+    TEACHER_TARGETS,
+    VK_CHECKPOINT_FILENAME,
+    CheckpointMetricSummary,
+    FoldTrainingRecord,
+    ModalityInputProvenance,
+    MultiModeTeacherVerificationResult,
+    TeacherAuditReport,
+    TeacherConfusionMatrixCounts,
+    TeacherDryRunPlan,
+    TeacherVerificationResult,
+)
+from samav.teacher.verifier import (
+    TeacherArtifactPaths,
+    compute_teacher_config_hash,
+    evaluate_teacher_dir,
+    verify_teacher,
+)
+
+__all__ = [
+    "CHECKPOINTS_DIRNAME",
+    "CHECKPOINT_TYPES",
+    "FINAL_CHECKPOINT_FILENAME",
+    "HISTORY_FILENAME",
+    "LATENTS_FILENAME",
+    "OOF_FILENAME",
+    "TEACHER_AUDIT_FILENAME",
+    "TEACHER_LOCK_FILENAME",
+    "TEACHER_MODES",
+    "TEACHER_TARGETS",
+    "VK_CHECKPOINT_FILENAME",
+    "CheckpointMetricSummary",
+    "FoldTrainingRecord",
+    "ModalityInputProvenance",
+    "MultiModeTeacherVerificationResult",
+    "TeacherArtifactPaths",
+    "TeacherAuditReport",
+    "TeacherConfusionMatrixCounts",
+    "TeacherDryRunPlan",
+    "TeacherPipelineRequest",
+    "TeacherVerificationResult",
+    "build_remote_teacher_job_spec",
+    "compute_teacher_config_hash",
+    "evaluate_teacher_dir",
+    "plan_teacher_dry_run",
+    "run_teacher_pipeline",
+    "verify_teacher",
+]

@@ -1,0 +1,22 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S11"
+
+--- OUTPUT ---
+Completed design rework for **P1-S11** across all 9 open review items (`D-1`–`D-9`).
+
+### Updated Files
+- [TS-P1-S11.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S11.md) — applied minimal fixes for `D-1`–`D-9`:
+  - **D-1:** Updated `pipeline_lock()` contract in §6.6 to pass keyword-only `warnings=lock_warnings` (merged into `TeacherAuditReport.warnings`) with `error_cls=TeacherError`, and added stale-lock recovery test coverage in §10.
+  - **D-2:** Defined frozen `TeacherArtifactPaths` and internal `evaluate_teacher_dir(..., candidate_report, artifact_paths)` in §6.6–§6.7 so staged outputs (`checkpoints.staging_<uuid>` + `.staging_<uuid>_*.parquet`) are verified against an in-memory `passed=False` `TeacherAuditReport` finalized via `model_copy`, with `verify_teacher()` as a thin live-path wrapper.
+  - **D-3:** Adopted the `P1-S10` audit-last commit-marker pattern in §1.1 (D-6), §6.6, §6.7, and §8: unlink old `teacher_audit.json` first, promote `checkpoints/` and Parquets, write `teacher_audit.json` last; on failure restore `checkpoints.old_<uuid>` and leave `teacher_audit.json` absent ("not trained" for UI, `passed=False` for verifier); added mid-promotion failure test in §10.
+  - **D-4:** Defined `--trainer mock` CLI base overrides (`teacher.latent_dim=32`, `teacher.proj_dim=32`, `teacher.max_epochs=6`, overridable by user `-o`) in §4.3, §7, and §9 so CI `--mode all --trainer mock` runs both modes in `< 10s`.
+  - **D-5:** Listed `tests/test_compute_backends.py`, `tests/test_compute_smoke_local.py`, and `tests/test_colab_notebook.py` in §3.1, documented the `256 MiB` `safe_extract_tarball` / `colab_notebook.py` total archive cap, and reconciled per-file (`<= 4 MiB` at `max_param_count = 1M`, `~0.7–1.6 MiB` default) vs. 30-checkpoint per-mode totals (`~10–27 MiB`, up to `~48 MiB`).
+  - **D-6:** Clarified `total_active_split_rows` is counted before the `× 2` checkpoint factor, added the worked default 5-fold DEAP estimate (`68,608` rows -> `74,645,504` bytes = `71.19 MiB` vs. `128 MiB` `profile.max_bundle_bytes`, `56.8 MiB` headroom), and added a margin test in §10.
+  - **D-7:** Scoped `pickle` banning in §3.1–§3.2 to AST imports/calls (keeping raw text scan to `torch.load`, `torch.save`, `weights_only=False`) and updated `_safetensors_io.py` wording to `"legacy-serialization or ZIP header"`.
+  - **D-8:** Tightened §2, §6.4, and §6.7: Gate 5 replays the exact sequential `vk_epoch` scan (not `argmax`), `y_prob` casts `float32` logits to `float64` before computing `float64` sigmoid and `stress`, and cited `src/samav/data/labels.py` (`P1-S03`) + `target_label_from_manifest_row()` (`P1-S06`) for `HALV`.
+  - **D-9:** Stated in §6.6 and §9 that `.teacher.lock` is unlinked on exit, all staging dirs/files are cleaned in `finally`, and `dvc.yaml` tracks none of them; added a clean-directory assertion in §10.
+- [P1-S11.md](file:///E:/dev/samav/.sdlc/design_review/P1-S11.md) — set `acceptance status` to `accepted` for `D-1`–`D-9` (leaving `action status` as `open` for verify).
+- [changes.md](file:///E:/dev/samav/.guidelines/changes.md) — updated `P1-S11` status to `Design Updated` (`2026-12-27`).
+
+Ready for `/feature design-rework-verify P1-S11`.
+
+STATUS: EXIT 0 (181.0s)

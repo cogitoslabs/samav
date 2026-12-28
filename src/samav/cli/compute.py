@@ -28,6 +28,7 @@ from samav.compute.colab_notebook import (
     NotebookOutputMode,
     NotebookSyncMode,
     export_colab_notebook,
+    find_export_manifest,
     import_colab_bundle,
     pull_colab_bundle_via_rclone,
     resolve_full_job_id,
@@ -783,6 +784,8 @@ def _render_notebook_export(res: ColabNotebookExportResult) -> None:
         _console.print(f"  Bootstrap: {res.bootstrap_path}")
     _console.print(f"  Archive:   {res.archive_path}")
     _console.print(f"  Manifest:  {res.manifest_path}")
+    if res.synced_cache_rel_paths:
+        _console.print(f"  Cache:    {', '.join(res.synced_cache_rel_paths)}")
     if res.uploaded_via_rclone and res.rclone_remote is not None:
         _console.print(f"  rclone:   uploaded to {res.rclone_remote} ({res.gdrive_remote_dir})")
     elif res.copied_to_gdrive and res.gdrive_mount_dir is not None:
@@ -1040,15 +1043,18 @@ def compute_import_bundle_cmd(
         cfg, compute_cfg = _load_compute_config(config_dir=config_dir)
         eff_data_dir = (data_dir if data_dir is not None else cfg.paths.data_dir).resolve()
         exports_dir = eff_data_dir / compute_cfg.compute_subdir / "exports"
+        notebooks_dir = eff_data_dir / compute_cfg.compute_subdir / "notebooks"
+        export_search_dirs = (exports_dir, notebooks_dir)
         if job_id is not None:
             resolved_job_id: str | None = resolve_full_job_id(
                 job_id,
                 exports_dir=exports_dir,
+                extra_dirs=(notebooks_dir,),
                 gdrive_jobs_dir=gdrive_jobs_dir or compute_cfg.gdrive_jobs_dir,
                 gdrive_root=gdrive_root,
             )
         elif bundle_tar is None:
-            resolved_job_id = resolve_latest_job_id(exports_dir)
+            resolved_job_id = resolve_latest_job_id(exports_dir, extra_dirs=(notebooks_dir,))
             if output_format == "text":
                 _console.print(f"Auto-selected latest job: {resolved_job_id}")
         else:
@@ -1070,15 +1076,7 @@ def compute_import_bundle_cmd(
                     eff_manifest is None
                     and not (Path(tmp_str) / EXPORT_MANIFEST_FILENAME).is_file()
                 ):
-                    cand = (
-                        eff_data_dir
-                        / compute_cfg.compute_subdir
-                        / "exports"
-                        / resolved_job_id
-                        / EXPORT_MANIFEST_FILENAME
-                    )
-                    if cand.is_file():
-                        eff_manifest = cand
+                    eff_manifest = find_export_manifest(resolved_job_id, export_search_dirs)
                 res = import_colab_bundle(
                     pulled_tar,
                     config=cfg,
@@ -1099,15 +1097,7 @@ def compute_import_bundle_cmd(
             )
             eff_manifest = manifest
             if eff_manifest is None and bundle_tar is not None and resolved_job_id is not None:
-                cand = (
-                    eff_data_dir
-                    / compute_cfg.compute_subdir
-                    / "exports"
-                    / resolved_job_id
-                    / EXPORT_MANIFEST_FILENAME
-                )
-                if cand.is_file():
-                    eff_manifest = cand
+                eff_manifest = find_export_manifest(resolved_job_id, export_search_dirs)
             res = import_colab_bundle(
                 resolved_tar,
                 config=cfg,

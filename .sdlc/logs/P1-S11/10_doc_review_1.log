@@ -1,0 +1,22 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S11"
+
+--- OUTPUT ---
+Completed the documentation review for **P1-S11** and wrote feedback to [P1-S11.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S11.md) against [Doc-P1-S11.md](file:///E:/dev/samav/docs/Doc-P1-S11.md), [TS-P1-S11.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S11.md), [current-feature.md](file:///E:/dev/samav/.specs/current-feature.md), [.sdlc/test_results/P1-S11.md](file:///E:/dev/samav/.sdlc/test_results/P1-S11.md), `git diff --name-only 447e192..HEAD`, and live code/configs.
+
+### Summary of Findings (`7` open comments: `3 med`, `4 low`)
+
+- **`DOC-1` (`med`):** Required section ordering/headings are missing (`## 1. Initial Setup` puts prerequisites before `### Manual One-Time Settings`, and `### Limitations & Deferred Scope` is nested inside the Appendix rather than ending with a standalone `## Limitations & Known Issues` section).
+- **`DOC-2` (`med`):** Page 9 UI behavior mismatches — the missing-`torch` warning fires on **button click** (not dropdown selection), both local **and remote** Page 9 runs pass `skip_cloud=True, skip_dvc=True, strict_full=False`, and the `Page 9 encoder dropdowns & title casing:` limitation bullet omits the title-casing note.
+- **`DOC-3` (`med`):** Cross-platform parity gaps — Section 2 `bash` omits the cache-hit re-run step present in PowerShell, Section 4 omits PowerShell dry-run/notebook-export parity and the Windows `skypilot[aws]` (`sys_platform != 'win32'`) constraint for live `aws_spot`, and Section 5 Terminal 1 lacks a POSIX note.
+- **`DOC-4` (`low`):** Env-var forwarding scope and accepted values (`SAMAV_SKIP_CLOUD`, `SAMAV_COLAB_CACHE_RO`, `SAMAV_BUNDLE_ID`, `SAMAV_MLFLOW_TRACKING_URI`, `UV_PROJECT_ENVIRONMENT`) relative to `.env.example`, `infra/control-plane/docker-compose.yml`, and remote workers.
+- **`DOC-5` (`low`):** Minor wording imprecisions for remote `--mode all`, `$SAMAV_COLAB_CACHE_RO` fallback conditions, and unconditional config-derived PPG raw `dvc_pull_targets`.
+- **`DOC-6` (`low`):** Exactness tweaks for troubleshooting strings (`Recovered stale pipeline lock`, `Orphan file(s) detected under checkpoints/`, wrapped `TrackingError`), `.backup_<uuid>` / partial-rollback notes, `RunBundle.artifact_rel_paths` relative POSIX path, and local Windows PowerShell test-run provenance.
+- **`DOC-7` (`low`):** Note that cross-modality `EncoderName` values pass Typer parsing and exit `1` (`TeacherError`) rather than `2`.
+
+Zero-manual-lookup compliance passed with no issues.
+
+### Final Verdict
+
+**Needs changes** — resolve `DOC-1` through `DOC-3` (plus `DOC-4`–`DOC-7` in the same pass) via `/feature doc-rework P1-S11` before completing.
+
+STATUS: EXIT 0 (138.2s)
