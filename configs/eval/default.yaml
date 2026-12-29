@@ -1,0 +1,26 @@
+n_bootstrap: 2000
+bootstrap_chunk_size: 256
+ci_level: 0.95
+min_valid_replicate_ratio: 0.85
+primary_metric: auroc
+reported_metrics: [auroc, balanced_accuracy, macro_f1]
+bootstrap_gating_targets: [valence, arousal]
+gating_checkpoints: [vk, final]
+concordance_enabled: true
+concordance_min_delta: 0.05
+concordance_metric: balanced_accuracy
+concordance_reported_metrics: [balanced_accuracy, accuracy]
+concordance_gating_targets: [valence, arousal]
+concordance_aggregation: target_mean
+concordance_require_ci_low_positive: false
+concordance_include_references: true
+candidate_mode: multimodal
+reference_teacher_modes: [eeg_only]
+reference_classical_model: multimodal_classical
+eval_subdir: eval
+synthetic_eval_subdir: synthetic/eval
+mlflow_experiment_name: samav-eval
+metric_verify_atol: 1.0e-9
+max_parquet_bytes: 67108864
+max_audit_json_bytes: 4194304
+ui_cache_entries: 16

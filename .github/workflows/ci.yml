@@ -120,6 +120,12 @@ jobs:
           uv run samav teacher train deap --mode eeg_only --trainer torch --eeg-encoder luna --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
           rm -rf "${SMOKE_TMP_DIR}"
 
+      - name: Run synthetic Gate 1 bootstrap CI & concordance audit smoke checks
+        run: |
+          uv run samav eval run deap --synthetic --dry-run --skip-cloud --skip-dvc -o eval=fast_ci
+          uv run samav eval run deap --synthetic --skip-cloud --skip-dvc -o eval=fast_ci
+          uv run samav eval verify deap --synthetic --skip-dvc -o eval=fast_ci
+
   terraform-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10

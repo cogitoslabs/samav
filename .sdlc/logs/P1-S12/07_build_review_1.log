@@ -1,0 +1,20 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-review P1-S12"
+
+--- OUTPUT ---
+Build review for **P1-S12** is recorded in [P1-S12.md](file:///E:/dev/samav/.sdlc/build_review/P1-S12.md) (comparing branch `feat/P1-S12` commit `e67919e` against `main`).
+
+### Summary of Findings (`B-1`–`B-8`)
+- **`med` (4):**
+  - **B-1 — Branch hygiene:** Commit `e67919e` bundles 11 duplicate `.specs/features/TS/FS/FS-P1-S01.md`–`FS-P1-S11.md` files (+3,412 lines), unrelated Page 9 changes in [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py) / [test_ui_teacher.py](file:///E:/dev/samav/tests/test_ui_teacher.py), and `torch==2.16.0` casts in [_normwear2_backbone.py](file:///E:/dev/samav/src/samav/embeddings/_normwear2_backbone.py).
+  - **B-2 — Arrow subtype / `bool`-as-`int` gap:** [_io.py](file:///E:/dev/samav/src/samav/eval/_io.py), [bootstrap.py](file:///E:/dev/samav/src/samav/eval/bootstrap.py), and [concordance.py](file:///E:/dev/samav/src/samav/eval/concordance.py) cast/convert columns without checking Arrow dtypes first. Verified live that `pa.bool_()` `y_true`/`y_pred`/`valence_bin`/`arousal_bin` and `pa.int64()` `y_prob` pass column checks and silently coerce (`True -> 1`, `1 -> 1.0`), bypassing NumPy subtype guards.
+  - **B-3 — CLI `--candidate-mode` dropped with `-o eval=<preset>` & CLI/UI parity:** In [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py#L80-L85), `ov.startswith("eval=")` suppresses `eval.candidate_mode={candidate_mode}`, so `--candidate-mode full_multimodal -o eval=fast_ci` silently runs `multimodal`. Also `--candidate-mode full_multimodal` alone leaves `reference_teacher_modes: [eeg_only]`, unlike Page 10 ([10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py#L93-L99)).
+  - **B-4 — Symlinked `eval_dir` & unconditional backup deletion:** [pipeline.py](file:///E:/dev/samav/src/samav/eval/pipeline.py#L262-L296) and [pipeline.py](file:///E:/dev/samav/src/samav/eval/pipeline.py#L483-L489) never check `eval_dir`/`eval_dir.parent` for symlinks before writing, and `finally: shutil.rmtree(backup_dir, ignore_errors=True)` deletes the only surviving backup even if rollback fails.
+- **`low` (4):**
+  - **B-5:** Page 10 KPI card 3 hard-codes `"eeg_only_teacher"`, `error_x` produces negative whiskers when `delta_obs` falls outside `[ci_low, ci_high]`, and `load_eval_artifacts()` skips `eval_dir` symlink, schema/null, digest, and context parity checks.
+  - **B-6:** Standalone `compute_concordance_slice()` omits duplicate `window_id` checks, and `_compute_target_mean_joint_ci_low()` recomputes `sorted_subjects` without verifying alignment to `weights`.
+  - **B-7:** Oversized functions (`run_eval_pipeline` 230L, `evaluate_eval_dir` 199L, `_verify_gate2_and_gate3` 187L, `load_eval_inputs` 153L, etc.), duplicated checks/boilerplate, and double-reads of `manifest.parquet` and Parquet digests.
+  - **B-8:** Targeted offline test gaps (`res_nan` message/digest check, `_log_eval_to_mlflow()` with fake backend, `_compute_target_mean_joint_ci_low()` pass/fail path, and Page 10 `full_multimodal`/bias-whisker/symlinked-artifact tests).
+
+**Final Verdict:** **Needs changes** (`B-1`–`B-4` must be resolved before completion).
+
+STATUS: EXIT 0 (198.5s)

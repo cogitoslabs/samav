@@ -18,6 +18,7 @@ data/compute/
 data/embeddings/
 data/normalized/
 data/teacher/
+data/eval/
 data/synthetic/
 *.npy
 *.zip

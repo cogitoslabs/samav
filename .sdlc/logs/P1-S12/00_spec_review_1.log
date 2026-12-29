@@ -1,0 +1,46 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S12"
+
+--- OUTPUT ---
+Spec review for **`P1-S12`** is complete.
+
+- **Revised Functional Spec:** [FS-P1-S12.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S12.md) (original [P1-S12.md](file:///E:/dev/samav/.specs/features/backlog/P1-S12.md) left unchanged)
+- **Spec Review Log:** [P1-S12.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S12.md) (`9` items: `SPEC-1`..`SPEC-9`)
+- **Final Verdict:** **`Paused — human review and approval required`** (`SPEC-1` deferred to human)
+
+---
+
+### 1. Item Requiring Human Decision (`SPEC-1` — `decision deferred to human`)
+
+See [FS-P1-S12.md §1.2](file:///E:/dev/samav/.specs/features/FS/FS-P1-S12.md#L58-L85) (**Open Questions / Assumptions**):
+- **`SPEC-1` (`high`) — Gate 1 Boolean Roll-Up Policy (`gate1_bootstrap_passed` & `gate1_concordance_passed`):**
+  [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md#L335-L338), [Phase 1 Implementation Plan.md](file:///E:/dev/samav/.specs/Phase%201%20Implementation%20Plan.md#L90-L96), and [P1-S12.md](file:///E:/dev/samav/.specs/features/backlog/P1-S12.md) leave unconfirmed: (a) the default `primary_metric` (`"auroc"` vs. `"balanced_accuracy"`), (b) whether Gate 1 pass/fail gates strictly on the two trained Phase 2 heads `("valence", "arousal")` or also requires untrained derived `stress` (`HALV`, ~2 test trials/subject on 5-fold diagonal `Bi-Disjoint` against `P1-S06`'s direct `stress` LightGBM), and (c) whether `concordance_metric` uses `"balanced_accuracy"` (robust to class-prevalence skew between concordant/discordant subsets) or raw `"accuracy"`.
+  - **Option 1A (Recommended):** `primary_metric: "auroc"`, `bootstrap_gating_targets: ["valence", "arousal"]` (`24` primary checks), `concordance_metric: "balanced_accuracy"`, `concordance_gating_targets: ["valence", "arousal"]` (`12` candidate checks with `delta_concordance > 0.05`) — while still computing, persisting, verifying, and plotting all `108` bootstrap rows (`valence`, `arousal`, `stress` × 3 metrics) and `90` concordance rows.
+  - **Option 1B:** Same metrics (`"auroc"` / `"balanced_accuracy"`), gating across all 3 targets `["valence", "arousal", "stress"]` (`36` bootstrap + `18` concordance checks).
+  - **Option 1C:** `primary_metric: "balanced_accuracy"` and `concordance_metric: "accuracy"`, with human choice of 2 vs. 3 gating targets.
+
+---
+
+### 2. Technical & Architectural Revisions Applied (`SPEC-2`..`SPEC-9` — `spec revised`)
+
+- **`SPEC-2` (`high`) — Live `MAX_RUN_PARAMS` Headroom:** Live `SamavConfig` already flattens to `244 / 256` params (`251 / 256` with `P1-S11` `RunBundle.params`, and [test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py#L142-L143) asserts `len(flat) <= 244`). Raised `MAX_RUN_PARAMS` (`256 -> 384`) in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py#L35), capped `EvalConfig` at `<= 22` flat fields, and aligned the param-budget test.
+- **`SPEC-3` (`high`) — Pure-NumPy Zero-`scipy`/`sklearn` Engine & Mathematical Fixes:** Eliminated the `scikit-learn -> scipy` runtime boundary contradiction (`P1-S09:TEST-2`) via pure-NumPy tie-aware Mann-Whitney `auroc` and `W @ C` matrix-multiplied per-subject confusion counts (`< 1e-12` `sklearn` parity, `< 0.5 s` runtime); handled single-class 4-subject synthetic `bi_disjoint` draws (`0.4%`–`6.3%` on `stress`) uniformly across `auroc`, `balanced_accuracy`, and `macro_f1` via configurable `min_valid_replicate_ratio: 0.85`; locked per-protocol order-independent RNG seeding; and replaced Gate 3's false `ci_low <= delta_obs <= ci_high` hard failure with `ci_low <= ci_high`, a bootstrap-bias warning, and Gate 4 exact seeded recomputation parity (`atol = 1e-9`).
+- **`SPEC-4` (`high`) — Live Upstream Contracts & `P1-S13` Forward Compatibility:** Locked `(fold_id, window_id)` joins against verified `P1-S04` `role == "test"` splits (`assert_no_leakage()`), `oof_sha256` + `passed == True` cross-checks, classical `checkpoint_type="none"` pairing (`90` deterministic concordance rows), and forward-compatible `UpstreamTeacherProvenance` so `--candidate-mode full_multimodal` works in `P1-S13` with zero edits to `src/samav/eval/`.
+- **`SPEC-5` (`high`) — Explicit PyArrow Schemas & RORO API:** Locked non-nullable `zstd` Arrow schemas (`16` bootstrap columns, `17` concordance columns), canonical sort keys, `Gate1CheckSummary`, and a `pandas`-free `PairedBootstrapRequest` API.
+- **`SPEC-6` (`med`) — Atomic Staging, Sibling Lock & Cache Idempotency:** Placed sibling lock `.<candidate_mode>.eval.lock` outside DVC-tracked `eval_dir`, enforced `eval_config_hash` + SHA cache-hit parity, staged 4-gate verification + backup/swap promotion (`eval_audit.json` last), Gate 1 zero-orphan checks, and post-swap `check_dvc_status()`.
+- **`SPEC-7` (`med`) — Config Bounds, Security & `audit_is_concordant` Quarantine:** Moved prose thresholds into `EvalConfig` (`allow_inf_nan=False`), added symlink/size guards across all 5 roots, and added a [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) quarantine restricting `audit_is_concordant` strictly to `data/`, `eval/concordance.py`, and `ui/`.
+- **`SPEC-8` (`med`) — DVC, CLI & CI Parity:** Added `--skip-cloud --skip-dvc` and directory-level upstream `deps:` to `eval_deap_r1_2` in [dvc.yaml](file:///E:/dev/samav/dvc.yaml) (satisfying [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py#L121)), added `--dry-run`, `--strict-full`, `--format`, and `--*-dir` CLI overrides, and wired `-o eval=fast_ci` into [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+- **`SPEC-9` (`low`) — Page 10 UI Hygiene:** Specified `lstat()` `StatToken` invalidation, distinct `st.info` (missing) vs. `st.error` (corrupt/symlinked) banners, `Synthetic`-mode `skip_cloud` locking, and `AppTest` coverage.
+
+---
+
+### 3. Candidate [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) Enhancements (No Edits Made — Logged for Human Approval)
+
+1. **§6.1 & §7 (Gate 1–3 Statistical Protocol):** Codify the locked primary metric, trained-head (`Valence`, `Arousal`) vs. derived-`Stress` (`HALV`) gating scope, $B = 2{,}000$ subject-cluster bootstrap rule, and concordance estimator once `SPEC-1` is approved.
+2. **§2.1 & §5 (Hybrid Ephemeral GPU Compute):** Document the 3-backend compute layer (`local`, `colab` CLI & 1-cell Colab Web `.ipynb` + `rclone` / `$SAMAV_COLAB_CACHE_RO`, and SkyPilot `aws_spot` with `RunBundle` offline replay).
+3. **§3.2 (DEAP Normalization Refinements):** Record post-centering `all_train` EEG fold standardization (`30 s`-vs-`3 s` duration-offset removal) and `(arousal_bin == 0) | is_neutral_arousal` peripheral calibration with `min_calibration_windows = 32` fallback.
+4. **§5 & §6.1 (FM Supply-Chain & Pure-PyTorch Checkpointing):** Document 40-char HF commit SHA pins, `.safetensors`-only loading, AST bans on `trust_remote_code`/`pickle`/`torch.load`, pure-PyTorch `trainer_torch.py`, and `torch`/`scipy`-free CPU CI.
+5. **§5, §6.1 & §6.2 (Active-Role Latent Cache & SAMAV Workbench):** Document active-role (`train`, `val`, `test`) + logit `teacher_latents.parquet` caching, side-by-side `R1.2` (`multimodal`) vs. `R1.3` (`full_multimodal`) DVC preservation, and the 10-page **SAMAV Workbench** (`samav ui`).
+
+Please confirm your preferred choice for **`SPEC-1`** (**Option 1A**, **1B**, or **1C**) and whether you want any of the candidate Solution Spec updates applied.
+
+STATUS: EXIT 0 (763.7s)

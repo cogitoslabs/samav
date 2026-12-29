@@ -1,0 +1,26 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature retest P1-S12"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the quality gate (`uv run ruff check .`, `uv run mypy`, and `uv run pytest`) for `P1-S12`. `ruff check .` and `mypy` have already passed; `uv run pytest` is running in the background. I'll update [P1-S12.md](file:///E:/dev/samav/.sdlc/test_results/P1-S12.md) once it completes.
+Retest complete for **P1-S12**; results updated in [P1-S12.md](file:///E:/dev/samav/.sdlc/test_results/P1-S12.md).
+
+### Quality Gate (`test_cmd`)
+- `uv run ruff check .` -> **PASS** (`All checks passed!`)
+- `uv run mypy` -> **PASS** (`Success: no issues found in 171 source files`)
+- `uv run pytest` -> **PASS** (`363 passed, 4 skipped, 1 warning in 1114.70s` / `367` total; includes `7` new build-rework tests across `tests/test_eval_concordance.py`, `tests/test_eval_verifier.py`, and `tests/test_ui_eval.py`)
+  - Only warning: pre-existing SQLAlchemy `SADeprecationWarning` from `mlflow` in `test_mlflow_client.py::test_sqlite_mlflow_run_integration_and_readback`.
+
+### Test Results Summary
+- **Table rows:** `17/17` **pass**, `0` **fail** (`T-1`–`T-17`; no rows changed status).
+- **Remaining failing rows:** None.
+- **Updated rows:** `T-7`–`T-10`, `T-12`, `T-14`, `T-16`, `T-17` (plus summary counts and rework history note).
+
+### Modified Files Inspected (`git diff --name-only`)
+- `src/samav/cli/eval.py`, `src/samav/eval/{_io,bootstrap,concordance,pipeline,verifier}.py`, `src/samav/ui/eval_helpers.py`, `src/samav/ui/pages/10_gate1_evaluation.py`
+- `tests/test_eval_concordance.py` (`6` tests), `tests/test_eval_verifier.py` (`12` tests), `tests/test_ui_eval.py` (`4` tests) (plus `tests/test_eval_bootstrap.py`: `6` tests)
+- `.sdlc/state/P1-S12/state.json`
+
+*Note:* Did not run `ruff format --check .` (not in `test_cmd`); `T-16` records that explicitly.
+
+STATUS: EXIT 0 (1180.0s)

@@ -1,0 +1,51 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build P1-S12"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running `ruff format`, `ruff check`, and `mypy` in the background; I'll fix all reported lint and type errors once the check finishes.
+Running formatting, lint, type checks, and the P1-S12 test suite in the background; only 2 long lines and 1 type narrowing remain so far, and I'll fix those once pytest completes.
+`ruff check` passed with zero issues and `mypy` passed cleanly across all 171 source files. Caught why `run_baselines_pipeline` hit `AttributeError` in `test_eval_verifier.py`: there's a leftover empty `torch` namespace directory in `.venv\Lib\site-packages\torch` from a prior environment change; waiting for the test task to finish so we can inspect the exact result.
+The dry-run passed on the live DEAP dataset (`32` subjects, `5,120` windows, `108` bootstrap rows, `90` concordance rows). Waiting for the live `B=2,000` evaluation and `--strict-full` 4-gate verification to finish.
+All 23 P1-S12 files pass formatting, `ruff check` is clean, and `mypy` passes across all 171 source files. Waiting for `pytest` and `dvc stage list` to finish.
+Tracing which call imports the leftover `torch` namespace directory during `run_baselines_pipeline`.
+Running `test_eval_verifier.py` with the broken-namespace-`torch` guard in the background; `ruff check` and `mypy` both passed.
+`tests/test_eval_verifier.py` is formatted and running end-to-end in the background.
+Implemented **P1-S12: Paired Subject-Level Bootstrap CI & DEAP Concordance Audit** on branch `feat/P1-S12` per [TS-P1-S12.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S12.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Build in Progress` (`2026-12-29`).
+
+### What Was Built
+- **Config, Errors & MLflow Headroom:**
+  - Added `EvaluationError(SamavError)` in [errors.py](file:///E:/dev/samav/src/samav/errors.py).
+  - Raised `MAX_RUN_PARAMS` from `256` to `384` in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py) (and aligned [test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py)).
+  - Added eval literal types, `EvalConfig` (26 flat fields + invariants), and `SamavConfig.eval` in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py), wired via [config.yaml](file:///E:/dev/samav/configs/config.yaml) and presets [default.yaml](file:///E:/dev/samav/configs/eval/default.yaml), [fast_ci.yaml](file:///E:/dev/samav/configs/eval/fast_ci.yaml), and [full_multimodal.yaml](file:///E:/dev/samav/configs/eval/full_multimodal.yaml).
+- **Pure-CPU Evaluation Engine (`src/samav/eval/`, zero `torch`/`scipy`/`sklearn`/`pandas`):**
+  - [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py): pure Pydantic v2 contracts and `extra="ignore"` upstream readers (`UpstreamModalityProvenance`, `UpstreamTeacherProvenance`, `UpstreamBaselineProvenance`).
+  - [_metrics.py](file:///E:/dev/samav/src/samav/eval/_metrics.py): `float64` tie-aware Mann-Whitney AUROC (`mergesort` average ranks), chunked `weighted_auroc_batch`, and vectorized per-subject `(TP, FP, TN, FN)` confusion metrics.
+  - [_io.py](file:///E:/dev/samav/src/samav/eval/_io.py): bounded non-symlink Parquet I/O with column projection, canonical `nullable=False` Arrow schemas, upstream SHA/leakage verification, and controlled Teacher ablation parity checks (no `audit_is_concordant` references).
+  - [bootstrap.py](file:///E:/dev/samav/src/samav/eval/bootstrap.py): order-independent per-protocol subject-level cluster bootstrap engine with shared subject multiplicity matrix `W` and classical AUROC caching.
+  - [concordance.py](file:///E:/dev/samav/src/samav/eval/concordance.py): sole evaluation-time consumer of `audit_is_concordant` with `target_mean` / `per_slice` Gate 1 roll-ups.
+  - [verifier.py](file:///E:/dev/samav/src/samav/eval/verifier.py) & [pipeline.py](file:///E:/dev/samav/src/samav/eval/pipeline.py): 4-gate read-only verifier, `plan_eval_dry_run()`, sibling-lock atomic backup/swap (`eval_audit.json` written last), cheap cache hits, post-swap `check_dvc_status()`, and compact `<= 64`-char MLflow metric keys.
+  - [__init__.py](file:///E:/dev/samav/src/samav/eval/__init__.py): package exports.
+- **CLI, Workbench Page 10, DVC, CI & Boundary Guards:**
+  - [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py) registered in [main.py](file:///E:/dev/samav/src/samav/cli/main.py) (`samav eval run|verify`).
+  - [eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py), [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py), and [app.py](file:///E:/dev/samav/src/samav/ui/app.py): scorecard banner, Plotly forest plot, grouped concordance bar chart, `lstat()` cache tokens, missing vs. corrupt states, and context-switch clearing.
+  - Updated [.gitignore](file:///E:/dev/samav/.gitignore), [dvc.yaml](file:///E:/dev/samav/dvc.yaml) (`eval_deap_r1_2`), [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml), [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py), and [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) (AST/subprocess isolation + `audit_is_concordant` token quarantine).
+- **Tests Added:**
+  - [test_eval_bootstrap.py](file:///E:/dev/samav/tests/test_eval_bootstrap.py), [test_eval_concordance.py](file:///E:/dev/samav/tests/test_eval_concordance.py), [test_eval_verifier.py](file:///E:/dev/samav/tests/test_eval_verifier.py), and [test_ui_eval.py](file:///E:/dev/samav/tests/test_ui_eval.py).
+
+### Verification Summary
+- **Formatting / Lint / Types:** `uv run ruff format --check` passed on all 23 P1-S12 files; `uv run ruff check .` passed (`All checks passed!`); `uv run mypy` passed (`Success: no issues found in 171 source files`).
+- **Tests:**
+  - `test_eval_bootstrap.py`, `test_eval_concordance.py`, `test_ui_eval.py`, `test_boundaries.py`, `test_repo_hygiene.py`, and `test_teacher_pipeline.py` (selected): **21 passed**.
+  - `test_eval_verifier.py` (full synthetic end-to-end DEAP -> splits -> baselines -> embeddings -> norm -> teacher -> eval -> verify + tampering + CLI): **4 passed** (`118.25s`).
+  - `uv run --group mlops dvc stage list`: lists `eval_deap_r1_2` outputting `data/eval/deap/multimodal`.
+- **Live Real DEAP Evaluation (`B=2,000`, `32` subjects, `5,120` windows):**
+  - `samav eval run deap --dry-run --skip-cloud --skip-dvc`: **PASS** (`108` bootstrap / `90` concordance rows planned).
+  - `samav eval run deap --skip-cloud --skip-dvc`: **17.87s**, `verify_passed=True`, Gate 1 verdict **FAIL** (`0/24` bootstrap slices with `min ci_low=-0.1739`; `0/6` concordance checks with `min delta=+0.0228`).
+  - `samav eval verify deap --strict-full --skip-dvc`: **PASS** (all 4 gates including full seeded recomputation).
+
+### Notes & Existing Workspace Items
+- **Local `.venv` quirk:** A leftover namespace directory `.venv/Lib/site-packages/torch` (missing `__init__.py`/`Tensor`) causes `pyriemann` + `scipy` (`run_baselines_pipeline`) and `probe_hardware_telemetry` to fail if imported; [test_eval_verifier.py](file:///E:/dev/samav/tests/test_eval_verifier.py) temporarily blocks that broken namespace dir in its setup fixture without modifying `.venv` or unrelated production code.
+- **Pre-existing unrelated modifications:** Left [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py) and [test_ui_teacher.py](file:///E:/dev/samav/tests/test_ui_teacher.py) untouched (note `tests/test_ui_teacher.py` had one pre-existing formatting diff under `ruff format --check .`).
+- No files were committed; ready for `/feature build-review P1-S12` or `test` when you'd like to proceed.
+
+STATUS: EXIT 0 (1034.7s)

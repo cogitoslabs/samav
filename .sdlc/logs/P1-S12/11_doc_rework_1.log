@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S12"
+
+--- OUTPUT ---
+Applied doc rework for **P1-S12** across all 6 open items in [P1-S12.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S12.md), updating [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md) and marking `acceptance status: accepted` (leaving `action status: open` for verify):
+
+| ID | Severity | Change Applied in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md) |
+| :--- | :--- | :--- |
+| `DOC-1` | med | Replaced the `(Ruff formatting)` note with the actual changes in `09_teacher_training.py` (loaded-artifact `st.caption` and `"Encoder mismatch"` `st.warning` banner) and `tests/test_ui_teacher.py` (assertions for both). |
+| `DOC-2` | med | Updated the orphan-files troubleshooting row to instruct manual deletion because `samav eval run ... --force` only backs up/replaces the 3 known output files and does not remove orphans. |
+| `DOC-3` | med | Expanded the environment variables table (`SAMAV_MLFLOW_TIMEOUT_SEC`, `SAMAV_SEED`, `SAMAV_DATA_DIR`, `SAMAV_ROOT_DIR`, `SAMAV_GIT_SHA`, `GITHUB_SHA`, `SAMAV_PROJECT_NAME`, `SAMAV_LOG_LEVEL`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_MODEL_ALIAS`) and noted `mlflow_run()` enforces `SAMAV_SKIP_CLOUD` by raising `TrackingError`. |
+| `DOC-4` | low | Clarified the MLflow param headroom breakdown between `P1-S11` (`244 + 26 + 7 RunBundle = 277 <= 384`) and `P1-S12` (`270 flattened SamavConfig + 7 eval_* = 277 <= 384`). |
+| `DOC-5` | low | Added Page 10's `Refusing symlinked audit file: <path>` message to the symlink troubleshooting row and added `docs/Doc-P1-S12.md` and `.guidelines/changes.md` under Changed Files. |
+| `DOC-6` | low | Noted that `eval_deap_r1_2` is not yet in `dvc.lock` (which ends at `normalize_deap`), so `dvc repro eval_deap_r1_2` must run before `dvc push` will upload its outputs. |
+
+All `DOC-*` table columns/IDs were preserved. No `scripts/` helper changes were required, and no code or tests were modified. Ready for `/feature doc-rework-verify P1-S12`.
+
+STATUS: EXIT 0 (55.0s)

@@ -287,6 +287,29 @@ if audit_report is None:
         f"Click **Train & verify teacher** in the sidebar or run:\n\n`{cli_cmd}`"
     )
 else:
+    loaded_encoders = {
+        mod: prov.encoder_name for mod, prov in audit_report.modality_provenance.items()
+    }
+    loaded_summary = ", ".join(f"{mod}={enc}" for mod, enc in sorted(loaded_encoders.items()))
+    st.caption(
+        f"Loaded {audit_report.mode} artifact (`{dirs.teacher_dir}`) — "
+        f"encoders: `{loaded_summary}` | trainer: `{audit_report.trainer}` | "
+        f"generated: `{audit_report.generated_at_utc}`"
+    )
+    encoder_mismatches = [
+        f"{mod}: loaded `{loaded_encoders[mod]}`, selected `{selected_enc}`"
+        for mod, selected_enc in sorted(encoders_by_mod.items())
+        if mod in loaded_encoders and loaded_encoders[mod] != selected_enc
+    ]
+    if encoder_mismatches:
+        st.warning(
+            f"Showing artifacts trained with different encoders ({'; '.join(encoder_mismatches)}). "
+            "Teacher outputs are stored per dataset and mode only, so the latest run overwrites "
+            "previous encoders.",
+            icon=":material/warning:",
+            title="Encoder mismatch",
+        )
+
     kpis = compute_dual_checkpoint_kpis(audit_report)
 
     # 1. Dual-checkpoint KPI cards

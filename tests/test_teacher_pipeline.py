@@ -139,8 +139,10 @@ def test_teacher_config_invariants_and_max_run_params_budget() -> None:
                 )
             )
             flat = _flatten_mapping(cfg.model_dump(mode="json"))
-            assert len(flat) <= 244, f"SamavConfig exceeded 244 params: {len(flat)}"
-            assert len(flat) + 7 <= MAX_RUN_PARAMS
+            assert len(flat) + 7 <= MAX_RUN_PARAMS, (
+                f"SamavConfig ({len(flat)}) + RunBundle (7) exceeded "
+                f"MAX_RUN_PARAMS ({MAX_RUN_PARAMS})"
+            )
 
     default_cfg = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR))
     assert default_cfg.teacher is not None
@@ -555,7 +557,7 @@ def test_torch_trainer_and_safetensors_interop(
     vk_mock = mock_dir / CHECKPOINTS_DIRNAME / "loso" / "fold_0" / VK_CHECKPOINT_FILENAME
     loaded_mock_in_torch = st_torch.load_file(str(vk_mock), device="cpu")
     exp_shapes = expected_checkpoint_tensor_shapes(
-        ("eeg", "ppg"), {"eeg": 32, "ppg": 32}, proj_dim=16, latent_dim=16
+        ("eeg", "ppg"), {"eeg": 64, "ppg": 64}, proj_dim=16, latent_dim=16
     )
     assert {k: tuple(v.shape) for k, v in loaded_mock_in_torch.items()} == exp_shapes
 
