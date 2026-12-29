@@ -776,7 +776,9 @@ def _load_single_modality_input(
         _check_not_symlink(local_emb_path, label=f"{modality}/{encoder_name} embeddings")
         input_parquet_path = local_emb_path
         if not local_emb_path.is_file() and not synthetic and dirs.embeddings_ro_root is not None:
-            ro_emb_dir = dirs.embeddings_ro_root / modality / encoder_name
+            ro_mod_dir = dirs.embeddings_ro_root / modality
+            _check_not_symlink(ro_mod_dir, label=f"RO embeddings/{modality}")
+            ro_emb_dir = ro_mod_dir / encoder_name
             _check_not_symlink(ro_emb_dir, label=f"RO embeddings/{modality}/{encoder_name}")
             ro_emb_path = ro_emb_dir / WINDOW_EMBEDDINGS_FILENAME
             _check_not_symlink(ro_emb_path, label=f"RO {modality}/{encoder_name} embeddings")

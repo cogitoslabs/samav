@@ -65,13 +65,27 @@ class EdamameEncoder:
 
         from samav.embeddings._edamame_backbone import build_edamame_backbone
 
-        weights_path = hf_hub_download(
-            repo_id=self._cfg.repo_id,
-            filename=self._cfg.checkpoint_filename,
-            revision=self._cfg.checkpoint_revision,
-            token=hf_token,
+        weights_path = Path(
+            hf_hub_download(
+                repo_id=self._cfg.repo_id,
+                filename=self._cfg.checkpoint_filename,
+                revision=self._cfg.checkpoint_revision,
+                token=hf_token,
+            )
         )
-        actual_sha256 = compute_file_sha256(Path(weights_path))
+        # HuggingFace Hub caches on Linux/Colab/AWS Spot store snapshots/<rev>/...
+        # as symlinks to ../../blobs/<sha256>; hash and load the resolved blob file
+        # while keeping compute_file_sha256() strict for SAMAV data/audit files.
+        try:
+            resolved_weights_path = weights_path.resolve(strict=True)
+        except (OSError, RuntimeError) as exc:
+            msg = f"Failed to resolve edamame weights path {weights_path}: {exc}"
+            raise EmbeddingError(msg) from exc
+        if not resolved_weights_path.is_file():
+            msg = f"Resolved edamame weights path is not a regular file: {resolved_weights_path}"
+            raise EmbeddingError(msg)
+
+        actual_sha256 = compute_file_sha256(resolved_weights_path)
         if actual_sha256 != self._cfg.weights_sha256:
             msg = (
                 "edamame model.safetensors SHA-256 mismatch: "
@@ -83,7 +97,7 @@ class EdamameEncoder:
         expected_specs = expected_edamame_encoder_specs(self._cfg)
         load_safetensors_backbone(
             model,
-            weights_path,
+            str(resolved_weights_path),
             encoder_name="edamame",
             expected_specs=expected_specs,
         )

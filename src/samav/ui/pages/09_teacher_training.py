@@ -98,6 +98,8 @@ with st.sidebar:
     eda_encoder: EncoderName = st.selectbox(
         "EDA encoder",
         options=["mock", "edamame"],
+        disabled=(mode_choice != "full_multimodal"),
+        help="Applies to full_multimodal mode. Use CLI --eda-encoder with --mode all.",
         key="teacher_eda_encoder",
     )
     trainer: TeacherTrainerName = st.selectbox(
@@ -111,12 +113,23 @@ with st.sidebar:
         key="teacher_backend",
     )
 
-    cur_context = (dataset, synthetic, mode_choice, backend)
-    if st.session_state["teacher_prev_context"] != cur_context:
+    cur_context = (
+        dataset,
+        synthetic,
+        mode_choice,
+        eeg_encoder,
+        ppg_encoder,
+        eda_encoder,
+        trainer,
+        backend,
+    )
+    prev_context = st.session_state["teacher_prev_context"]
+    if prev_context != cur_context:
         st.session_state["teacher_prev_context"] = cur_context
         st.session_state["teacher_last_error"] = None
         st.session_state["teacher_last_banner"] = None
-        st.session_state["teacher_dry_run"] = default_dry_run_for_backend(backend)
+        if prev_context is None or prev_context[-1] != backend:
+            st.session_state["teacher_dry_run"] = default_dry_run_for_backend(backend)
 
     dry_run: bool = st.checkbox("Dry-run", key="teacher_dry_run")
     force_retrain: bool = st.checkbox("Force retrain", value=False, key="teacher_force")

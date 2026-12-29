@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Final, Literal
 
 import numpy as np
 import typer
@@ -13,13 +13,20 @@ from rich.console import Console
 from rich.table import Table
 
 app = typer.Typer(add_completion=False, help="Audit per-subject DEAP EDA polarity signs.")
-_SUBJECT_RE = re.compile(r"^s(\d+)\.npz$")
+_SUBJECT_RE: Final[re.Pattern[str]] = re.compile(r"^s(\d+)\.npz$")
+_MAX_NPZ_BYTES: Final[int] = 200 * 1024 * 1024
 
 
 def _audit_subject_file(npz_path: Path, *, max_subject_idx: int) -> dict[str, object]:
     match = _SUBJECT_RE.fullmatch(npz_path.name)
     if match is None:
         raise ValueError(f"Unexpected subject filename: {npz_path.name}")
+    file_size = npz_path.stat().st_size
+    if file_size > _MAX_NPZ_BYTES:
+        raise ValueError(
+            f"Archive {npz_path.name} exceeds max allowed size "
+            f"({file_size} > {_MAX_NPZ_BYTES} bytes)"
+        )
     subject_idx = int(match.group(1))
     with np.load(npz_path, allow_pickle=False) as archive:
         signals = np.asarray(archive["signals"], dtype=np.float64)
@@ -28,7 +35,11 @@ def _audit_subject_file(npz_path: Path, *, max_subject_idx: int) -> dict[str, ob
     if len(eda_idxs) != 1:
         raise ValueError(f"Expected 1 EDA channel in {npz_path.name}, got {len(eda_idxs)}")
     eda = signals[:, eda_idxs[0], :]
+    if eda.size == 0 or not bool(np.all(np.isfinite(eda))):
+        raise ValueError(f"Non-finite or empty EDA signal in {npz_path.name}")
     diffs = np.diff(eda, axis=-1)
+    if diffs.size == 0 or not bool(np.all(np.isfinite(diffs))):
+        raise ValueError(f"Empty or non-finite EDA derivative array in {npz_path.name}")
     mean_val = float(np.mean(eda))
     std_val = float(np.std(eda))
     p05 = float(np.percentile(diffs, 5))
@@ -137,9 +148,21 @@ def main(
         raw_std = row["std"]
         raw_skew = row["diff_skew"]
         raw_ratio = row["tail_ratio_pos_over_neg"]
-        std_val = float(raw_std) if isinstance(raw_std, (int, float)) else 0.0
-        skew_val = float(raw_skew) if isinstance(raw_skew, (int, float)) else 0.0
-        ratio_val = float(raw_ratio) if isinstance(raw_ratio, (int, float)) else 0.0
+        std_val = (
+            float(raw_std)
+            if isinstance(raw_std, (int, float)) and not isinstance(raw_std, bool)
+            else 0.0
+        )
+        skew_val = (
+            float(raw_skew)
+            if isinstance(raw_skew, (int, float)) and not isinstance(raw_skew, bool)
+            else 0.0
+        )
+        ratio_val = (
+            float(raw_ratio)
+            if isinstance(raw_ratio, (int, float)) and not isinstance(raw_ratio, bool)
+            else 0.0
+        )
         table.add_row(
             str(row["subject_id"]),
             "yes" if row["in_geneva_range"] else "no",

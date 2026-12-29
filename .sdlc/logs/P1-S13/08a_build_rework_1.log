@@ -1,0 +1,42 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build-rework P1-S13"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I've applied all rework fixes (`B-1` through `B-7`), updated `.sdlc/build_review/P1-S13.md` (`acceptance status: accepted`, `action status: open`), and passed `ruff format --check`, `ruff check`, and `mypy`. The targeted pytest suite is now running in the background — I'll run the full suite once it completes.
+The targeted pytest run is still running and has reported 3 failures so far. I'll wait for it to finish so I can inspect and fix all failures in one pass.
+Two quick finds from the targeted pytest run:
+- Synthetic DEAP's EDA signal uses a symmetric Gaussian bump + sinusoid (`diff_skew ≈ -0.0056` on `s01`), so asserting `diff_skew >= 0.0` fails because the true skew is `0.0`.
+- The split-tree RO fallback test passed `synthetic=False`, which triggers the `expected_subjects=32` check on our 4-subject test workspace.
+
+Waiting on two brief diagnostic runs for the remote post-submit JSON test and synthetic polarity values before fixing all three.
+The synthetic polarity audit confirmed all four subjects (`s01`–`s04`) have near-zero derivative skew (`-0.0056` to `+0.0006`) because the synthetic generator uses symmetric pulses. Waiting for the remote-verify test diagnostic to finish so I can fix all three test issues together.
+Fixed all three test issues:
+- Asymmetric SCR fixture added to `test_embed_eda_cli_and_polarity_script` to explicitly test both `conductance_upward` and `resistance_inverted`, while asserting near-zero skew on symmetric synthetic DEAP pulses.
+- Split-tree RO fallback test now sets `expected_subjects=4` to match the 4-subject test workspace in non-synthetic mode.
+- Remote post-submit JSON verification test now runs through `--trainer torch` without `--synthetic` (mocking context/spec helpers) so it exercises the real remote JSON path instead of hitting `_validate_remote_request()` early.
+
+Waiting for lint, mypy, and the 3 fixed tests to complete.
+Fixed the remaining split-tree RO fallback test by marking copied `normalization_audit.json` fixtures as non-synthetic and checking `verify_teacher()`'s returned error result for symlink rejection (removing the unused `TeacherError` import). `ruff format --check`, `ruff check`, and `mypy` passed; waiting for `test_full_multimodal_job_spec_and_split_tree_ro_fallback` to finish.
+`test_full_multimodal_job_spec_and_split_tree_ro_fallback` passed, so all targeted tests (`test_eda_embeddings.py`, `test_full_multimodal_teacher.py`, `test_ui_eda_integration.py`, `test_ui_normalization.py`, `test_ui_teacher.py`, `test_boundaries.py`), `ruff format --check .`, `ruff check .`, and `mypy` are green.
+
+I've started the full `uv run pytest -q` suite in the background and will report the final results as soon as it completes.
+Build rework for **P1-S13** is complete. All 7 findings (`B-1`–`B-7`) in [P1-S13.md](file:///E:/dev/samav/.sdlc/build_review/P1-S13.md) are fixed and marked `acceptance status: accepted` (with `action status: open` left intact for `build-rework-verify`). No failing rows existed in [test_results/P1-S13.md](file:///E:/dev/samav/.sdlc/test_results/P1-S13.md).
+
+### Summary of Fixes
+- **B-1 (high):** [eda_edamame.py](file:///E:/dev/samav/src/samav/embeddings/eda_edamame.py#L68-L106) resolves `hf_hub_download()` paths via `resolve(strict=True)` and verifies `is_file()` before hashing/loading the target blob (keeping `compute_file_sha256()` strict for SAMAV data/audit files). Added `test_edamame_load_weights_handles_symlinked_hf_snapshot` in [test_eda_embeddings.py](file:///E:/dev/samav/tests/test_eda_embeddings.py).
+- **B-2 (med):** [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py) returns `(exit_code, payload)` from `_submit_remote_teacher`, `_run_local_teacher`, and `_train_single_mode`, emits a single JSON array for `--mode all --format json`, and embeds post-submit `verify_teacher()` output under `payload["verification"]`. Added `--mode all --format json` and `test_teacher_remote_post_submit_verify_failure_in_json` in [test_full_multimodal_teacher.py](file:///E:/dev/samav/tests/test_full_multimodal_teacher.py).
+- **B-3 (med):** [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py#L778-L786) adds the parent-modality symlink check `(dirs.embeddings_ro_root / modality)` in `_load_single_modality_input()`. Expanded `test_full_multimodal_job_spec_and_split_tree_ro_fallback` in [test_full_multimodal_teacher.py](file:///E:/dev/samav/tests/test_full_multimodal_teacher.py) to run `run_teacher_pipeline()` and `verify_teacher()` end-to-end on the split-tree RO workspace (marking copied `normalization_audit.json` fixtures non-synthetic and overriding `expected_subjects=4`) plus parent-modality symlink rejection.
+- **B-4 (med):** Disabled `"EDA encoder"` when not in `eda` mode on [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L236-L245) and when not in `full_multimodal` mode on [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py#L99-L137), expanded Page 9's `cur_context` to include all encoders and trainer (resetting `teacher_dry_run` only when `backend` changes), and added stale-banner clearing assertions in [test_ui_teacher.py](file:///E:/dev/samav/tests/test_ui_teacher.py#L352-L361).
+- **B-5 (low):** In [11_eda_integration.py](file:///E:/dev/samav/src/samav/ui/pages/11_eda_integration.py) and [eda_helpers.py](file:///E:/dev/samav/src/samav/ui/eda_helpers.py): removed the `value=` default conflict on `eda_int_n_bootstrap` (syncing it on Synthetic ↔ Real switches), forwarded `eda_encoder=eda_encoder` to `check_local_torch_availability()`, rendered non-passing step banners with `st.error()` via `eda_int_last_banner_ok`, and extracted `build_eda_pca_plot_rows_and_figure()` + `execute_eda_step()` into `eda_helpers.py`. Added mode-switch assertion in [test_ui_eda_integration.py](file:///E:/dev/samav/tests/test_ui_eda_integration.py#L188-L195).
+- **B-6 (low):** [audit_deap_eda_polarity.py](file:///E:/dev/samav/scripts/audit_deap_eda_polarity.py) enforces `_MAX_NPZ_BYTES` (`200 MiB`), checks non-empty/finite `eda` and `diffs`, and excludes `bool` from numeric formatting checks.
+- **B-7 (low):** In [test_eda_embeddings.py](file:///E:/dev/samav/tests/test_eda_embeddings.py): added wrong-dtype rejection for `load_safetensors_backbone(..., expected_specs=...)`, asserted `abs(raw_first_mean) > 1e-6` unconditionally in the Geneva negation test, verified near-zero skew on symmetric synthetic DEAP pulses (`abs(diff_skew) < 0.05`), and added an asymmetric SCR fixture asserting both `conductance_upward` and `resistance_inverted`.
+
+### Verification Gates
+- `uv run ruff format --check .` → **PASS** (`184 files already formatted`)
+- `uv run ruff check .` → **PASS** (`All checks passed!`)
+- `uv run mypy` → **PASS** (`Success: no issues found in 181 source files`)
+- `uv run pytest -q` → **PASS** (`exit 0`, `379 passed, 5 skipped` in `34m55s`; 1 pre-existing `SADeprecationWarning` from `mlflow` in `test_mlflow_client.py`; the added skip is `test_edamame_load_weights_handles_symlinked_hf_snapshot` because symlink creation requires elevated privileges on this Windows host)
+
+Ready for `/feature build-rework-verify P1-S13`. No commit has been made yet.
+
+STATUS: EXIT 0 (3552.1s)

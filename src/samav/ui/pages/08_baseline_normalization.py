@@ -238,6 +238,8 @@ with st.sidebar:
         "EDA encoder",
         options=_EDA_ENCODER_OPTIONS,
         index=eda_default_idx,
+        disabled=(modality_sel != "eda"),
+        help="Applies when Modality is set to 'eda'. 'all' stays scoped to EEG + PPG.",
         key="norm_eda_encoder",
     )
 

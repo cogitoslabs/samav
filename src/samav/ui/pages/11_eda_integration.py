@@ -3,10 +3,8 @@
 from pathlib import Path
 from typing import Any, Final
 
-import plotly.graph_objects as go
 import streamlit as st
 
-from samav.compute.router import get_compute_backend
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
 from samav.config.schema import (
     ComputeBackendName,
@@ -15,25 +13,17 @@ from samav.config.schema import (
     SplitProtocol,
     TeacherTrainerName,
 )
-from samav.embeddings.eda_pipeline import EdaEmbeddingRequest, run_eda_embedding_pipeline
 from samav.embeddings.eeg_pipeline import resolve_embeddings_dir, resolve_processed_dir
-from samav.embeddings.job_spec import build_remote_embedding_job_spec
 from samav.errors import SamavError
-from samav.eval.pipeline import EvalPipelineRequest, run_eval_pipeline
-from samav.normalization.pipeline import (
-    NormalizationPipelineRequest,
-    resolve_normalized_dir,
-    run_normalization_pipeline,
-)
+from samav.normalization.pipeline import resolve_normalized_dir
 from samav.splits.pipeline import resolve_split_roots
 from samav.teacher.data_loader import resolve_teacher_dirs
-from samav.teacher.job_spec import build_remote_teacher_job_spec
-from samav.teacher.pipeline import TeacherPipelineRequest, run_teacher_pipeline
 from samav.ui.eda_helpers import (
     EdaStepScope,
     StatToken,
     build_bootstrap_forest_figure,
     build_dim_std_figure,
+    build_eda_pca_plot_rows_and_figure,
     build_norm_figure,
     cache_tokens_for_eda_page,
     check_eda_local_execution_policy,
@@ -41,6 +31,7 @@ from samav.ui.eda_helpers import (
     compute_marginal_eda_lift_kpis,
     compute_pca_2d,
     default_dry_run_for_backend,
+    execute_eda_step,
     format_eda_embed_cli_command,
     format_eda_eval_cli_command,
     format_eda_norm_cli_command,
@@ -89,7 +80,9 @@ for key, default in (
     ("eda_int_force", False),
     ("eda_int_skip_cloud", True),
     ("eda_int_prev_context", None),
+    ("eda_int_prev_synthetic", None),
     ("eda_int_last_banner", None),
+    ("eda_int_last_banner_ok", True),
     ("eda_int_last_error", None),
 ):
     if key not in st.session_state:
@@ -137,11 +130,13 @@ with st.sidebar:
         options=["local", "colab", "aws_spot"],
         key="eda_int_backend",
     )
+    if st.session_state["eda_int_prev_synthetic"] != synthetic:
+        st.session_state["eda_int_prev_synthetic"] = synthetic
+        st.session_state["eda_int_n_bootstrap"] = 200 if synthetic else 2000
     n_bootstrap: int = st.number_input(
         "Bootstrap replicates (B)",
         min_value=100,
         max_value=50000,
-        value=200 if synthetic else 2000,
         step=100,
         key="eda_int_n_bootstrap",
     )
@@ -150,6 +145,7 @@ with st.sidebar:
     if st.session_state["eda_int_prev_context"] != cur_ctx:
         st.session_state["eda_int_prev_context"] = cur_ctx
         st.session_state["eda_int_last_banner"] = None
+        st.session_state["eda_int_last_banner_ok"] = True
         st.session_state["eda_int_last_error"] = None
         st.session_state["eda_int_dry_run"] = default_dry_run_for_backend(backend)
 
@@ -193,6 +189,7 @@ def _load_eda_cfg(
 
 if run_clicked:
     st.session_state["eda_int_last_banner"] = None
+    st.session_state["eda_int_last_banner_ok"] = True
     st.session_state["eda_int_last_error"] = None
     can_run, eda_msg = check_eda_local_execution_policy(
         step_scope=step_scope,
@@ -214,6 +211,7 @@ if run_clicked:
                 trainer=trainer,
                 eeg_encoder=eeg_encoder,
                 ppg_encoder=ppg_encoder,
+                eda_encoder=eda_encoder,
                 backend=backend,
                 synthetic=synthetic,
                 dry_run=dry_run,
@@ -223,137 +221,33 @@ if run_clicked:
         if torch_ok:
             try:
                 run_cfg = _load_eda_cfg()
-                msgs: list[str] = []
-                if step_scope in {"end_to_end", "embed"}:
-                    if backend in {"colab", "aws_spot"}:
-                        if run_cfg.dataset is None or run_cfg.embeddings is None:
-                            raise SamavError("Missing dataset/embeddings config")
-                        spec = build_remote_embedding_job_spec(
-                            cfg=run_cfg,
-                            dataset_cfg=run_cfg.dataset,
-                            emb_cfg=run_cfg.embeddings,
-                            backend=backend,
-                            synthetic=synthetic,
-                            force=force,
-                            skip_cloud=skip_cloud,
-                            skip_dvc=skip_cloud or synthetic,
-                        )
-                        runner = get_compute_backend(
-                            run_cfg,
-                            profile=spec.profile,
-                            repo_root=repo_root,
-                            data_dir=run_cfg.paths.data_dir,
-                        )
-                        res = runner.submit(spec, dry_run=dry_run)
-                        msgs.append(f"embed: remote {backend} exit={res.exit_code}")
-                    elif dry_run:
-                        msgs.append("embed: dry-run OK (local)")
-                    else:
-                        emb_rep = run_eda_embedding_pipeline(
-                            EdaEmbeddingRequest(
-                                config=run_cfg,
-                                synthetic=synthetic,
-                                force=force,
-                                skip_cloud=skip_cloud,
-                                skip_dvc=skip_cloud or synthetic,
-                                repo_root=repo_root,
-                            )
-                        )
-                        msgs.append(
-                            f"embed: {'PASS' if emb_rep.passed else 'FAIL'} "
-                            f"({emb_rep.actual_windows} windows, "
-                            f"{emb_rep.flatline_window_count} flatline)"
-                        )
-                if step_scope in {"end_to_end", "norm"}:
-                    if dry_run:
-                        msgs.append("norm: dry-run OK")
-                    else:
-                        n_rep = run_normalization_pipeline(
-                            NormalizationPipelineRequest(
-                                config=run_cfg,
-                                dataset=dataset,
-                                modality="eda",
-                                encoder_name=eda_encoder,
-                                synthetic=synthetic,
-                                force=force,
-                                skip_cloud=skip_cloud,
-                                skip_dvc=skip_cloud or synthetic,
-                                repo_root=repo_root,
-                            )
-                        )
-                        msgs.append(f"norm: {'PASS' if n_rep.passed else 'FAIL'}")
-                if step_scope in {"end_to_end", "teacher"}:
-                    if backend in {"colab", "aws_spot"}:
-                        if run_cfg.dataset is None or run_cfg.teacher is None:
-                            raise SamavError("Missing dataset/teacher config")
-                        t_spec = build_remote_teacher_job_spec(
-                            cfg=run_cfg,
-                            dataset_cfg=run_cfg.dataset,
-                            teacher_cfg=run_cfg.teacher,
-                            eeg_encoder=eeg_encoder,
-                            ppg_encoder=ppg_encoder,
-                            eda_encoder=eda_encoder,
-                            trainer=trainer,
-                            backend=backend,
-                            synthetic=synthetic,
-                            force=force,
-                            strict_full=False,
-                            skip_cloud=skip_cloud,
-                            skip_dvc=skip_cloud or synthetic,
-                        )
-                        t_runner = get_compute_backend(
-                            run_cfg,
-                            profile=t_spec.profile,
-                            repo_root=repo_root,
-                            data_dir=run_cfg.paths.data_dir,
-                        )
-                        t_res = t_runner.submit(t_spec, dry_run=dry_run)
-                        msgs.append(f"teacher: remote {backend} exit={t_res.exit_code}")
-                    elif dry_run:
-                        msgs.append("teacher: dry-run OK (local)")
-                    else:
-                        t_rep = run_teacher_pipeline(
-                            TeacherPipelineRequest(
-                                config=run_cfg,
-                                dataset=dataset,
-                                trainer=trainer,
-                                eeg_encoder=eeg_encoder,
-                                ppg_encoder=ppg_encoder,
-                                eda_encoder=eda_encoder,
-                                synthetic=synthetic,
-                                force=force,
-                                skip_cloud=skip_cloud,
-                                skip_dvc=skip_cloud or synthetic,
-                                repo_root=repo_root,
-                            )
-                        )
-                        msgs.append(
-                            f"teacher: {'PASS' if t_rep.passed else 'FAIL'} "
-                            f"(params={t_rep.param_count:,})"
-                        )
-                if step_scope in {"end_to_end", "eval"}:
-                    if dry_run:
-                        msgs.append("eval: dry-run OK")
-                    else:
-                        e_rep = run_eval_pipeline(
-                            EvalPipelineRequest(
-                                config=run_cfg,
-                                dataset=dataset,
-                                synthetic=synthetic,
-                                force=force,
-                                skip_cloud=skip_cloud,
-                                skip_dvc=skip_cloud or synthetic,
-                            )
-                        )
-                        msgs.append(f"eval: {'PASS' if e_rep.passed else 'FAIL'}")
-                st.session_state["eda_int_last_banner"] = " | ".join(msgs)
+                banner_text, all_ok = execute_eda_step(
+                    run_cfg=run_cfg,
+                    step_scope=step_scope,
+                    dataset=dataset,
+                    eda_encoder=eda_encoder,
+                    eeg_encoder=eeg_encoder,
+                    ppg_encoder=ppg_encoder,
+                    trainer=trainer,
+                    backend=backend,
+                    synthetic=synthetic,
+                    dry_run=dry_run,
+                    force=force,
+                    skip_cloud=skip_cloud,
+                    repo_root=repo_root,
+                )
+                st.session_state["eda_int_last_banner"] = banner_text
+                st.session_state["eda_int_last_banner_ok"] = all_ok
             except SamavError as exc:
                 st.session_state["eda_int_last_error"] = str(exc)
 
 if st.session_state["eda_int_last_error"]:
     st.error(str(st.session_state["eda_int_last_error"]))
 if st.session_state["eda_int_last_banner"]:
-    st.success(str(st.session_state["eda_int_last_banner"]))
+    if st.session_state.get("eda_int_last_banner_ok", True):
+        st.success(str(st.session_state["eda_int_last_banner"]))
+    else:
+        st.error(str(st.session_state["eda_int_last_banner"]))
 
 try:
     cfg = _load_eda_cfg()
@@ -588,39 +482,13 @@ if eda_status == "ok" and eda_report is not None and eda_report.passed:
             )
             or "subject_id"
         )
-        import numpy as np
-
-        norms = np.linalg.norm(mat.astype(np.float64), axis=1)
-        plot_rows = [
-            {
-                **meta_rows[i],
-                "pc1": float(coords[i, 0]),
-                "pc2": float(coords[i, 1]),
-                "l2_norm": float(norms[i]),
-            }
-            for i in range(len(meta_rows))
-        ]
-        groups: dict[str, list[dict[str, Any]]] = {}
-        for row in plot_rows:
-            groups.setdefault(str(row[color_by]), []).append(row)
-        pca_fig = go.Figure()
-        for grp in sorted(groups):
-            pts = groups[grp]
-            pca_fig.add_trace(
-                go.Scatter(
-                    x=[p["pc1"] for p in pts],
-                    y=[p["pc2"] for p in pts],
-                    mode="markers",
-                    name=grp,
-                    marker={"size": 6, "opacity": 0.78},
-                )
-            )
-        pca_fig.update_layout(
-            title=f"EDA window embeddings 2D PCA ({eda_encoder})",
-            xaxis_title=f"PC1 ({ratios[0] * 100:.1f}%)",
-            yaxis_title=f"PC2 ({ratios[1] * 100:.1f}%)",
-            height=380,
-            margin={"l": 20, "r": 20, "t": 45, "b": 40},
+        plot_rows, pca_fig = build_eda_pca_plot_rows_and_figure(
+            mat,
+            meta_rows,
+            coords,
+            ratios,
+            color_by=color_by,
+            eda_encoder=eda_encoder,
         )
         st.plotly_chart(pca_fig, width="stretch")
 

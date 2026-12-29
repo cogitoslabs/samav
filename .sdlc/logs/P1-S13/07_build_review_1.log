@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-review P1-S13"
+
+--- OUTPUT ---
+Build review for **P1-S13** is written to [.sdlc/build_review/P1-S13.md](file:///E:/dev/samav/.sdlc/build_review/P1-S13.md).
+
+### Summary of Findings (`7` comments: `1 high`, `3 med`, `3 low`)
+
+- **B-1 (`high`) — Symlinked HF cache crash:** [eda_edamame.py](file:///E:/dev/samav/src/samav/embeddings/eda_edamame.py#L74) calls `compute_file_sha256(Path(weights_path))` ([verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py#L40-L44)), which unconditionally refuses symlinks. `hf_hub_download()` returns symlinks on Linux, Colab, and AWS Spot (masked on Windows where local cache has `is_symlink: False`, and untested by the monkeypatched unit test).
+- **B-2 (`med`) — Invalid concatenated JSON on `--mode all`:** [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L884-L924) emits one top-level JSON object per mode instead of a single JSON array/envelope (empirically verified: `samav teacher train deap --mode all --dry-run --format json ...` emits 3 separate JSON objects). Post-submit remote verification details are also dropped in JSON mode ([teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L422-L452)).
+- **B-3 (`med`) — Untested split-tree RO fallback & missing parent symlink check:** [test_full_multimodal_teacher.py](file:///E:/dev/samav/tests/test_full_multimodal_teacher.py#L296-L331) never executes `run_teacher_pipeline()` / `verify_teacher()` against the split-tree `$SAMAV_COLAB_CACHE_RO` workspace (`ppg` local, `eda` RO), and [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py#L772-L785) skips checking `(dirs.embeddings_ro_root / modality).is_symlink()`.
+- **B-4 (`med`) — Ignored `EDA encoder` selector & stale banners on Pages 8 & 9:** Both [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L236-L277) and [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py#L100-L175) always show an `EDA encoder` dropdown that is ignored when `all` is selected, and Page 9's `cur_context` omits encoder/trainer keys.
+- **B-5 (`low`) — Page 11 cleanup:** [11_eda_integration.py](file:///E:/dev/samav/src/samav/ui/pages/11_eda_integration.py) (706 lines) conflicts `st.number_input(value=...)` with pre-set `st.session_state["eda_int_n_bootstrap"]`, omits `eda_encoder` in `check_local_torch_availability()`, displays `FAIL` step banners via `st.success(...)`, and embeds inline PCA/execution logic.
+- **B-6 (`low`) — Polarity script bounds:** [audit_deap_eda_polarity.py](file:///E:/dev/samav/scripts/audit_deap_eda_polarity.py#L25-L39) lacks a `.npz` byte bound, finiteness/empty-`diffs` checks, and `not isinstance(x, bool)` checks.
+- **B-7 (`low`) — Test precision & branch scope:** Strengthen polarity and Geneva-negation assertions and add a wrong-dtype `safetensors` test in [test_eda_embeddings.py](file:///E:/dev/samav/tests/test_eda_embeddings.py#L669-L676); note out-of-scope optional-import edits in [test_ui_eval.py](file:///E:/dev/samav/tests/test_ui_eval.py).
+
+**Final Verdict:** **Needs changes** — resolve `B-1` through `B-4` before completing `P1-S13`.
+
+STATUS: EXIT 0 (192.2s)

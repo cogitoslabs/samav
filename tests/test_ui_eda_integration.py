@@ -186,3 +186,9 @@ def test_page_11_apptest_empty_corrupt_and_populated(
     assert len(at_pop.metric) >= 5
     metric_values = {m.label: m.value for m in at_pop.metric}
     assert metric_values.get("EDA embedding gate") == "PASS"
+
+    # Switching Synthetic -> Real updates n_bootstrap without widget default conflict.
+    assert at_pop.session_state["eda_int_n_bootstrap"] == 200
+    at_pop.radio(key="eda_int_mode_radio").set_value("Real").run()
+    assert not at_pop.exception
+    assert at_pop.session_state["eda_int_n_bootstrap"] == 2000

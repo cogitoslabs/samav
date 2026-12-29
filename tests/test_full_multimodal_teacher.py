@@ -313,6 +313,11 @@ def test_full_multimodal_job_spec_and_split_tree_ro_fallback(
     shutil.copytree(
         full_multimodal_workspace / "synthetic" / "normalized", local_data / "normalized"
     )
+    # Mark copied normalization audits non-synthetic so real-mode RO cache fallback executes.
+    for audit_file in (local_data / "normalized").rglob("normalization_audit.json"):
+        data_obj = json.loads(audit_file.read_text(encoding="utf-8"))
+        data_obj["is_synthetic"] = False
+        audit_file.write_text(json.dumps(data_obj), encoding="utf-8")
     shutil.copytree(
         full_multimodal_workspace / "synthetic" / "embeddings" / "deap" / "ppg",
         local_data / "embeddings" / "deap" / "ppg",
@@ -345,6 +350,73 @@ def test_full_multimodal_job_spec_and_split_tree_ro_fallback(
         data_dir=local_data,
     )
     assert ctx.dirs.embeddings_ro_root == (ro_cache / "embeddings" / "deap").resolve()
+
+    # Execute end-to-end teacher training & verification against the split-tree RO workspace.
+    cfg_fm_base = load_config(
+        ConfigLoadRequest(
+            config_dir=CONFIG_DIR,
+            overrides=(
+                "teacher=full_multimodal",
+                "teacher.latent_dim=32",
+                "teacher.proj_dim=32",
+                "teacher.max_epochs=4",
+            ),
+        )
+    )
+    assert cfg_fm_base.dataset is not None
+    cfg_fm_run = cfg_fm_base.model_copy(
+        update={"dataset": cfg_fm_base.dataset.model_copy(update={"expected_subjects": 4})}
+    )
+    ro_report = run_teacher_pipeline(
+        TeacherPipelineRequest(
+            config=cfg_fm_run,
+            dataset="deap",
+            trainer="mock",
+            eeg_encoder="mock",
+            ppg_encoder="mock",
+            eda_encoder="mock",
+            synthetic=False,
+            skip_cloud=True,
+            skip_dvc=True,
+            data_dir=local_data,
+        )
+    )
+    assert ro_report.passed
+    ro_ver = verify_teacher(
+        config=cfg_fm_run,
+        dataset="deap",
+        eeg_encoder="mock",
+        ppg_encoder="mock",
+        eda_encoder="mock",
+        synthetic=False,
+        check_dvc=False,
+        data_dir=local_data,
+    )
+    assert ro_ver.passed
+
+    # Parent modality symlink in RO cache must be rejected.
+    sym_ro_cache = tmp_path / "ro_cache_sym"
+    sym_ro_deap = sym_ro_cache / "embeddings" / "deap"
+    sym_ro_deap.mkdir(parents=True)
+    sym_eda_dir = sym_ro_deap / "eda"
+    try:
+        sym_eda_dir.symlink_to(ro_cache / "embeddings" / "deap" / "eda", target_is_directory=True)
+    except OSError:
+        pass
+    else:
+        monkeypatch.setenv("SAMAV_COLAB_CACHE_RO", str(sym_ro_cache))
+        sym_ver = verify_teacher(
+            config=cfg_fm_run,
+            dataset="deap",
+            eeg_encoder="mock",
+            ppg_encoder="mock",
+            eda_encoder="mock",
+            synthetic=False,
+            check_dvc=False,
+            data_dir=local_data,
+        )
+        assert not sym_ver.passed
+        assert any("symlink" in err.lower() for err in sym_ver.errors)
 
 
 def test_full_multimodal_cli_eval_and_remote_dry_runs(
@@ -433,6 +505,34 @@ def test_full_multimodal_cli_eval_and_remote_dry_runs(
     t_payload = json.loads(t_train.output)
     assert t_payload["mode"] == "full_multimodal"
     assert t_payload["passed"] is True
+
+    # --mode all --format json emits a single valid JSON array
+    t_train_all_dry = runner.invoke(
+        cli_app,
+        [
+            "teacher",
+            "train",
+            "deap",
+            "--mode",
+            "all",
+            "--dry-run",
+            "--synthetic",
+            "--eeg-encoder",
+            "mock",
+            "--ppg-encoder",
+            "mock",
+            "--eda-encoder",
+            "mock",
+            "--data-dir",
+            str(full_multimodal_workspace),
+            "--format",
+            "json",
+        ],
+    )
+    assert t_train_all_dry.exit_code == 0, t_train_all_dry.output
+    all_payload = json.loads(t_train_all_dry.output)
+    assert isinstance(all_payload, list)
+    assert {item["mode"] for item in all_payload} == {"multimodal", "eeg_only", "full_multimodal"}
 
     # --mode all without --eda-encoder stays R1.2 (multimodal, eeg_only)
     t_all_r12 = runner.invoke(
@@ -632,3 +732,90 @@ def test_full_multimodal_fusion_net_params_and_torch_trainer(
     assert rep.passed
     assert rep.modalities == ("eeg", "ppg", "eda")
     assert rep.param_count == 10_786
+
+
+def test_teacher_remote_post_submit_verify_failure_in_json(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Post-submit verify_teacher() failure is embedded in JSON output with exit code 1."""
+    from types import SimpleNamespace
+
+    from samav.compute.base import ComputeSubmitResult
+    from samav.teacher.schemas import TeacherVerificationResult
+
+    class _FakeRunner:
+        def submit(self, _spec: object, *, dry_run: bool = False) -> ComputeSubmitResult:
+            del dry_run
+            return ComputeSubmitResult(
+                job_name="job-test-123",
+                backend="aws_spot",
+                profile_name="spot_gpu",
+                dry_run=False,
+                exit_code=0,
+                rendered_spec="echo ok",
+                auto_stopped=True,
+            )
+
+    teacher_out = tmp_path / "teacher" / "deap" / "full_multimodal"
+    fake_ctx = SimpleNamespace(
+        dataset_cfg=None,
+        splits_cfg=None,
+        teacher_cfg=None,
+        dirs=SimpleNamespace(splits_dir=tmp_path / "splits", teacher_dir=teacher_out),
+    )
+    monkeypatch.setattr("samav.cli.teacher.resolve_teacher_context", lambda **_kwargs: fake_ctx)
+    monkeypatch.setattr(
+        "samav.cli.teacher.estimate_local_latents_bytes_from_splits",
+        lambda **_kwargs: 1024,
+    )
+    monkeypatch.setattr(
+        "samav.cli.teacher.build_remote_teacher_job_spec",
+        lambda **_kwargs: SimpleNamespace(profile="spot_gpu"),
+    )
+    monkeypatch.setattr(
+        "samav.cli.teacher.get_compute_backend",
+        lambda *_args, **_kwargs: _FakeRunner(),
+    )
+    monkeypatch.setattr(
+        "samav.cli.teacher.verify_teacher",
+        lambda **_kwargs: TeacherVerificationResult(
+            passed=False,
+            teacher_dir=teacher_out,
+            mode="full_multimodal",
+            errors=("Gate 1 failed: missing checkpoint",),
+        ),
+    )
+
+    runner = CliRunner()
+    res = runner.invoke(
+        cli_app,
+        [
+            "teacher",
+            "train",
+            "deap",
+            "--mode",
+            "full_multimodal",
+            "--trainer",
+            "torch",
+            "--eeg-encoder",
+            "luna",
+            "--ppg-encoder",
+            "normwear2",
+            "--eda-encoder",
+            "edamame",
+            "--backend",
+            "aws_spot",
+            "--skip-cloud",
+            "--skip-dvc",
+            "--data-dir",
+            str(tmp_path),
+            "--format",
+            "json",
+        ],
+    )
+    assert res.exit_code == 1, res.output
+    payload = json.loads(res.output)
+    assert payload["job_name"] == "job-test-123"
+    assert payload["verification"]["passed"] is False
+    assert "missing checkpoint" in payload["verification"]["errors"][0]

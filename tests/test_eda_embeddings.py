@@ -528,6 +528,24 @@ def test_edamame_backbone_golden_and_safetensors_guards(
             expected_specs=specs,
         )
 
+    # Wrong dtype rejected
+    wrong_dtype_val = (
+        state_dict[first_key].to(torch.float64)
+        if state_dict[first_key].dtype == torch.float32
+        else state_dict[first_key].to(torch.int32)
+    )
+    bad_dtype = dict(state_dict)
+    bad_dtype[first_key] = wrong_dtype_val
+    dtype_file = tmp_path / "wrong_dtype.safetensors"
+    save_file(bad_dtype, str(dtype_file))
+    with pytest.raises(EmbeddingError, match="mismatch: got shape="):
+        load_safetensors_backbone(
+            target_model,
+            str(dtype_file),
+            encoder_name="edamame",
+            expected_specs=specs,
+        )
+
     # Offline real-weights golden parity check if pinned model.safetensors is in local HF cache.
     import os
 
@@ -695,8 +713,31 @@ def test_embed_eda_cli_and_polarity_script(
     assert pol_run.exit_code == 0, pol_run.output
     pol_json = json.loads(pol_run.output)
     assert pol_json["subject_count"] == 4
-    # Confirm synthetic DEAP generates upward SCR polarity (not inverted Geneva resistance).
-    assert any(s["subject_id"] == "s01" for s in pol_json["subjects"])
+    # Synthetic DEAP uses symmetric Gaussian+sine EDA pulses (~zero derivative skew).
+    s01_entry = next(s for s in pol_json["subjects"] if s["subject_id"] == "s01")
+    assert abs(float(s01_entry["diff_skew"])) < 0.05
+    assert s01_entry["in_geneva_range"] is True
+    assert s01_entry["inferred_polarity"] in {"conductance_upward", "resistance_inverted"}
+
+    # Asymmetric SCR fixture exercises both upward conductance and inverted resistance branches.
+    asym_dir = tmp_path / "asym_proc" / "signals"
+    asym_dir.mkdir(parents=True)
+    t_ax = np.arange(512, dtype=np.float64) / 128.0
+    scr = np.where(t_ax >= 1.0, (t_ax - 1.0) * np.exp(-(t_ax - 1.0) / 0.8), 0.0)
+    up_sig = scr.reshape(1, 1, -1).astype(np.float32)
+    ch_mods = np.array(["eda"])
+    np.savez(asym_dir / "s01.npz", signals=-up_sig, channel_modalities=ch_mods)
+    np.savez(asym_dir / "s23.npz", signals=up_sig, channel_modalities=ch_mods)
+    asym_res = runner.invoke(
+        mod.app,
+        ["--data-dir", str(asym_dir.parent), "--format", "json"],
+    )
+    assert asym_res.exit_code == 0, asym_res.output
+    asym_by_id = {s["subject_id"]: s for s in json.loads(asym_res.output)["subjects"]}
+    assert asym_by_id["s01"]["diff_skew"] < 0.0
+    assert asym_by_id["s01"]["inferred_polarity"] == "resistance_inverted"
+    assert asym_by_id["s23"]["diff_skew"] > 0.0
+    assert asym_by_id["s23"]["inferred_polarity"] == "conductance_upward"
     # Touch unused imports cleanly via parquet schema assertion
     win_tbl = pq.read_table(
         synthetic_deap_data_dir
@@ -825,6 +866,45 @@ def test_mock_eda_error_paths_and_real_mode_geneva_negation(
     # batch_size=256 >= 160 windows: [s01 win, s01 base, s23 win, s23 base].
     win_means = [mean for length, mean in rec_enc.seen_calls if length == expected_win_len]
     assert len(win_means) == 2
-    if abs(raw_first_mean) > 1e-6:
-        np.testing.assert_allclose(win_means[0], -raw_first_mean, rtol=1e-4)
-        np.testing.assert_allclose(win_means[1], raw_first_mean, rtol=1e-4)
+    assert abs(raw_first_mean) > 1e-6
+    np.testing.assert_allclose(win_means[0], -raw_first_mean, rtol=1e-4)
+    np.testing.assert_allclose(win_means[1], raw_first_mean, rtol=1e-4)
+
+
+def test_edamame_load_weights_handles_symlinked_hf_snapshot(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """EdamameEncoder.load_weights() resolves HF Hub symlinked snapshots to blob files."""
+    torch = pytest.importorskip("torch")
+    safetensors_torch = pytest.importorskip("safetensors.torch")
+    huggingface_hub = pytest.importorskip("huggingface_hub")
+    from samav.embeddings._edamame_backbone import build_edamame_backbone
+    from samav.embeddings.eda_edamame import EdamameEncoder
+
+    cfg = _load_emb_cfg("eda_edamame")
+    model = build_edamame_backbone(cfg)
+    state_dict = {k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}
+
+    blob_dir = tmp_path / "hf" / "blobs"
+    snap_dir = tmp_path / "hf" / "snapshots" / str(cfg.checkpoint_revision)
+    blob_dir.mkdir(parents=True)
+    snap_dir.mkdir(parents=True)
+    blob_file = blob_dir / "model_blob.safetensors"
+    safetensors_torch.save_file(state_dict, str(blob_file))
+    actual_sha = hashlib.sha256(blob_file.read_bytes()).hexdigest()
+
+    link_path = snap_dir / "model.safetensors"
+    try:
+        link_path.symlink_to(blob_file)
+    except OSError:
+        pytest.skip("Symlink creation requires elevated privileges on this host")
+    assert link_path.is_symlink()
+
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", lambda **_kwargs: str(link_path))
+    enc = EdamameEncoder(cfg.model_copy(update={"weights_sha256": actual_sha}))
+    enc.load_weights()
+    out = enc.encode_batch(np.zeros((1, 3, 120), dtype=np.float32), ("EDA",))
+    assert out.shape == (1, 64)
+    assert np.all(np.isfinite(out))
+    assert torch.isfinite(torch.from_numpy(out)).all()

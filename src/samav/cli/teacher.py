@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 import typer
 from rich.console import Console
@@ -330,7 +330,7 @@ def _submit_remote_teacher(
     teacher_dir: Path | None,
     override: list[str] | None,
     output_format: Literal["text", "json"] = "text",
-) -> int:
+) -> tuple[int, dict[str, Any]]:
     ctx = resolve_teacher_context(
         config=cfg,
         dataset=dataset,
@@ -397,9 +397,9 @@ def _submit_remote_teacher(
             dry_run=dry_run,
         )
         tag = "DRY RUN" if nb_res.dry_run else "EXPORTED"
+        nb_payload = nb_res.model_dump(mode="json")
         if output_format == "json":
-            typer.echo(json.dumps(nb_res.model_dump(mode="json"), indent=2, sort_keys=True))
-            return 0
+            return 0, nb_payload
         _console.print(
             f"Notebook Export [{tag}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
             f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded}"
@@ -410,7 +410,7 @@ def _submit_remote_teacher(
             _console.print(f"  Cache:    {', '.join(nb_res.synced_cache_rel_paths)}")
         for warn in nb_res.warnings:
             _console.print(f"[yellow]WARN:[/yellow] {warn}")
-        return 0
+        return 0, nb_payload
 
     runner = get_compute_backend(
         cfg,
@@ -419,9 +419,8 @@ def _submit_remote_teacher(
         data_dir=eff_data_dir,
     )
     submit_res = runner.submit(spec, dry_run=dry_run)
-    if output_format == "json":
-        typer.echo(json.dumps(submit_res.model_dump(mode="json"), indent=2, sort_keys=True))
-    else:
+    submit_payload: dict[str, Any] = submit_res.model_dump(mode="json")
+    if output_format != "json":
         _render_submit_table(submit_res, mode=mode)
     if not dry_run and submit_res.exit_code == 0:
         if submit_res.mlflow_run_id is not None:
@@ -447,10 +446,11 @@ def _submit_remote_teacher(
             normalized_dir=normalized_dir,
             teacher_dir=teacher_dir,
         )
+        submit_payload["verification"] = ver.model_dump(mode="json")
         if output_format != "json":
             _render_verification_table(ver, title=f"Post-Submit Verification ({dataset}/{mode})")
-        return 0 if ver.passed else 1
-    return submit_res.exit_code
+        return (0 if ver.passed else 1), submit_payload
+    return submit_res.exit_code, submit_payload
 
 
 def _run_local_teacher(
@@ -480,7 +480,7 @@ def _run_local_teacher(
     normalized_dir: Path | None,
     teacher_dir: Path | None,
     output_format: Literal["text", "json"] = "text",
-) -> int:
+) -> tuple[int, dict[str, Any]]:
     if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
         msg = f"Invalid --reported-profile value {reported_profile!r}"
         raise TeacherError(msg)
@@ -513,18 +513,16 @@ def _run_local_teacher(
     )
     if dry_run:
         plan = plan_teacher_dry_run(req)
-        if output_format == "json":
-            typer.echo(json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True))
-        else:
+        plan_payload = plan.model_dump(mode="json")
+        if output_format != "json":
             _render_dry_run_plan(plan)
-        return 0
+        return 0, plan_payload
 
     report = run_teacher_pipeline(req)
-    if output_format == "json":
-        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
-    else:
+    report_payload = report.model_dump(mode="json")
+    if output_format != "json":
         _render_audit_leaderboard(report, title=f"Teacher Training Summary ({dataset} / {mode})")
-    return 0 if report.passed else 1
+    return (0 if report.passed else 1), report_payload
 
 
 def _train_single_mode(
@@ -564,7 +562,7 @@ def _train_single_mode(
     config_dir: Path | None,
     override: list[str] | None,
     output_format: Literal["text", "json"] = "text",
-) -> int:
+) -> tuple[int, dict[str, Any]]:
     cfg, _, _ = _load_teacher_config(
         dataset=dataset,
         mode=mode,
@@ -882,8 +880,9 @@ def teacher_train_cmd(
         )
 
         exit_code = 0
+        payloads: list[dict[str, Any]] = []
         for single_mode in modes_to_run:
-            code = _train_single_mode(
+            code, payload = _train_single_mode(
                 dataset=dataset,
                 mode=single_mode,
                 trainer=trainer,
@@ -920,8 +919,14 @@ def teacher_train_cmd(
                 override=override,
                 output_format=output_format,
             )
+            payloads.append(payload)
             if code != 0:
                 exit_code = code
+        if output_format == "json":
+            json_out: dict[str, Any] | list[dict[str, Any]] = (
+                payloads if mode == "all" else payloads[0]
+            )
+            typer.echo(json.dumps(json_out, indent=2, sort_keys=True))
         raise typer.Exit(code=exit_code)
     except typer.Exit:
         raise
