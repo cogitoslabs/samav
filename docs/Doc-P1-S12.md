@@ -178,7 +178,7 @@ export SAMAV_MLFLOW_TRACKING_URI="http://127.0.0.1:5000"  # optional when using 
 uv run samav eval run deap --force --skip-dvc
 ```
 
-`dvc.yaml` registers the `eval_deap_r1_2` stage (`--skip-cloud --skip-dvc`), linking upstream manifest, splits, baselines, `multimodal`, and `eeg_only` outputs to `data/eval/deap/multimodal`:
+`dvc.yaml` registers the `eval_deap_r1_2` stage (`--skip-cloud --skip-dvc`), linking upstream manifest, splits, baselines, `multimodal`, and `eeg_only` outputs to `data/eval/deap/multimodal`. Note that `eval_deap_r1_2` is not yet locked in `dvc.lock` (which currently ends at `normalize_deap`), so `uv run dvc status eval_deap_r1_2` will report the stage as unlocked/changed until `uv run dvc repro eval_deap_r1_2` runs to record its outputs before `uv run dvc push`:
 
 ```powershell
 # Windows PowerShell 5.1 (same commands on WSL2 Ubuntu / Linux / macOS)
@@ -187,7 +187,7 @@ uv run dvc stage list
 uv run dvc status eval_deap_r1_2
 uv run dvc repro eval_deap_r1_2
 
-# Push tracked outputs to S3 remote (requires AWS CLI/SSO auth)
+# Push tracked outputs to S3 remote (requires AWS CLI/SSO auth and locked dvc.lock entry)
 uv run samav control-plane sync-dvc --env dev
 uv run dvc push
 ```
@@ -264,8 +264,8 @@ uv run pytest tests/test_eval_bootstrap.py tests/test_eval_concordance.py tests/
 | `Controlled ablation mismatch on shared modality '<mod>' field '<field>' between candidate(...) and reference(...)` | Shared modality (e.g., `eeg`) used a different `encoder_name`, input Parquet, fold stats, or normalization config hash. | Re-train candidate and reference Teachers from the same normalized embeddings and config. |
 | `Split leakage check failed for '<proto>': ...` | Live split file failed `assert_no_leakage()`. | Regenerate splits with `samav splits generate deap` and re-run downstream stages. |
 | `Low valid bootstrap replicates (.../... < ...) for ...` / `Low valid concordance replicates (.../... < ...) for ...` | A **gating** slice had fewer than `ceil(min_valid_replicate_ratio * n_bootstrap)` valid 2-class replicates (default `0.85`). | Check test-fold class balance / subject count (diagnostic-only slices like `stress` emit warnings instead of aborting). |
-| `Gate 1 unexpected orphan files in eval_dir: [...]` | Extra file (e.g., temp or leftover artifact) exists inside `data/[synthetic/]eval/<dataset>/<candidate_mode>/`. | Remove the unexpected file or re-run `samav eval run ... --force`. |
-| `Refusing symlink for <label>` / `Refusing symlink directory for <label>` | Security guard rejected a symlinked input, output, or parent directory. | Replace symlinks with regular files/directories. |
+| `Gate 1 unexpected orphan files in eval_dir: [...]` | Extra file (e.g., temp or leftover artifact) exists inside `data/[synthetic/]eval/<dataset>/<candidate_mode>/`. | Remove the unexpected file(s) manually (`samav eval run ... --force` only backs up and replaces the 3 known output files and does not delete orphans, so `samav eval verify` will keep failing until removed). |
+| `Refusing symlink for <label>` / `Refusing symlink directory for <label>` / `Refusing symlinked audit file: <path>` | Security guard rejected a symlinked input, output, audit file (Page 10 `eval_helpers.py`), or parent directory. | Replace symlinks with regular files/directories. |
 | `Staged evaluation verification failed: ...` | Staged Parquets failed Gates 1–3 before promotion; live directory was untouched. | Inspect the appended error detail and upstream inputs; fix root cause before re-running. |
 | `Rollback incomplete for <eval_dir> (...); preserving backup directory <backup_dir>` | OS error prevented restoring a prior healthy file during a failed promotion swap. | Close processes holding file handles, restore files from the preserved `.backup_<candidate_mode>_<uuid>` folder, and re-run `--force`. |
 | `MLflow tracking skipped/failed for eval-<dataset>-<mode>: ...` *(non-fatal warning)* | MLflow tunnel is down or unreachable (`mlflow_run_id` stays `null`). | Start `uv run samav control-plane tunnel --env dev` in Terminal 1, or pass `--skip-cloud`. |
@@ -278,7 +278,7 @@ uv run pytest tests/test_eval_bootstrap.py tests/test_eval_concordance.py tests/
 
 ### Configuration Profiles (`configs/eval/*.yaml`)
 
-Composed into `configs/config.yaml` via `- eval: default` (zero `${oc.env:...}` tokens). `EvalConfig` has **26 flat fields**; raising `MAX_RUN_PARAMS` from `256` to `384` in `src/samav/tracking/mlflow_client.py` leaves `107` params of `R1.3` headroom (`244` existing + `26` `EvalConfig` + `7` `RunBundle` = `277 <= 384`).
+Composed into `configs/config.yaml` via `- eval: default` (zero `${oc.env:...}` tokens). `EvalConfig` has **26 flat fields**; raising `MAX_RUN_PARAMS` from `256` to `384` in `src/samav/tracking/mlflow_client.py` leaves `107` params of `R1.3` headroom: `P1-S11` logs `244` existing + `26` `EvalConfig` + `7` `RunBundle` = `277 <= 384` (checked in `tests/test_teacher_pipeline.py`), and `P1-S12` logs `270` flattened `SamavConfig` params + `7` `eval_*` params = `277 <= 384`.
 
 | Field | `default.yaml` | Bounds / Type | Notes |
 | :--- | :--- | :--- | :--- |
@@ -325,13 +325,18 @@ All keys satisfy `SAFE_IDENTIFIER_PATTERN` (`<= 64` chars, dot-separated, slash-
 
 ### Exact Environment Variables
 
-`src/samav/eval/` and `src/samav/cli/eval.py` do **not** read environment variables directly and do **not** auto-load `.env`. Only these existing repo variables affect `P1-S12` execution:
+`src/samav/eval/` and `src/samav/cli/eval.py` do **not** read environment variables directly and do **not** auto-load `.env`. Because `samav eval run`, `samav eval verify`, and Page 10 compose `configs/config.yaml`, `configs/paths/local.yaml`, and `configs/tracking/mlflow.yaml` and call `get_git_sha()`, these existing repo variables affect `P1-S12` execution, provenance, or `config_hash`:
 
 | Variable | Scope & Effect |
 | :--- | :--- |
-| `SAMAV_SKIP_CLOUD` | Local CLI & Page 10 UI: accepted truthy values `1`, `true`, `yes` (case-insensitive) force `skip_cloud=True` and lock the Page 10 checkbox. Absent from `.env.example` and `infra/control-plane/docker-compose.yml`; remote workers auto-inject `"1"`. |
+| `SAMAV_SKIP_CLOUD` | Local CLI, Page 10 UI & MLflow client: accepted truthy values `1`, `true`, `yes` (case-insensitive) force `skip_cloud=True`, lock the Page 10 checkbox, and cause `mlflow_run()` in `src/samav/tracking/mlflow_client.py` to raise `TrackingError`. Absent from `.env.example` and `infra/control-plane/docker-compose.yml`; remote workers auto-inject `"1"`. |
 | `SAMAV_MLFLOW_TRACKING_URI` | Local CLI & Page 10 UI: overrides MLflow tracking URI (defaults to `http://127.0.0.1:5000` in `configs/tracking/mlflow.yaml`). Present in `.env.example`; not forwarded by `docker-compose.yml`. |
+| `SAMAV_MLFLOW_TIMEOUT_SEC` | Local CLI & Page 10 UI: sets `tracking.http_request_timeout_seconds` (defaults to `30` in `configs/tracking/mlflow.yaml`). |
 | `SAMAV_ENV` | Local config composition: selects environment tag (`dev` default in `configs/tracking/mlflow.yaml`). Present in `.env.example`; not read directly by `samav.eval`. |
+| `SAMAV_SEED` | Local config composition: sets `seed` (defaults to `42` in `configs/config.yaml`), affecting bootstrap RNG streams and the staleness-proof cache-hit key. |
+| `SAMAV_DATA_DIR`, `SAMAV_ROOT_DIR` | Local config composition: resolves default `paths.data_dir` when `--data-dir` is omitted (`configs/paths/local.yaml`). |
+| `SAMAV_GIT_SHA`, `GITHUB_SHA` | Provenance: overrides `git_sha` recorded in `eval_audit.json` and MLflow tags via `get_git_sha()` (`src/samav/utils/provenance.py`). |
+| `SAMAV_PROJECT_NAME`, `SAMAV_LOG_LEVEL`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_MODEL_ALIAS` | Local config composition: populate `SamavConfig` fields that affect `config_hash` and logged params (note `eval.mlflow_experiment_name` overrides the eval run's MLflow experiment). |
 | `UV_PROJECT_ENVIRONMENT` | Local shell only: isolates Linux/WSL2 virtual environment from Windows `.venv/`. |
 
 ### CLI Subcommands & Exit Codes
@@ -351,8 +356,9 @@ Verified against `uv run samav eval --help`, `run --help`, and `verify --help`:
 * **Core Engine (`src/samav/eval/` — `torch`/`pandas`/`scipy`/`sklearn`-free; `audit_is_concordant` quarantined to `concordance.py`):** `__init__.py`, `schemas.py`, `_io.py`, `_metrics.py`, `bootstrap.py`, `concordance.py`, `pipeline.py`, `verifier.py`.
 * **Errors, Config, Tracking & CLI:** `src/samav/errors.py` (`EvaluationError`), `src/samav/config/schema.py` (`EvalConfig`, `SamavConfig.eval`), `src/samav/tracking/mlflow_client.py` (`MAX_RUN_PARAMS = 384`), `src/samav/cli/main.py` (`eval_app`), `src/samav/cli/eval.py`.
 * **UI (Page 10):** `src/samav/ui/app.py`, `src/samav/ui/eval_helpers.py`, `src/samav/ui/pages/10_gate1_evaluation.py`.
-* **Minor Unrelated / Compatibility Fixes Included in Diff:** `src/samav/embeddings/_normwear2_backbone.py` (explicit `typing.cast` annotations for `torch==2.16.0` mypy compliance), `src/samav/ui/pages/09_teacher_training.py`, `tests/test_ui_teacher.py` (Ruff formatting).
+* **Minor Unrelated / Compatibility Fixes Included in Diff:** `src/samav/embeddings/_normwear2_backbone.py` (explicit `typing.cast` annotations for `torch==2.16.0` mypy compliance), `src/samav/ui/pages/09_teacher_training.py` (adds a loaded-artifact `st.caption` showing mode/dir/encoders/trainer/timestamp and an `"Encoder mismatch"` `st.warning` banner when selected encoders differ from the loaded artifact), `tests/test_ui_teacher.py` (adds assertions covering that caption and `"Encoder mismatch"` warning).
 * **Tests:** `tests/test_boundaries.py`, `tests/test_repo_hygiene.py`, `tests/test_teacher_pipeline.py`, `tests/test_eval_bootstrap.py`, `tests/test_eval_concordance.py`, `tests/test_eval_verifier.py`, `tests/test_ui_eval.py`.
+* **Docs & Logs:** `docs/Doc-P1-S12.md`, `.guidelines/changes.md`.
 * **Test Results Report:** [../.sdlc/test_results/P1-S12.md](../.sdlc/test_results/P1-S12.md) (`17/17` checks passing; full suite `363 passed, 4 skipped, 1 warning`).
 
 ---

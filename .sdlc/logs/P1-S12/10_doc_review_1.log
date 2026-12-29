@@ -1,0 +1,23 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S12"
+
+--- OUTPUT ---
+Completed the documentation review for **P1-S12** and wrote the review report to [.sdlc/doc_review/P1-S12.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S12.md).
+
+**Final Verdict:** **Needs changes** (`0 high`, `3 med`, `3 low`)
+
+### Findings Summary
+
+| # | Severity | Issue in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md) |
+| --- | --- | --- |
+| `DOC-1` | `med` | Line 354 describes [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py) and [test_ui_teacher.py](file:///E:/dev/samav/tests/test_ui_teacher.py) as `(Ruff formatting)`, whereas `git diff 8af1f84..HEAD` shows a 23-line loaded-artifact caption + `"Encoder mismatch"` warning banner and 6 lines of assertions testing them. |
+| `DOC-2` | `med` | Line 267 says to fix `Gate 1 unexpected orphan files in eval_dir` by removing the file **or** re-running `samav eval run ... --force`. [_promote_with_rollback()](file:///E:/dev/samav/src/samav/eval/pipeline.py#L267-L315) only swaps the 3 known files and never deletes orphans, so `--force` leaves the orphan behind. |
+| `DOC-3` | `med` | Lines 328–335 state `"Only these existing repo variables affect P1-S12 execution"` while omitting `SAMAV_SEED`, `SAMAV_DATA_DIR`, `SAMAV_ROOT_DIR`, `SAMAV_MLFLOW_TIMEOUT_SEC`, `SAMAV_GIT_SHA`/`GITHUB_SHA`, and other variables loaded via [config.yaml](file:///E:/dev/samav/configs/config.yaml), [local.yaml](file:///E:/dev/samav/configs/paths/local.yaml), [mlflow.yaml](file:///E:/dev/samav/configs/tracking/mlflow.yaml), and [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py#L67); also omits `SAMAV_SKIP_CLOUD` enforcement in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py#L342). |
+| `DOC-4` | `low` | Line 281 labels the extra 7 params as `RunBundle` (`P1-S11`); clarify that `P1-S12` itself logs 7 `eval_*` params in [pipeline.py](file:///E:/dev/samav/src/samav/eval/pipeline.py#L165-L173) (same `277 <= 384` total). |
+| `DOC-5` | `low` | Changed Files list omits `.guidelines/changes.md` (and `docs/Doc-P1-S12.md`); symlink troubleshooting row omits Page 10's `Refusing symlinked audit file: <path>` message from [eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py#L156). |
+| `DOC-6` | `low` | Lines 187–192 don't note that `eval_deap_r1_2` is not yet in [dvc.lock](file:///E:/dev/samav/dvc.lock) (which currently ends at `normalize_deap`), so `uv run dvc repro eval_deap_r1_2` must run before `uv run dvc push`. |
+
+Section ordering, zero-manual-lookup compliance, live CLI `--help` parity (`samav eval` / `samav ui`), all 26 `EvalConfig` fields, Page 10 controls/charts, CI parity ([ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml)), `eval_audit.json` metrics ([eval_audit.json](file:///E:/dev/samav/data/eval/deap/multimodal/eval_audit.json)), and test counts ([P1-S12.md](file:///E:/dev/samav/.sdlc/test_results/P1-S12.md)) all passed cross-checking.
+
+Run `/feature doc-rework P1-S12` when ready to address these comments.
+
+STATUS: EXIT 0 (169.2s)
