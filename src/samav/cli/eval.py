@@ -17,6 +17,7 @@ from samav.config.loader import (
 )
 from samav.config.schema import SAFE_IDENTIFIER_PATTERN, EvalCandidateMode, SamavConfig
 from samav.errors import EvaluationError, SamavError
+from samav.eval._io import build_eval_config_overrides
 from samav.eval.pipeline import EvalPipelineRequest, plan_eval_dry_run, run_eval_pipeline
 from samav.eval.schemas import EvalAuditReport, EvalDryRunPlan, EvalVerificationResult
 from samav.eval.verifier import verify_eval
@@ -81,17 +82,15 @@ def _load_eval_config(
         msg = f"Invalid dataset identifier {dataset!r}: must match {SAFE_IDENTIFIER_PATTERN}"
         raise EvaluationError(msg)
     resolved_dir = config_dir if config_dir is not None else resolve_default_config_dir()
-    extra = list(overrides or ())
-    base_overrides: list[str] = [f"dataset={dataset}"]
-    has_mode_override = any(
-        ov.startswith("eval.candidate_mode=") or ov.startswith("eval=") for ov in extra
+    resolved_overrides = build_eval_config_overrides(
+        dataset=dataset,
+        candidate_mode=candidate_mode,
+        extra_overrides=overrides or (),
     )
-    if candidate_mode is not None and not has_mode_override:
-        base_overrides.append(f"eval.candidate_mode={candidate_mode}")
     cfg = load_config(
         ConfigLoadRequest(
             config_dir=resolved_dir,
-            overrides=tuple([*base_overrides, *extra]),
+            overrides=resolved_overrides,
         )
     )
     if cfg.eval is None:

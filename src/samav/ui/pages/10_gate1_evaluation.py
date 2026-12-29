@@ -18,7 +18,7 @@ from samav.config.schema import (
     SplitProtocol,
 )
 from samav.errors import SamavError
-from samav.eval._io import resolve_eval_context
+from samav.eval._io import build_eval_config_overrides, resolve_eval_context
 from samav.eval.pipeline import EvalPipelineRequest, run_eval_pipeline
 from samav.eval.schemas import (
     EVAL_PROTOCOLS,
@@ -102,19 +102,13 @@ with st.sidebar:
 
 config_dir = resolve_default_config_dir()
 repo_root = resolve_ui_repo_root(Path(__file__))
-overrides: list[str] = [
-    f"dataset={dataset}",
-    f"eval.candidate_mode={candidate_mode}",
-    f"eval.n_bootstrap={n_bootstrap}",
-]
-if candidate_mode == "full_multimodal":
-    overrides = [
-        f"dataset={dataset}",
-        "eval=full_multimodal",
-        f"eval.n_bootstrap={n_bootstrap}",
-    ]
+overrides = build_eval_config_overrides(
+    dataset=dataset,
+    candidate_mode=candidate_mode,
+    extra_overrides=(f"eval.n_bootstrap={n_bootstrap}",),
+)
 
-cfg = load_config(ConfigLoadRequest(config_dir=config_dir, overrides=tuple(overrides)))
+cfg = load_config(ConfigLoadRequest(config_dir=config_dir, overrides=overrides))
 if cfg.eval is None or cfg.dataset is None or cfg.splits is None:
     st.error("Required config sections (dataset, splits, eval) are missing.")
     st.stop()
@@ -163,12 +157,18 @@ def _cached_load(
     tokens: tuple[StatToken, ...],
     max_audit_bytes: int,
     max_pq_bytes: int,
+    expected_dataset: str,
+    expected_candidate_mode: EvalCandidateMode,
+    expected_is_synthetic: bool,
 ) -> tuple[str, dict[str, Any] | None, list[dict[str, Any]], list[dict[str, Any]], str | None]:
     _ = tokens
     status, rep, boots, concs, err = load_eval_artifacts(
         Path(eval_dir_str),
         max_audit_json_bytes=max_audit_bytes,
         max_parquet_bytes=max_pq_bytes,
+        expected_dataset=expected_dataset,
+        expected_candidate_mode=expected_candidate_mode,
+        expected_is_synthetic=expected_is_synthetic,
     )
     return (
         status,
@@ -195,6 +195,9 @@ status, rep_dict, boot_dicts, conc_dicts, load_err = _cached_load(
     tokens,
     eval_cfg.max_audit_json_bytes,
     eval_cfg.max_parquet_bytes,
+    dataset,
+    candidate_mode,
+    synthetic,
 )
 
 if status == "error":
@@ -236,9 +239,13 @@ c2.metric(
     ),
 )
 c3.metric(
-    "vs. eeg_only_teacher",
-    f"{kpis['eeg_passed']}/{kpis['eeg_total']}",
-    f"min CI_low={kpis['eeg_min_ci']:+.4f}" if kpis["eeg_min_ci"] is not None else "N/A",
+    kpis["ref_teachers_label"],
+    f"{kpis['ref_teachers_passed']}/{kpis['ref_teachers_total']}",
+    (
+        f"min CI_low={kpis['ref_teachers_min_ci']:+.4f}"
+        if kpis["ref_teachers_min_ci"] is not None
+        else "N/A"
+    ),
 )
 c4.metric(
     f"DEAP Concordance (>{report.concordance_min_delta * 100:.0f} pp)",

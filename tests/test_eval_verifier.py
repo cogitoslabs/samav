@@ -317,7 +317,7 @@ def test_verifier_catches_orphan_nan_inversion_and_verdict_tampering(
     assert any("gate1_overall_passed" in e for e in res_verdict.errors)
     audit_path.write_text(orig_audit, encoding="utf-8")
 
-    # 3. NaN & CI inversion in bootstrap_comparisons.parquet rejected.
+    # 3. NaN in bootstrap_comparisons.parquet (with updated digest) rejected by Gate 3.
     boot_path = eval_dir / BOOTSTRAP_FILENAME
     orig_boot = boot_path.read_bytes()
     tbl = pq.read_table(boot_path)
@@ -329,6 +329,11 @@ def test_verifier_catches_orphan_nan_inversion_and_verdict_tampering(
         pa.array(ci_lows, type=pa.float64()),
     )
     pq.write_table(tbl_nan, boot_path, compression="zstd")
+    from samav.splits.verifier import compute_file_sha256
+
+    nan_audit = json.loads(orig_audit)
+    nan_audit["bootstrap_parquet_sha256"] = compute_file_sha256(boot_path)
+    audit_path.write_text(json.dumps(nan_audit), encoding="utf-8")
     res_nan = verify_eval(
         config=cfg,
         dataset="deap",
@@ -338,7 +343,11 @@ def test_verifier_catches_orphan_nan_inversion_and_verdict_tampering(
         eval_dir=eval_dir,
     )
     assert res_nan.passed is False
+    assert any(
+        "Gate 3" in e and ("nan" in e.lower() or "finite" in e.lower()) for e in res_nan.errors
+    )
     boot_path.write_bytes(orig_boot)
+    audit_path.write_text(orig_audit, encoding="utf-8")
 
 
 def test_controlled_ablation_mismatch_rejected(
@@ -735,3 +744,286 @@ def test_two_reference_teacher_modes_key_counts(
     )
     assert plan.expected_bootstrap_rows == 162
     assert plan.expected_concordance_rows == 126
+
+
+def test_arrow_dtype_checks_reject_bool_as_int_and_int_as_float() -> None:
+    """B-2: Arrow dtype guards reject bool-as-int and int-as-float before NumPy casting."""
+    from samav.eval._io import (
+        assert_arrow_float_column,
+        assert_arrow_int_column,
+        assert_oof_column_types,
+    )
+
+    bad_bool_tbl = pa.table(
+        {
+            "protocol": pa.array(["loso"], type=pa.string()),
+            "model_name": pa.array(["multimodal_teacher"], type=pa.string()),
+            "checkpoint_type": pa.array(["vk"], type=pa.string()),
+            "target": pa.array(["valence"], type=pa.string()),
+            "fold_id": pa.array([0], type=pa.int64()),
+            "window_id": pa.array([1], type=pa.int64()),
+            "subject_id": pa.array(["s01"], type=pa.string()),
+            "y_true": pa.array([True], type=pa.bool_()),
+            "y_prob": pa.array([0.5], type=pa.float64()),
+            "y_pred": pa.array([1], type=pa.int64()),
+        }
+    )
+    with pytest.raises(EvaluationError, match="integer dtype"):
+        assert_arrow_int_column(bad_bool_tbl, "y_true", label="test")
+    with pytest.raises(EvaluationError, match="y_true"):
+        assert_oof_column_types(bad_bool_tbl, label="test")
+
+    bad_prob_tbl = bad_bool_tbl.set_column(
+        bad_bool_tbl.schema.get_field_index("y_true"),
+        "y_true",
+        pa.array([1], type=pa.int64()),
+    ).set_column(
+        bad_bool_tbl.schema.get_field_index("y_prob"),
+        "y_prob",
+        pa.array([1], type=pa.int64()),
+    )
+    with pytest.raises(EvaluationError, match="floating dtype"):
+        assert_arrow_float_column(bad_prob_tbl, "y_prob", label="test")
+    with pytest.raises(EvaluationError, match="y_prob"):
+        assert_oof_column_types(bad_prob_tbl, label="test")
+
+
+def test_build_eval_config_overrides_cli_ui_parity() -> None:
+    """B-3: --candidate-mode is honored with -o eval=fast_ci and aligned on full_multimodal."""
+    from samav.eval._io import build_eval_config_overrides
+
+    ov_default_full = build_eval_config_overrides(
+        dataset="deap",
+        candidate_mode="full_multimodal",
+    )
+    assert ov_default_full == ("dataset=deap", "eval=full_multimodal")
+    cfg_full = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR, overrides=ov_default_full))
+    assert cfg_full.eval is not None
+    assert cfg_full.eval.candidate_mode == "full_multimodal"
+    assert cfg_full.eval.reference_teacher_modes == ("eeg_only", "multimodal")
+
+    # Combining --candidate-mode full_multimodal with -o eval=fast_ci must NOT drop mode.
+    ov_fast_full = build_eval_config_overrides(
+        dataset="deap",
+        candidate_mode="full_multimodal",
+        extra_overrides=("eval=fast_ci",),
+    )
+    assert ov_fast_full == ("dataset=deap", "eval=fast_ci", "eval.candidate_mode=full_multimodal")
+    cfg_fast_full = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR, overrides=ov_fast_full))
+    assert cfg_fast_full.eval is not None
+    assert cfg_fast_full.eval.candidate_mode == "full_multimodal"
+    assert cfg_fast_full.eval.n_bootstrap == 200
+
+    # Explicit contradiction raises EvaluationError.
+    with pytest.raises(EvaluationError, match="Conflicting candidate_mode"):
+        build_eval_config_overrides(
+            dataset="deap",
+            candidate_mode="multimodal",
+            extra_overrides=("eval=full_multimodal",),
+        )
+
+
+def test_promote_with_rollback_preserves_backup_on_failed_restore(tmp_path: Path) -> None:
+    """B-4: backup_dir is preserved if both promotion and rollback os.replace fail."""
+    import os as _os
+
+    from samav.eval.pipeline import _promote_with_rollback
+    from samav.eval.schemas import Gate1CheckSummary
+
+    eval_dir = tmp_path / "eval" / "multimodal"
+    eval_dir.mkdir(parents=True)
+    backup_dir = tmp_path / "eval" / ".backup_test"
+    live_boot = eval_dir / BOOTSTRAP_FILENAME
+    live_conc = eval_dir / CONCORDANCE_FILENAME
+    live_audit = eval_dir / EVAL_AUDIT_FILENAME
+    live_boot.write_bytes(b"old-boot")
+    live_conc.write_bytes(b"old-conc")
+    live_audit.write_bytes(b"old-audit")
+
+    staged_boot = tmp_path / "eval" / ".staged_boot"
+    staged_conc = tmp_path / "eval" / ".staged_conc"
+    staged_boot.write_bytes(b"new-boot")
+    staged_conc.write_bytes(b"new-conc")
+
+    digest = "a" * 64
+    dummy_report = EvalAuditReport(
+        dataset="deap",
+        candidate_mode="multimodal",
+        candidate_model="multimodal_teacher",
+        reference_teacher_modes=("eeg_only",),
+        reference_classical_model="multimodal_classical",
+        is_synthetic=True,
+        n_subjects=4,
+        n_windows=16,
+        n_bootstrap=200,
+        ci_level=0.95,
+        primary_metric="auroc",
+        bootstrap_gating_targets=("valence", "arousal"),
+        gating_checkpoints=("vk", "final"),
+        concordance_enabled=True,
+        concordance_metric="balanced_accuracy",
+        concordance_min_delta=0.05,
+        concordance_gating_targets=("valence", "arousal"),
+        concordance_aggregation="target_mean",
+        concordance_require_ci_low_positive=False,
+        seed=42,
+        generated_at_utc="2026-12-29T00:00:00+00:00",
+        git_sha="0123456789abcdef",
+        config_hash=digest,
+        eval_config_hash=digest,
+        manifest_sha256=digest,
+        split_sha256_by_protocol={"loso": digest},
+        candidate_oof_sha256=digest,
+        candidate_teacher_audit_sha256=digest,
+        reference_teacher_oof_sha256_by_mode={"eeg_only": digest},
+        reference_teacher_audit_sha256_by_mode={"eeg_only": digest},
+        reference_classical_oof_sha256=digest,
+        reference_classical_summary_sha256=digest,
+        bootstrap_parquet_sha256=digest,
+        concordance_parquet_sha256=digest,
+        bootstrap_row_count=0,
+        concordance_row_count=0,
+        gate1_summary=Gate1CheckSummary(
+            bootstrap_checks_passed=0,
+            bootstrap_checks_total=0,
+            concordance_checks_passed=0,
+            concordance_checks_total=0,
+            min_bootstrap_ci_low=0.0,
+            min_concordance_delta=0.0,
+        ),
+        gate1_bootstrap_passed=False,
+        gate1_concordance_passed=False,
+        gate1_overall_passed=False,
+        elapsed_sec=0.1,
+        dvc_status="skipped",
+        passed=True,
+    )
+
+    real_replace = _os.replace
+
+    def _failing_replace(src: str | _os.PathLike[str], dst: str | _os.PathLike[str]) -> None:
+        src_p = Path(src)
+        dst_p = Path(dst)
+        # Fail promoting staged_conc and fail restoring bootstrap backup.
+        if src_p == staged_conc:
+            raise OSError("simulated promote failure")
+        if src_p.parent == backup_dir and dst_p == live_boot:
+            raise OSError("simulated rollback failure")
+        real_replace(src, dst)
+
+    with (
+        patch("samav.eval.pipeline.os.replace", side_effect=_failing_replace),
+        pytest.raises(OSError, match="simulated promote failure"),
+    ):
+        _promote_with_rollback(
+            eval_dir=eval_dir,
+            staged_boot=staged_boot,
+            staged_conc=staged_conc,
+            backup_dir=backup_dir,
+            report=dummy_report,
+        )
+
+    assert backup_dir.exists(), "backup_dir must be preserved when rollback fails"
+    assert (backup_dir / BOOTSTRAP_FILENAME).read_bytes() == b"old-boot"
+
+
+def test_mlflow_logging_with_fake_tracking_backend(
+    synthetic_eval_workspace: Path,
+    tmp_path: Path,
+) -> None:
+    """B-8b: Exercise _log_eval_to_mlflow() via run_eval_pipeline(skip_cloud=False)."""
+    from collections.abc import Mapping
+    from typing import Literal
+
+    from samav.tracking.mlflow_client import TrackedRunRecord
+
+    class _FakeBackend:
+        def __init__(self) -> None:
+            self.experiments: dict[str, str] = {}
+            self.params: dict[str, str] = {}
+            self.metrics: dict[str, float] = {}
+            self.artifacts: list[tuple[Path, str | None]] = []
+            self.terminated_status: str | None = None
+
+        def get_or_create_experiment(self, experiment_name: str) -> str:
+            self.experiments[experiment_name] = "exp-1"
+            return "exp-1"
+
+        def start_run(
+            self,
+            experiment_id: str,
+            *,
+            run_name: str | None,
+            tags: Mapping[str, str],
+        ) -> str:
+            _ = (experiment_id, run_name, tags)
+            return "fake-run-123"
+
+        def log_params(self, run_id: str, params: Mapping[str, str]) -> None:
+            _ = run_id
+            self.params.update(params)
+
+        def log_metric(
+            self,
+            run_id: str,
+            key: str,
+            value: float,
+            *,
+            step: int | None = None,
+        ) -> None:
+            _ = (run_id, step)
+            self.metrics[key] = value
+
+        def log_artifact(
+            self,
+            run_id: str,
+            local_path: Path,
+            *,
+            artifact_path: str | None = None,
+        ) -> None:
+            _ = run_id
+            self.artifacts.append((local_path, artifact_path))
+
+        def set_terminated(self, run_id: str, status: Literal["FINISHED", "FAILED"]) -> None:
+            _ = run_id
+            self.terminated_status = status
+
+        def set_registered_model_alias(self, model_name: str, alias: str, version: str) -> None:
+            _ = (model_name, alias, version)
+
+        def get_run(self, run_id: str) -> TrackedRunRecord:
+            return TrackedRunRecord(
+                run_id=run_id,
+                experiment_id="exp-1",
+                status=self.terminated_status or "FINISHED",
+                tags={},
+                params=self.params,
+                metrics=self.metrics,
+                artifact_paths=tuple(str(p) for p, _ in self.artifacts),
+            )
+
+    cfg = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR, overrides=("eval=fast_ci",)))
+    eval_dir = tmp_path / "mlflow_eval" / "multimodal"
+    backend = _FakeBackend()
+    report = run_eval_pipeline(
+        EvalPipelineRequest(
+            config=cfg,
+            dataset="deap",
+            synthetic=True,
+            skip_cloud=False,
+            skip_dvc=True,
+            data_dir=synthetic_eval_workspace,
+            eval_dir=eval_dir,
+        ),
+        tracking_backend=backend,
+    )
+    assert report.passed is True
+    assert report.mlflow_run_id == "fake-run-123"
+    assert backend.terminated_status == "FINISHED"
+    assert "samav-eval" in backend.experiments
+    assert backend.params["eval_dataset"] == "deap"
+    assert "gate1.overall_passed" in backend.metrics
+    assert all(_SAFE_KEY_RE.fullmatch(k) for k in backend.metrics)
+    assert any(p.name == EVAL_AUDIT_FILENAME and ap == "eval" for p, ap in backend.artifacts)
+    persisted = json.loads((eval_dir / EVAL_AUDIT_FILENAME).read_text(encoding="utf-8"))
+    assert persisted["mlflow_run_id"] == "fake-run-123"

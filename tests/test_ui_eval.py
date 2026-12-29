@@ -165,7 +165,10 @@ def test_eval_helpers_figures_tokens_and_cli_formatting(tmp_path: Path) -> None:
         metric="auroc",
         reference_model="multimodal_classical",
     )
-    assert len(forest.data) == 1
+    # 2 traces per checkpoint (explicit CI line segment + delta marker)
+    assert len(forest.data) == 2
+    assert forest.data[0].mode == "lines"
+    assert forest.data[1].mode == "markers"
 
     conc_rows = (
         ConcordanceAuditResult(
@@ -227,6 +230,7 @@ def test_page10_apptest_corrupt_audit_and_populated_state(
     """Page 10 renders st.error for corrupt JSON and 4 scorecard metrics when populated."""
     from samav.eval._io import write_bootstrap_parquet, write_concordance_parquet
     from samav.eval.schemas import BOOTSTRAP_FILENAME, CONCORDANCE_FILENAME
+    from samav.splits.verifier import compute_file_sha256
 
     monkeypatch.setattr(
         "samav.ui.eeg_embeddings_helpers.resolve_ui_repo_root",
@@ -244,7 +248,6 @@ def test_page10_apptest_corrupt_audit_and_populated_state(
     assert at_bad.error, "Expected st.error when eval_audit.json is corrupt"
 
     # Populated valid artifacts -> 4 KPI metric cards, zero errors/info.
-    report = _sample_report()
     boot_rows = (
         BootstrapComparisonResult(
             protocol="loso",
@@ -306,6 +309,12 @@ def test_page10_apptest_corrupt_audit_and_populated_state(
     )
     write_bootstrap_parquet(boot_rows, eval_dir / BOOTSTRAP_FILENAME)
     write_concordance_parquet(conc_rows, eval_dir / CONCORDANCE_FILENAME)
+    report = _sample_report().model_copy(
+        update={
+            "bootstrap_parquet_sha256": compute_file_sha256(eval_dir / BOOTSTRAP_FILENAME),
+            "concordance_parquet_sha256": compute_file_sha256(eval_dir / CONCORDANCE_FILENAME),
+        }
+    )
     audit_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
 
     at_ok = AppTest.from_file(str(PAGE_PATH), default_timeout=15)
@@ -313,3 +322,97 @@ def test_page10_apptest_corrupt_audit_and_populated_state(
     assert not at_ok.exception
     assert not at_ok.error
     assert len(at_ok.metric) == 4
+
+
+def test_full_multimodal_kpis_biased_forest_and_loader_checks(tmp_path: Path) -> None:
+    """B-5 & B-8d: dynamic ref teacher KPIs, delta_obs outside CI plot, and loader guards."""
+    from samav.eval._io import write_bootstrap_parquet, write_concordance_parquet
+    from samav.eval.schemas import BOOTSTRAP_FILENAME, CONCORDANCE_FILENAME
+    from samav.splits.verifier import compute_file_sha256
+
+    fmm_report = _sample_report().model_copy(
+        update={
+            "candidate_mode": "full_multimodal",
+            "candidate_model": "full_multimodal_teacher",
+            "reference_teacher_modes": ("eeg_only", "multimodal"),
+            "bootstrap_row_count": 3,
+        }
+    )
+    fmm_boot_rows = tuple(
+        BootstrapComparisonResult(
+            protocol="loso",
+            checkpoint_type="vk",
+            candidate_model="full_multimodal_teacher",
+            reference_model=ref,
+            target="valence",
+            metric="auroc",
+            n_subjects=4,
+            n_windows=640,
+            candidate_score=0.72,
+            reference_score=0.62,
+            delta_obs=0.10,
+            ci_low=-0.02,
+            ci_high=0.05,  # delta_obs intentionally outside [ci_low, ci_high]
+            p_value_one_sided=0.04,
+            valid_replicates=200,
+            passed=False,
+        )
+        for ref in ("multimodal_classical", "eeg_only_teacher", "multimodal_teacher")
+    )
+    kpis = compute_scorecard_kpis(report=fmm_report, bootstrap_rows=fmm_boot_rows)
+    assert kpis["classical_total"] == 1
+    assert kpis["ref_teachers_total"] == 2
+    assert kpis["classical_total"] + kpis["ref_teachers_total"] == 3
+    assert "multimodal" in kpis["ref_teachers_label"]
+    assert "eeg_only" in kpis["ref_teachers_label"]
+
+    forest = build_bootstrap_forest_figure(
+        rows=fmm_boot_rows,
+        protocol="loso",
+        metric="auroc",
+        reference_model="multimodal_classical",
+    )
+    line_trace = next(t for t in forest.data if t.mode == "lines")
+    marker_trace = next(t for t in forest.data if t.mode == "markers")
+    assert line_trace.x[0] == pytest.approx(-0.02)
+    assert line_trace.x[1] == pytest.approx(0.05)
+    assert marker_trace.x[0] == pytest.approx(0.10)
+    assert not hasattr(marker_trace, "error_x") or marker_trace.error_x.array is None
+
+    # Loader rejects digest mismatch, report.passed=False, and context mismatch.
+    eval_dir = tmp_path / "loader_checks"
+    eval_dir.mkdir()
+    write_bootstrap_parquet(fmm_boot_rows, eval_dir / BOOTSTRAP_FILENAME)
+    write_concordance_parquet((), eval_dir / CONCORDANCE_FILENAME)
+    valid_rep = fmm_report.model_copy(
+        update={
+            "bootstrap_parquet_sha256": compute_file_sha256(eval_dir / BOOTSTRAP_FILENAME),
+            "concordance_parquet_sha256": compute_file_sha256(eval_dir / CONCORDANCE_FILENAME),
+        }
+    )
+    (eval_dir / EVAL_AUDIT_FILENAME).write_text(valid_rep.model_dump_json(), encoding="utf-8")
+
+    # Context mismatch
+    status, _, _, _, err = load_eval_artifacts(eval_dir, expected_candidate_mode="multimodal")
+    assert status == "error" and err is not None and "candidate_mode" in err
+
+    # Digest mismatch
+    bad_digest_rep = valid_rep.model_copy(update={"bootstrap_parquet_sha256": "b" * 64})
+    (eval_dir / EVAL_AUDIT_FILENAME).write_text(bad_digest_rep.model_dump_json(), encoding="utf-8")
+    status, _, _, _, err = load_eval_artifacts(eval_dir)
+    assert status == "error" and err is not None and "SHA-256" in err
+
+    # report.passed == False
+    failed_rep = valid_rep.model_copy(update={"passed": False})
+    (eval_dir / EVAL_AUDIT_FILENAME).write_text(failed_rep.model_dump_json(), encoding="utf-8")
+    status, _, _, _, err = load_eval_artifacts(eval_dir)
+    assert status == "error" and err is not None and "passed=False" in err
+
+    # Symlinked eval_dir rejected when OS allows symlink creation.
+    sym_dir = tmp_path / "sym_eval_dir"
+    try:
+        sym_dir.symlink_to(eval_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("OS disallows unprivileged directory symlink creation")
+    status, _, _, _, err = load_eval_artifacts(sym_dir)
+    assert status == "error" and err is not None and "symlink" in err.lower()

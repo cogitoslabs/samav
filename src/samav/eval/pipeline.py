@@ -16,6 +16,8 @@ from samav.data.schemas import DvcStatus
 from samav.data.verifier import check_dvc_status
 from samav.errors import EvaluationError, SamavError
 from samav.eval._io import (
+    EvalInputs,
+    check_eval_dir_hierarchy,
     expected_reference_models,
     load_eval_inputs,
     resolve_eval_context,
@@ -276,7 +278,12 @@ def _promote_with_rollback(
     backup_dir: Path,
     report: EvalAuditReport,
 ) -> None:
-    """Atomically promote staged Parquets + audit JSON (audit last) with full rollback."""
+    """Atomically promote staged Parquets + audit JSON (audit last) with safe rollback.
+
+    Removes ``backup_dir`` only after promotion succeeds or after every backed-up file
+    is restored cleanly. If rollback itself fails, preserves ``backup_dir`` for recovery.
+    """
+    check_eval_dir_hierarchy(eval_dir)
     eval_dir.mkdir(parents=True, exist_ok=True)
     live_boot = eval_dir / BOOTSTRAP_FILENAME
     live_conc = eval_dir / CONCORDANCE_FILENAME
@@ -289,6 +296,7 @@ def _promote_with_rollback(
 
     backup_dir.mkdir(parents=True, exist_ok=True)
     backed_up: list[tuple[Path, Path]] = []
+    cleanup_backup = False
     try:
         # Move audit JSON into backup first so lock-free readers never observe mixed state.
         for live_path in (live_audit, live_boot, live_conc):
@@ -299,16 +307,145 @@ def _promote_with_rollback(
         os.replace(staged_boot, live_boot)
         os.replace(staged_conc, live_conc)
         atomic_write_json(live_audit, report)
+        cleanup_backup = True
     except Exception:
         for target in (live_audit, live_boot, live_conc):
             if target.exists() and not target.is_symlink():
                 with contextlib.suppress(OSError):
                     target.unlink()
+        rollback_failures: list[str] = []
         for live_path, bkp_path in backed_up:
-            if bkp_path.exists():
-                with contextlib.suppress(OSError):
-                    os.replace(bkp_path, live_path)
+            if not bkp_path.exists():
+                rollback_failures.append(f"missing backup {bkp_path}")
+                continue
+            try:
+                os.replace(bkp_path, live_path)
+            except OSError as restore_exc:
+                rollback_failures.append(f"{live_path.name}: {restore_exc}")
+        if rollback_failures:
+            logger.error(
+                "Rollback incomplete for %s (%s); preserving backup directory %s",
+                eval_dir,
+                "; ".join(rollback_failures),
+                backup_dir,
+            )
+        else:
+            cleanup_backup = True
         raise
+    finally:
+        if cleanup_backup and backup_dir.exists():
+            shutil.rmtree(backup_dir, ignore_errors=True)
+
+
+def _build_audit_report(
+    *,
+    request: EvalPipelineRequest,
+    inputs: EvalInputs,
+    eval_cfg_hash: str,
+    boot_sha: str,
+    conc_sha: str,
+    boot_count: int,
+    conc_count: int,
+    gate1_summary: Gate1CheckSummary,
+    boot_ok: bool,
+    conc_ok: bool,
+    elapsed_sec: float,
+    warnings: list[str],
+) -> EvalAuditReport:
+    cfg = request.config
+    if cfg.eval is None:
+        msg = "SamavConfig requires eval section"
+        raise EvaluationError(msg)
+    eval_cfg = cfg.eval
+    return EvalAuditReport(
+        dataset=request.dataset,
+        candidate_mode=eval_cfg.candidate_mode,
+        candidate_model=eval_cfg.candidate_model_name,
+        reference_teacher_modes=eval_cfg.reference_teacher_modes,
+        reference_classical_model=eval_cfg.reference_classical_model,
+        is_synthetic=request.synthetic,
+        n_subjects=inputs.n_subjects,
+        n_windows=inputs.n_windows,
+        n_bootstrap=eval_cfg.n_bootstrap,
+        ci_level=eval_cfg.ci_level,
+        primary_metric=eval_cfg.primary_metric,
+        bootstrap_gating_targets=eval_cfg.bootstrap_gating_targets,
+        gating_checkpoints=eval_cfg.gating_checkpoints,
+        concordance_enabled=eval_cfg.concordance_enabled,
+        concordance_metric=eval_cfg.concordance_metric,
+        concordance_min_delta=eval_cfg.concordance_min_delta,
+        concordance_gating_targets=eval_cfg.concordance_gating_targets,
+        concordance_aggregation=eval_cfg.concordance_aggregation,
+        concordance_require_ci_low_positive=eval_cfg.concordance_require_ci_low_positive,
+        seed=cfg.seed,
+        generated_at_utc=utc_now_iso(),
+        git_sha=get_git_sha(),
+        config_hash=hash_config(cfg),
+        eval_config_hash=eval_cfg_hash,
+        manifest_sha256=inputs.manifest_sha256,
+        split_sha256_by_protocol=inputs.split_sha256_by_protocol,
+        candidate_oof_sha256=inputs.candidate_oof_sha256,
+        candidate_teacher_audit_sha256=inputs.candidate_audit_sha256,
+        reference_teacher_oof_sha256_by_mode=inputs.reference_teacher_oof_sha256,
+        reference_teacher_audit_sha256_by_mode=inputs.reference_teacher_audit_sha256,
+        reference_classical_oof_sha256=inputs.baseline_oof_sha256,
+        reference_classical_summary_sha256=inputs.baseline_summary_sha256,
+        bootstrap_parquet_sha256=boot_sha,
+        concordance_parquet_sha256=conc_sha,
+        bootstrap_row_count=boot_count,
+        concordance_row_count=conc_count,
+        gate1_summary=gate1_summary,
+        gate1_bootstrap_passed=boot_ok,
+        gate1_concordance_passed=conc_ok,
+        gate1_overall_passed=bool(boot_ok and conc_ok),
+        cache_hit=False,
+        elapsed_sec=elapsed_sec,
+        dvc_status="skipped",
+        mlflow_run_id=None,
+        passed=False,
+        errors=(),
+        warnings=tuple(warnings),
+    )
+
+
+def _run_post_promotion_hooks(
+    *,
+    request: EvalPipelineRequest,
+    eval_dir: Path,
+    audit_path: Path,
+    final_report: EvalAuditReport,
+    bootstrap_rows: tuple[BootstrapComparisonResult, ...],
+    concordance_rows: tuple[ConcordanceAuditResult, ...],
+    dvc_timeout_seconds: int,
+    tracking_backend: TrackingBackend | None,
+) -> EvalAuditReport:
+    if not request.skip_dvc and not request.synthetic:
+        dvc_status: DvcStatus
+        dvc_status, dvc_warn = check_dvc_status(
+            eval_dir,
+            timeout_seconds=dvc_timeout_seconds,
+        )
+        extra_warns = (
+            (*final_report.warnings, dvc_warn) if dvc_warn is not None else final_report.warnings
+        )
+        final_report = final_report.model_copy(
+            update={"dvc_status": dvc_status, "warnings": extra_warns}
+        )
+        atomic_write_json(audit_path, final_report)
+
+    if not request.skip_cloud:
+        run_id = _log_eval_to_mlflow(
+            config=request.config,
+            report=final_report,
+            bootstrap_rows=bootstrap_rows,
+            concordance_rows=concordance_rows,
+            audit_path=audit_path,
+            tracking_backend=tracking_backend,
+        )
+        if run_id is not None:
+            final_report = final_report.model_copy(update={"mlflow_run_id": run_id})
+            atomic_write_json(audit_path, final_report)
+    return final_report
 
 
 def run_eval_pipeline(
@@ -336,6 +473,7 @@ def run_eval_pipeline(
         teacher_root=request.teacher_root,
         eval_dir=request.eval_dir,
     )
+    check_eval_dir_hierarchy(ctx.eval_dir)
     lock_file = eval_lock_path(ctx.eval_dir, eval_cfg.candidate_mode)
     lock_warnings: list[str] = []
     start_time = time.perf_counter()
@@ -426,57 +564,20 @@ def run_eval_pipeline(
             boot_sha = compute_file_sha256(staged_boot)
             conc_sha = compute_file_sha256(staged_conc)
             elapsed_sec = max(time.perf_counter() - start_time, 1e-6)
-
-            candidate_report = EvalAuditReport(
-                dataset=request.dataset,
-                candidate_mode=eval_cfg.candidate_mode,
-                candidate_model=eval_cfg.candidate_model_name,
-                reference_teacher_modes=eval_cfg.reference_teacher_modes,
-                reference_classical_model=eval_cfg.reference_classical_model,
-                is_synthetic=request.synthetic,
-                n_subjects=inputs.n_subjects,
-                n_windows=inputs.n_windows,
-                n_bootstrap=eval_cfg.n_bootstrap,
-                ci_level=eval_cfg.ci_level,
-                primary_metric=eval_cfg.primary_metric,
-                bootstrap_gating_targets=eval_cfg.bootstrap_gating_targets,
-                gating_checkpoints=eval_cfg.gating_checkpoints,
-                concordance_enabled=eval_cfg.concordance_enabled,
-                concordance_metric=eval_cfg.concordance_metric,
-                concordance_min_delta=eval_cfg.concordance_min_delta,
-                concordance_gating_targets=eval_cfg.concordance_gating_targets,
-                concordance_aggregation=eval_cfg.concordance_aggregation,
-                concordance_require_ci_low_positive=eval_cfg.concordance_require_ci_low_positive,
-                seed=cfg.seed,
-                generated_at_utc=utc_now_iso(),
-                git_sha=get_git_sha(),
-                config_hash=hash_config(cfg),
-                eval_config_hash=eval_cfg_hash,
-                manifest_sha256=inputs.manifest_sha256,
-                split_sha256_by_protocol=inputs.split_sha256_by_protocol,
-                candidate_oof_sha256=inputs.candidate_oof_sha256,
-                candidate_teacher_audit_sha256=inputs.candidate_audit_sha256,
-                reference_teacher_oof_sha256_by_mode=inputs.reference_teacher_oof_sha256,
-                reference_teacher_audit_sha256_by_mode=inputs.reference_teacher_audit_sha256,
-                reference_classical_oof_sha256=inputs.baseline_oof_sha256,
-                reference_classical_summary_sha256=inputs.baseline_summary_sha256,
-                bootstrap_parquet_sha256=boot_sha,
-                concordance_parquet_sha256=conc_sha,
-                bootstrap_row_count=boot_count,
-                concordance_row_count=conc_count,
+            candidate_report = _build_audit_report(
+                request=request,
+                inputs=inputs,
+                eval_cfg_hash=eval_cfg_hash,
+                boot_sha=boot_sha,
+                conc_sha=conc_sha,
+                boot_count=boot_count,
+                conc_count=conc_count,
                 gate1_summary=gate1_summary,
-                gate1_bootstrap_passed=boot_ok,
-                gate1_concordance_passed=conc_outcome.passed,
-                gate1_overall_passed=bool(boot_ok and conc_outcome.passed),
-                cache_hit=False,
+                boot_ok=boot_ok,
+                conc_ok=conc_outcome.passed,
                 elapsed_sec=elapsed_sec,
-                dvc_status="skipped",
-                mlflow_run_id=None,
-                passed=False,
-                errors=(),
-                warnings=tuple(run_warnings),
+                warnings=run_warnings,
             )
-
             staged_res = evaluate_eval_dir(
                 ctx=ctx,
                 config=cfg,
@@ -508,36 +609,14 @@ def run_eval_pipeline(
                 if temp_file.exists():
                     with contextlib.suppress(OSError):
                         temp_file.unlink()
-            if backup_dir.exists():
-                shutil.rmtree(backup_dir, ignore_errors=True)
 
-        dvc_status: DvcStatus = "skipped"
-        if not request.skip_dvc and not request.synthetic:
-            dvc_status, dvc_warn = check_dvc_status(
-                ctx.eval_dir,
-                timeout_seconds=splits_cfg.dvc_status_timeout_seconds,
-            )
-            extra_warns = (
-                (*final_report.warnings, dvc_warn)
-                if dvc_warn is not None
-                else final_report.warnings
-            )
-            final_report = final_report.model_copy(
-                update={"dvc_status": dvc_status, "warnings": extra_warns}
-            )
-            atomic_write_json(ctx.audit_path, final_report)
-
-        if not request.skip_cloud:
-            run_id = _log_eval_to_mlflow(
-                config=cfg,
-                report=final_report,
-                bootstrap_rows=boot_rows,
-                concordance_rows=conc_rows,
-                audit_path=ctx.audit_path,
-                tracking_backend=tracking_backend,
-            )
-            if run_id is not None:
-                final_report = final_report.model_copy(update={"mlflow_run_id": run_id})
-                atomic_write_json(ctx.audit_path, final_report)
-
-        return final_report
+        return _run_post_promotion_hooks(
+            request=request,
+            eval_dir=ctx.eval_dir,
+            audit_path=ctx.audit_path,
+            final_report=final_report,
+            bootstrap_rows=boot_rows,
+            concordance_rows=conc_rows,
+            dvc_timeout_seconds=splits_cfg.dvc_status_timeout_seconds,
+            tracking_backend=tracking_backend,
+        )

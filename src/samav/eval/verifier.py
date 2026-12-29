@@ -25,10 +25,11 @@ from samav.eval._io import (
     CONCORDANCE_ARROW_SCHEMA,
     EvalContext,
     EvalInputs,
+    check_eval_dir_hierarchy,
     check_regular_bounded_file,
     expected_reference_models,
     load_eval_inputs,
-    read_bounded_eval_parquet,
+    read_bounded_eval_parquet_and_sha256,
     resolve_eval_context,
 )
 from samav.eval.bootstrap import compute_all_bootstrap_comparisons
@@ -52,7 +53,6 @@ from samav.eval.schemas import (
     EvalVerificationResult,
     Gate1CheckSummary,
 )
-from samav.splits.verifier import compute_file_sha256
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,8 +150,10 @@ def _parse_concordance_rows(table: pa.Table) -> tuple[ConcordanceAuditResult, ..
 
 
 def _check_orphan_files(eval_dir: Path, errors: list[str]) -> None:
-    if eval_dir.is_symlink():
-        errors.append(f"Gate 1 refusing symlink eval_dir: {eval_dir}")
+    try:
+        check_eval_dir_hierarchy(eval_dir)
+    except EvaluationError as exc:
+        errors.append(f"Gate 1 {exc}")
         return
     if not eval_dir.is_dir():
         errors.append(f"Gate 1 missing eval_dir: {eval_dir}")
@@ -267,20 +269,60 @@ def _verify_gate1_report_parity(
             )
 
 
-def _verify_gate2_and_gate3(
+def _check_row_replicates_and_bias(
+    *,
+    kind: str,
+    slice_label: str,
+    n_bootstrap: int,
+    min_valid_req: int,
+    valid_replicates: int,
+    is_gating: bool,
+    score_diff: float,
+    reported_delta: float,
+    ci_low: float,
+    ci_high: float,
+    expected_passed: bool,
+    actual_passed: bool,
+    errors: list[str],
+    warnings: list[str],
+) -> None:
+    if valid_replicates > n_bootstrap:
+        errors.append(
+            f"Gate 3 valid_replicates ({valid_replicates}) > n_bootstrap ({n_bootstrap}) "
+            f"in {kind} row"
+        )
+    if valid_replicates < min_valid_req:
+        msg = (
+            f"Low valid {kind} replicates ({valid_replicates}/{n_bootstrap} "
+            f"< {min_valid_req}) for {slice_label}"
+        )
+        if is_gating:
+            errors.append(f"Gate 3 {msg}")
+        else:
+            warnings.append(msg)
+    if abs(score_diff - reported_delta) > 1e-9:
+        errors.append(f"Gate 3 {kind} delta inconsistency for {slice_label}")
+    if reported_delta < ci_low - 1e-12 or reported_delta > ci_high + 1e-12:
+        warnings.append(
+            f"{kind.capitalize()} point delta ({reported_delta:.4f}) outside CI "
+            f"[{ci_low:.4f}, {ci_high:.4f}] for {slice_label}"
+        )
+    if actual_passed != expected_passed:
+        errors.append(f"Gate 3 tampered passed flag on {kind} row {slice_label}")
+
+
+def _verify_gate2_gate3_bootstrap(
     *,
     boot_rows: tuple[BootstrapComparisonResult, ...],
-    conc_rows: tuple[ConcordanceAuditResult, ...],
     eval_cfg: EvalConfig,
-    inputs: EvalInputs,
+    expected_win_counts: dict[SplitProtocol, int],
+    expected_subj_counts: dict[SplitProtocol, int],
+    min_valid_req: int,
     errors: list[str],
     warnings: list[str],
 ) -> None:
     expected_refs = expected_reference_models(eval_cfg)
     candidate_model = eval_cfg.candidate_model_name
-    min_valid_req = math.ceil(eval_cfg.min_valid_replicate_ratio * eval_cfg.n_bootstrap)
-
-    # Gate 2: bootstrap coverage, uniqueness & canonical order
     expected_boot_keys = {
         (proto, ckpt, candidate_model, ref, target, metric)
         for proto in EVAL_PROTOCOLS
@@ -306,14 +348,6 @@ def _verify_gate2_and_gate3(
     if sort_boot_keys != sorted(sort_boot_keys):
         errors.append("Gate 2 bootstrap_comparisons.parquet is not canonically sorted")
 
-    expected_win_counts: dict[SplitProtocol, int] = {
-        p: len(inputs.test_pairs_by_protocol[p]) for p in EVAL_PROTOCOLS
-    }
-    expected_subj_counts: dict[SplitProtocol, int] = {
-        p: len({inputs.manifest_subjects[wid] for _, wid in inputs.test_pairs_by_protocol[p]})
-        for p in EVAL_PROTOCOLS
-    }
-
     for row in boot_rows:
         if row.n_windows != expected_win_counts[row.protocol]:
             errors.append(
@@ -325,50 +359,48 @@ def _verify_gate2_and_gate3(
                 f"Gate 2 bootstrap n_subjects mismatch for {row.protocol}: "
                 f"{row.n_subjects} != {expected_subj_counts[row.protocol]}"
             )
-        # Gate 3: numerical hygiene & passed flag consistency
-        if row.valid_replicates > eval_cfg.n_bootstrap:
-            errors.append(
-                f"Gate 3 valid_replicates ({row.valid_replicates}) > n_bootstrap "
-                f"({eval_cfg.n_bootstrap}) in bootstrap row"
-            )
         is_gating = (
             row.metric == eval_cfg.primary_metric
             and row.checkpoint_type in eval_cfg.gating_checkpoints
             and row.target in eval_cfg.bootstrap_gating_targets
         )
-        if row.valid_replicates < min_valid_req:
-            msg = (
-                f"Low valid bootstrap replicates ({row.valid_replicates}/{eval_cfg.n_bootstrap} "
-                f"< {min_valid_req}) for {row.protocol}/{row.checkpoint_type}/"
+        _check_row_replicates_and_bias(
+            kind="bootstrap",
+            slice_label=(
+                f"{row.protocol}/{row.checkpoint_type}/"
                 f"vs_{row.reference_model}/{row.target}/{row.metric}"
-            )
-            if is_gating:
-                errors.append(f"Gate 3 {msg}")
-            else:
-                warnings.append(msg)
-        if abs((row.candidate_score - row.reference_score) - row.delta_obs) > 1e-9:
-            errors.append(
-                f"Gate 3 delta_obs inconsistency for {row.protocol}/{row.checkpoint_type}/"
-                f"{row.reference_model}/{row.target}/{row.metric}"
-            )
-        if row.delta_obs < row.ci_low - 1e-12 or row.delta_obs > row.ci_high + 1e-12:
-            warnings.append(
-                f"Bootstrap point delta ({row.delta_obs:.4f}) outside CI "
-                f"[{row.ci_low:.4f}, {row.ci_high:.4f}] for {row.protocol}/{row.checkpoint_type}/"
-                f"{row.reference_model}/{row.target}/{row.metric}"
-            )
-        if row.passed != (row.ci_low > 0.0):
-            errors.append(
-                f"Gate 3 tampered passed flag on bootstrap row {row.protocol}/"
-                f"{row.checkpoint_type}/{row.reference_model}/{row.target}/{row.metric}"
-            )
+            ),
+            n_bootstrap=eval_cfg.n_bootstrap,
+            min_valid_req=min_valid_req,
+            valid_replicates=row.valid_replicates,
+            is_gating=is_gating,
+            score_diff=row.candidate_score - row.reference_score,
+            reported_delta=row.delta_obs,
+            ci_low=row.ci_low,
+            ci_high=row.ci_high,
+            expected_passed=bool(row.ci_low > 0.0),
+            actual_passed=row.passed,
+            errors=errors,
+            warnings=warnings,
+        )
 
-    # Gate 2: concordance coverage, uniqueness & canonical order
+
+def _verify_gate2_gate3_concordance(
+    *,
+    conc_rows: tuple[ConcordanceAuditResult, ...],
+    eval_cfg: EvalConfig,
+    expected_win_counts: dict[SplitProtocol, int],
+    expected_subj_counts: dict[SplitProtocol, int],
+    min_valid_req: int,
+    errors: list[str],
+    warnings: list[str],
+) -> None:
     if not eval_cfg.concordance_enabled:
         if conc_rows:
             errors.append(f"Gate 2 expected 0 concordance rows when disabled, got {len(conc_rows)}")
         return
 
+    candidate_model = eval_cfg.candidate_model_name
     audited_pairs: list[tuple[EvalModelName, str]] = [
         (candidate_model, ckpt) for ckpt in TEACHER_CHECKPOINTS
     ]
@@ -410,50 +442,72 @@ def _verify_gate2_and_gate3(
                 f"Gate 2 concordance n_subjects mismatch for {crow.protocol}: "
                 f"{crow.n_subjects} != {expected_subj_counts[crow.protocol]}"
             )
-        if crow.valid_replicates > eval_cfg.n_bootstrap:
-            errors.append(
-                f"Gate 3 valid_replicates ({crow.valid_replicates}) > n_bootstrap "
-                f"({eval_cfg.n_bootstrap}) in concordance row"
-            )
         is_gating_c = (
             crow.model_name == candidate_model
             and crow.metric == eval_cfg.concordance_metric
             and crow.checkpoint_type in eval_cfg.gating_checkpoints
             and crow.target in eval_cfg.concordance_gating_targets
         )
-        if crow.valid_replicates < min_valid_req:
-            msg_c = (
-                f"Low valid concordance replicates ({crow.valid_replicates}/{eval_cfg.n_bootstrap} "
-                f"< {min_valid_req}) for {crow.protocol}/{crow.model_name}/{crow.checkpoint_type}/"
-                f"{crow.target}/{crow.metric}"
-            )
-            if is_gating_c:
-                errors.append(f"Gate 3 {msg_c}")
-            else:
-                warnings.append(msg_c)
-        if abs((crow.score_concordant - crow.score_discordant) - crow.delta_concordance) > 1e-9:
-            errors.append(
-                f"Gate 3 delta_concordance inconsistency for {crow.protocol}/{crow.model_name}/"
-                f"{crow.checkpoint_type}/{crow.target}/{crow.metric}"
-            )
-        if (
-            crow.delta_concordance < crow.ci_low - 1e-12
-            or crow.delta_concordance > crow.ci_high + 1e-12
-        ):
-            warnings.append(
-                f"Concordance point delta ({crow.delta_concordance:.4f}) outside CI "
-                f"[{crow.ci_low:.4f}, {crow.ci_high:.4f}] for {crow.protocol}/{crow.model_name}/"
-                f"{crow.checkpoint_type}/{crow.target}/{crow.metric}"
-            )
         expected_passed = bool(
             crow.delta_concordance > eval_cfg.concordance_min_delta
             and (not eval_cfg.concordance_require_ci_low_positive or crow.ci_low > 0.0)
         )
-        if crow.passed != expected_passed:
-            errors.append(
-                f"Gate 3 tampered passed flag on concordance row {crow.protocol}/"
-                f"{crow.model_name}/{crow.checkpoint_type}/{crow.target}/{crow.metric}"
-            )
+        _check_row_replicates_and_bias(
+            kind="concordance",
+            slice_label=(
+                f"{crow.protocol}/{crow.model_name}/{crow.checkpoint_type}/"
+                f"{crow.target}/{crow.metric}"
+            ),
+            n_bootstrap=eval_cfg.n_bootstrap,
+            min_valid_req=min_valid_req,
+            valid_replicates=crow.valid_replicates,
+            is_gating=is_gating_c,
+            score_diff=crow.score_concordant - crow.score_discordant,
+            reported_delta=crow.delta_concordance,
+            ci_low=crow.ci_low,
+            ci_high=crow.ci_high,
+            expected_passed=expected_passed,
+            actual_passed=crow.passed,
+            errors=errors,
+            warnings=warnings,
+        )
+
+
+def _verify_gate2_and_gate3(
+    *,
+    boot_rows: tuple[BootstrapComparisonResult, ...],
+    conc_rows: tuple[ConcordanceAuditResult, ...],
+    eval_cfg: EvalConfig,
+    inputs: EvalInputs,
+    errors: list[str],
+    warnings: list[str],
+) -> None:
+    min_valid_req = math.ceil(eval_cfg.min_valid_replicate_ratio * eval_cfg.n_bootstrap)
+    expected_win_counts: dict[SplitProtocol, int] = {
+        p: len(inputs.test_pairs_by_protocol[p]) for p in EVAL_PROTOCOLS
+    }
+    expected_subj_counts: dict[SplitProtocol, int] = {
+        p: len({inputs.manifest_subjects[wid] for _, wid in inputs.test_pairs_by_protocol[p]})
+        for p in EVAL_PROTOCOLS
+    }
+    _verify_gate2_gate3_bootstrap(
+        boot_rows=boot_rows,
+        eval_cfg=eval_cfg,
+        expected_win_counts=expected_win_counts,
+        expected_subj_counts=expected_subj_counts,
+        min_valid_req=min_valid_req,
+        errors=errors,
+        warnings=warnings,
+    )
+    _verify_gate2_gate3_concordance(
+        conc_rows=conc_rows,
+        eval_cfg=eval_cfg,
+        expected_win_counts=expected_win_counts,
+        expected_subj_counts=expected_subj_counts,
+        min_valid_req=min_valid_req,
+        errors=errors,
+        warnings=warnings,
+    )
 
 
 def _verify_verdict_rollup(
@@ -477,7 +531,12 @@ def _verify_verdict_rollup(
         and eval_cfg.concordance_aggregation == "target_mean"
         and eval_cfg.concordance_require_ci_low_positive
     ):
-        conc_manifest = load_concordance_manifest(manifest_path, max_bytes=max_manifest_bytes)
+        conc_manifest = load_concordance_manifest(
+            manifest_path,
+            max_bytes=max_manifest_bytes,
+            preloaded_subjects=inputs.manifest_subjects,
+            preloaded_labels=inputs.manifest_labels_by_target,
+        )
     conc_outcome = evaluate_gate1_concordance(
         rows=conc_rows,
         eval_cfg=eval_cfg,
@@ -694,22 +753,20 @@ def evaluate_eval_dir(
     boot_sha = ""
     conc_sha = ""
     try:
-        boot_table = read_bounded_eval_parquet(
+        boot_table, boot_sha = read_bounded_eval_parquet_and_sha256(
             boot_path,
             max_bytes=eval_cfg.max_parquet_bytes,
             label=BOOTSTRAP_FILENAME,
         )
-        boot_sha = compute_file_sha256(boot_path)
     except EvaluationError as exc:
         errors.append(f"Gate 1 unreadable {BOOTSTRAP_FILENAME}: {exc}")
 
     try:
-        conc_table = read_bounded_eval_parquet(
+        conc_table, conc_sha = read_bounded_eval_parquet_and_sha256(
             conc_path,
             max_bytes=eval_cfg.max_parquet_bytes,
             label=CONCORDANCE_FILENAME,
         )
-        conc_sha = compute_file_sha256(conc_path)
     except EvaluationError as exc:
         errors.append(f"Gate 1 unreadable {CONCORDANCE_FILENAME}: {exc}")
 

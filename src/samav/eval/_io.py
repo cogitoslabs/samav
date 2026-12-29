@@ -1,5 +1,6 @@
 """Pure PyArrow/stdlib bounded I/O, canonical schemas, path resolution & upstream checks."""
 
+import hashlib
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from samav.config.schema import (
     BaselineModelName,
     BaselineTarget,
     DatasetConfig,
+    EvalCandidateMode,
     EvalConfig,
     EvalReferenceTeacherMode,
     SamavConfig,
@@ -188,6 +190,35 @@ def check_regular_bounded_file(path: Path, *, max_bytes: int, label: str) -> int
     return size
 
 
+def read_bounded_eval_parquet_and_sha256(
+    path: Path,
+    *,
+    max_bytes: int,
+    label: str,
+    columns: Sequence[str] | None = None,
+) -> tuple[pa.Table, str]:
+    """Read a bounded non-symlink Parquet file once, returning ``(table, sha256_hex)``."""
+    check_regular_bounded_file(path, max_bytes=max_bytes, label=label)
+    try:
+        raw_bytes = path.read_bytes()
+    except OSError as exc:
+        msg = f"Failed reading bytes for {label} ({path}): {exc}"
+        raise EvaluationError(msg) from exc
+    if len(raw_bytes) > max_bytes:
+        msg = f"{label} exceeds size bound ({len(raw_bytes)} > {max_bytes} bytes): {path}"
+        raise EvaluationError(msg)
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        table = pq.read_table(
+            pa.BufferReader(raw_bytes),
+            columns=list(columns) if columns is not None else None,
+        )
+    except (OSError, pa.ArrowException, ValueError) as exc:
+        msg = f"Failed reading Parquet {label} ({path}): {exc}"
+        raise EvaluationError(msg) from exc
+    return table, digest
+
+
 def read_bounded_eval_parquet(
     path: Path,
     *,
@@ -196,19 +227,110 @@ def read_bounded_eval_parquet(
     columns: Sequence[str] | None = None,
 ) -> pa.Table:
     """Safely read a bounded non-symlink Parquet file with optional column projection."""
-    check_regular_bounded_file(path, max_bytes=max_bytes, label=label)
-    try:
-        table = pq.read_table(path, columns=list(columns) if columns is not None else None)
-    except (OSError, pa.ArrowException, ValueError) as exc:
-        msg = f"Failed reading Parquet {label} ({path}): {exc}"
-        raise EvaluationError(msg) from exc
+    table, _ = read_bounded_eval_parquet_and_sha256(
+        path,
+        max_bytes=max_bytes,
+        label=label,
+        columns=columns,
+    )
     return table
 
 
-def _check_not_symlink_dir(path: Path, *, label: str) -> None:
+def assert_arrow_int_column(table: pa.Table, col_name: str, *, label: str) -> None:
+    """Require an Arrow integer column (explicitly rejecting bool and float subtypes)."""
+    dtype = table.schema.field(col_name).type
+    if pa.types.is_boolean(dtype) or not pa.types.is_integer(dtype):
+        msg = f"{label}.{col_name} must have integer dtype (not bool), got {dtype}"
+        raise EvaluationError(msg)
+
+
+def assert_arrow_float_column(table: pa.Table, col_name: str, *, label: str) -> None:
+    """Require an Arrow floating-point column (rejecting int/bool/string subtypes)."""
+    dtype = table.schema.field(col_name).type
+    if not pa.types.is_floating(dtype):
+        msg = f"{label}.{col_name} must have floating dtype, got {dtype}"
+        raise EvaluationError(msg)
+
+
+def assert_arrow_string_column(table: pa.Table, col_name: str, *, label: str) -> None:
+    """Require an Arrow string or large_string column."""
+    dtype = table.schema.field(col_name).type
+    if not (pa.types.is_string(dtype) or pa.types.is_large_string(dtype)):
+        msg = f"{label}.{col_name} must have string dtype, got {dtype}"
+        raise EvaluationError(msg)
+
+
+def assert_arrow_bool_column(table: pa.Table, col_name: str, *, label: str) -> None:
+    """Require an Arrow boolean column."""
+    dtype = table.schema.field(col_name).type
+    if not pa.types.is_boolean(dtype):
+        msg = f"{label}.{col_name} must have bool dtype, got {dtype}"
+        raise EvaluationError(msg)
+
+
+def assert_oof_column_types(table: pa.Table, *, label: str, include_prob: bool = True) -> None:
+    """Validate Arrow dtypes on OOF columns before casting or converting to NumPy."""
+    for col in ("protocol", "model_name", "target", "subject_id"):
+        if col in table.column_names:
+            assert_arrow_string_column(table, col, label=label)
+    if "checkpoint_type" in table.column_names:
+        assert_arrow_string_column(table, "checkpoint_type", label=label)
+    for col in ("fold_id", "window_id", "y_true", "y_pred"):
+        if col in table.column_names:
+            assert_arrow_int_column(table, col, label=label)
+    if include_prob and "y_prob" in table.column_names:
+        assert_arrow_float_column(table, "y_prob", label=label)
+
+
+def check_not_symlink_dir(path: Path, *, label: str) -> None:
+    """Reject symlinked directory targets."""
     if path.is_symlink():
         msg = f"Refusing symlink directory for {label}: {path}"
         raise EvaluationError(msg)
+
+
+def check_eval_dir_hierarchy(eval_dir: Path) -> None:
+    """Reject symlinks on eval_dir or its immediate parent before locking, staging, or writing."""
+    check_not_symlink_dir(eval_dir.parent, label="eval_dir parent")
+    check_not_symlink_dir(eval_dir, label="eval_dir")
+
+
+def build_eval_config_overrides(
+    *,
+    dataset: str,
+    candidate_mode: EvalCandidateMode | None,
+    extra_overrides: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Build consistent Hydra overrides shared by CLI and UI for P1-S12 evaluation.
+
+    - Selects ``eval=full_multimodal`` when ``candidate_mode == "full_multimodal"`` and no
+      explicit ``eval=`` preset override was supplied.
+    - Rejects contradictory ``candidate_mode="multimodal"`` paired with ``eval=full_multimodal``.
+    - Appends ``eval.candidate_mode=<mode>`` *after* ``eval=<preset>`` overrides so
+      ``--candidate-mode`` is never silently dropped unless ``eval.candidate_mode=`` is explicit.
+    """
+    extra = list(extra_overrides)
+    eval_presets = [ov.split("=", 1)[1] for ov in extra if ov.startswith("eval=")]
+    has_explicit_mode = any(ov.startswith("eval.candidate_mode=") for ov in extra)
+    if (
+        candidate_mode == "multimodal"
+        and "full_multimodal" in eval_presets
+        and not has_explicit_mode
+    ):
+        msg = (
+            "Conflicting candidate_mode='multimodal' with override 'eval=full_multimodal'; "
+            "pass --candidate-mode full_multimodal or remove -o eval=full_multimodal"
+        )
+        raise EvaluationError(msg)
+
+    resolved: list[str] = [f"dataset={dataset}"]
+    inject_full_preset = candidate_mode == "full_multimodal" and not eval_presets
+    if inject_full_preset:
+        resolved.append("eval=full_multimodal")
+    resolved.extend(extra)
+    if candidate_mode is not None and not has_explicit_mode and not inject_full_preset:
+        resolved.append(f"eval.candidate_mode={candidate_mode}")
+    return tuple(resolved)
 
 
 def resolve_eval_context(
@@ -314,10 +436,15 @@ def _validate_manifest_counts(
             raise EvaluationError(msg)
 
 
-def _check_teacher_oof_columns(table: pa.Table, *, label: str) -> None:
-    if tuple(table.column_names) != TEACHER_OOF_COLUMNS:
+def _check_oof_columns(
+    table: pa.Table,
+    *,
+    expected_columns: tuple[str, ...],
+    label: str,
+) -> None:
+    if tuple(table.column_names) != expected_columns:
         msg = (
-            f"{label} columns mismatch: expected {TEACHER_OOF_COLUMNS}, "
+            f"{label} columns mismatch: expected {expected_columns}, "
             f"got {tuple(table.column_names)}"
         )
         raise EvaluationError(msg)
@@ -325,19 +452,15 @@ def _check_teacher_oof_columns(table: pa.Table, *, label: str) -> None:
         if table.column(field.name).null_count > 0:
             msg = f"{label} contains null values in column {field.name!r}"
             raise EvaluationError(msg)
+    assert_oof_column_types(table, label=label, include_prob=True)
+
+
+def _check_teacher_oof_columns(table: pa.Table, *, label: str) -> None:
+    _check_oof_columns(table, expected_columns=TEACHER_OOF_COLUMNS, label=label)
 
 
 def _check_baseline_oof_columns(table: pa.Table, *, label: str) -> None:
-    if tuple(table.column_names) != BOOTSTRAP_OOF_COLUMNS:
-        msg = (
-            f"{label} columns mismatch: expected {BOOTSTRAP_OOF_COLUMNS}, "
-            f"got {tuple(table.column_names)}"
-        )
-        raise EvaluationError(msg)
-    for field in table.schema:
-        if table.column(field.name).null_count > 0:
-            msg = f"{label} contains null values in column {field.name!r}"
-            raise EvaluationError(msg)
+    _check_oof_columns(table, expected_columns=BOOTSTRAP_OOF_COLUMNS, label=label)
 
 
 def _validate_upstream_common(
@@ -421,6 +544,18 @@ def _validate_controlled_ablation_parity(
 def _extract_test_pairs(
     split_table: pa.Table, *, protocol: SplitProtocol
 ) -> frozenset[tuple[int, int]]:
+    split_label = f"split {protocol}.parquet"
+    for col in ("role", "fold_id", "window_id"):
+        if col not in split_table.column_names:
+            msg = f"{split_label} missing required column {col!r}"
+            raise EvaluationError(msg)
+        if split_table.column(col).null_count > 0:
+            msg = f"{split_label} contains null values in column {col!r}"
+            raise EvaluationError(msg)
+    assert_arrow_string_column(split_table, "role", label=split_label)
+    assert_arrow_int_column(split_table, "fold_id", label=split_label)
+    assert_arrow_int_column(split_table, "window_id", label=split_label)
+
     role_col = split_table.column("role")
     test_mask = pc.equal(role_col, "test")
     test_table = split_table.filter(test_mask)
@@ -446,6 +581,11 @@ def _build_manifest_maps(
         if manifest_table.column(col).null_count > 0:
             msg = f"manifest.parquet contains null values in column {col!r}"
             raise EvaluationError(msg)
+
+    for col in ("window_id", "valence_bin", "arousal_bin"):
+        assert_arrow_int_column(manifest_table, col, label="manifest.parquet")
+    for col in ("subject_id", "quadrant"):
+        assert_arrow_string_column(manifest_table, col, label="manifest.parquet")
 
     wids = manifest_table.column("window_id").cast(pa.int64()).to_pylist()
     subjs = manifest_table.column("subject_id").to_pylist()
@@ -476,7 +616,7 @@ def _load_teacher_pair(
     manifest_sha256: str,
     split_sha256_by_protocol: dict[SplitProtocol, str],
 ) -> tuple[UpstreamTeacherProvenance, str, str, pa.Table]:
-    _check_not_symlink_dir(teacher_dir, label=f"teacher dir ({expected_mode})")
+    check_not_symlink_dir(teacher_dir, label=f"teacher dir ({expected_mode})")
     audit_path = teacher_dir / TEACHER_AUDIT_FILENAME
     oof_path = teacher_dir / OOF_FILENAME
     check_regular_bounded_file(
@@ -506,13 +646,12 @@ def _load_teacher_pair(
         raise EvaluationError(msg)
 
     audit_sha = compute_file_sha256(audit_path)
-    oof_table = read_bounded_eval_parquet(
+    oof_table, oof_sha = read_bounded_eval_parquet_and_sha256(
         oof_path,
         max_bytes=eval_cfg.max_parquet_bytes,
         label=f"teacher oof_predictions.parquet ({expected_mode})",
     )
     _check_teacher_oof_columns(oof_table, label=f"teacher OOF ({expected_mode})")
-    oof_sha = compute_file_sha256(oof_path)
     _validate_upstream_common(
         label=f"teacher({expected_mode})",
         passed=audit.passed,
@@ -530,43 +669,16 @@ def _load_teacher_pair(
     return audit, audit_sha, oof_sha, oof_table
 
 
-def load_eval_inputs(
+def _load_and_verify_splits(
     *,
-    ctx: EvalContext,
-    dataset_cfg: DatasetConfig,
+    splits_dir: Path,
+    manifest_table: pa.Table,
     splits_cfg: SplitsConfig,
-    eval_cfg: EvalConfig,
-    strict_full: bool = False,
-) -> EvalInputs:
-    """Pre-flight validate manifest, splits (leakage-free), baselines, and teacher artifacts."""
-    for label, directory in (
-        ("processed_dir", ctx.processed_dir),
-        ("splits_dir", ctx.splits_dir),
-        ("baselines_dir", ctx.baselines_dir),
-        ("teacher_root", ctx.teacher_root),
-    ):
-        _check_not_symlink_dir(directory, label=label)
-
-    manifest_table = read_bounded_eval_parquet(
-        ctx.manifest_path,
-        max_bytes=dataset_cfg.max_manifest_bytes,
-        label="manifest.parquet",
-        columns=EVAL_MANIFEST_COLUMNS,
-    )
-    manifest_sha = compute_file_sha256(ctx.manifest_path)
-    n_subjects, n_windows, manifest_subjects, manifest_labels = _build_manifest_maps(manifest_table)
-    _validate_manifest_counts(
-        n_subjects=n_subjects,
-        n_windows=n_windows,
-        dataset_cfg=dataset_cfg,
-        is_synthetic=ctx.is_synthetic,
-        strict_full=strict_full,
-    )
-
+) -> tuple[dict[SplitProtocol, str], dict[SplitProtocol, frozenset[tuple[int, int]]]]:
     split_sha_by_proto: dict[SplitProtocol, str] = {}
     test_pairs_by_proto: dict[SplitProtocol, frozenset[tuple[int, int]]] = {}
     for proto in EVAL_PROTOCOLS:
-        split_path = ctx.splits_dir / f"{proto}.parquet"
+        split_path = splits_dir / f"{proto}.parquet"
         split_bytes = check_regular_bounded_file(
             split_path,
             max_bytes=splits_cfg.max_split_parquet_bytes,
@@ -590,7 +702,16 @@ def load_eval_inputs(
             raise EvaluationError(msg) from exc
         split_sha_by_proto[proto] = compute_split_sha256(split_table)
         test_pairs_by_proto[proto] = _extract_test_pairs(split_table, protocol=proto)
+    return split_sha_by_proto, test_pairs_by_proto
 
+
+def _load_baseline_pair(
+    *,
+    ctx: EvalContext,
+    eval_cfg: EvalConfig,
+    manifest_sha256: str,
+    split_sha256_by_protocol: dict[SplitProtocol, str],
+) -> tuple[UpstreamBaselineProvenance, str, str, pa.Table]:
     check_regular_bounded_file(
         ctx.baseline_summary_path,
         max_bytes=eval_cfg.max_audit_json_bytes,
@@ -606,13 +727,12 @@ def load_eval_inputs(
         msg = f"Invalid baseline_summary.json: {exc}"
         raise EvaluationError(msg) from exc
     baseline_summary_sha = compute_file_sha256(ctx.baseline_summary_path)
-    baseline_oof = read_bounded_eval_parquet(
+    baseline_oof, baseline_oof_sha = read_bounded_eval_parquet_and_sha256(
         ctx.baseline_oof_path,
         max_bytes=eval_cfg.max_parquet_bytes,
         label="baseline oof_predictions.parquet",
     )
     _check_baseline_oof_columns(baseline_oof, label="baseline OOF")
-    baseline_oof_sha = compute_file_sha256(ctx.baseline_oof_path)
     _validate_upstream_common(
         label="baselines",
         passed=baseline_summary.passed,
@@ -623,9 +743,56 @@ def load_eval_inputs(
         oof_sha256=baseline_summary.oof_sha256,
         expected_dataset=ctx.dataset,
         expected_synthetic=ctx.is_synthetic,
-        expected_manifest_sha256=manifest_sha,
-        expected_splits=split_sha_by_proto,
+        expected_manifest_sha256=manifest_sha256,
+        expected_splits=split_sha256_by_protocol,
         live_oof_sha256=baseline_oof_sha,
+    )
+    return baseline_summary, baseline_summary_sha, baseline_oof_sha, baseline_oof
+
+
+def load_eval_inputs(
+    *,
+    ctx: EvalContext,
+    dataset_cfg: DatasetConfig,
+    splits_cfg: SplitsConfig,
+    eval_cfg: EvalConfig,
+    strict_full: bool = False,
+) -> EvalInputs:
+    """Pre-flight validate manifest, splits (leakage-free), baselines, and teacher artifacts."""
+    for label, directory in (
+        ("processed_dir", ctx.processed_dir),
+        ("splits_dir", ctx.splits_dir),
+        ("baselines_dir", ctx.baselines_dir),
+        ("teacher_root", ctx.teacher_root),
+    ):
+        check_not_symlink_dir(directory, label=label)
+    check_eval_dir_hierarchy(ctx.eval_dir)
+
+    manifest_table, manifest_sha = read_bounded_eval_parquet_and_sha256(
+        ctx.manifest_path,
+        max_bytes=dataset_cfg.max_manifest_bytes,
+        label="manifest.parquet",
+        columns=EVAL_MANIFEST_COLUMNS,
+    )
+    n_subjects, n_windows, manifest_subjects, manifest_labels = _build_manifest_maps(manifest_table)
+    _validate_manifest_counts(
+        n_subjects=n_subjects,
+        n_windows=n_windows,
+        dataset_cfg=dataset_cfg,
+        is_synthetic=ctx.is_synthetic,
+        strict_full=strict_full,
+    )
+
+    split_sha_by_proto, test_pairs_by_proto = _load_and_verify_splits(
+        splits_dir=ctx.splits_dir,
+        manifest_table=manifest_table,
+        splits_cfg=splits_cfg,
+    )
+    baseline_summary, baseline_summary_sha, baseline_oof_sha, baseline_oof = _load_baseline_pair(
+        ctx=ctx,
+        eval_cfg=eval_cfg,
+        manifest_sha256=manifest_sha,
+        split_sha256_by_protocol=split_sha_by_proto,
     )
 
     cand_audit, cand_audit_sha, cand_oof_sha, cand_oof = _load_teacher_pair(

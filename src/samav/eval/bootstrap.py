@@ -18,7 +18,7 @@ from samav.config.schema import (
     SplitProtocol,
 )
 from samav.errors import EvaluationError
-from samav.eval._io import EvalInputs, filter_oof_slice
+from samav.eval._io import EvalInputs, assert_oof_column_types, filter_oof_slice
 from samav.eval._metrics import (
     auroc_f64,
     balanced_accuracy_from_counts,
@@ -101,7 +101,41 @@ def build_subject_weight_matrix(
     return draws, weights
 
 
-def _validate_request(request: PairedBootstrapRequest) -> tuple[tuple[str, ...], NDArray[np.int64]]:
+def index_subjects_and_weights(
+    subject_ids: tuple[str, ...],
+    *,
+    n_bootstrap: int,
+    seed: int,
+    protocol: SplitProtocol,
+    weight_matrix: NDArray[np.int64] | None = None,
+    label: str,
+) -> tuple[tuple[str, ...], NDArray[np.int64], NDArray[np.int64]]:
+    """Map sorted unique subject_ids to indices and validate or build ``W (B, M)``."""
+    sorted_subjects = tuple(sorted(set(subject_ids)))
+    n_subjects = len(sorted_subjects)
+    if n_subjects < 2:
+        msg = f"{label} requires >= 2 unique subjects, got {n_subjects}"
+        raise EvaluationError(msg)
+    subj_to_idx = {s: idx for idx, s in enumerate(sorted_subjects)}
+    subj_idx = np.array([subj_to_idx[s] for s in subject_ids], dtype=np.int64)
+    if weight_matrix is not None:
+        if weight_matrix.shape != (n_bootstrap, n_subjects):
+            msg = (
+                f"Provided weight_matrix shape {weight_matrix.shape} != "
+                f"expected ({n_bootstrap}, {n_subjects})"
+            )
+            raise EvaluationError(msg)
+        return sorted_subjects, subj_idx, weight_matrix
+    _, weights = build_subject_weight_matrix(
+        n_subjects,
+        n_bootstrap,
+        seed=seed,
+        protocol=protocol,
+    )
+    return sorted_subjects, subj_idx, weights
+
+
+def _validate_request(request: PairedBootstrapRequest) -> None:
     n = int(request.window_ids.shape[0])
     if n < 2:
         msg = f"Paired bootstrap requires >= 2 aligned windows, got {n}"
@@ -149,20 +183,72 @@ def _validate_request(request: PairedBootstrapRequest) -> tuple[tuple[str, ...],
         )
         raise EvaluationError(msg)
 
-    sorted_subjects = tuple(sorted(set(request.subject_ids)))
-    if len(sorted_subjects) < 2:
-        msg = f"Paired bootstrap requires >= 2 unique subjects, got {len(sorted_subjects)}"
-        raise EvaluationError(msg)
-    subj_to_idx = {s: idx for idx, s in enumerate(sorted_subjects)}
-    subj_idx = np.array([subj_to_idx[s] for s in request.subject_ids], dtype=np.int64)
-    return sorted_subjects, subj_idx
-
 
 def _point_score_from_counts(metric: EvalMetricName, counts: NDArray[np.int64]) -> float:
     total_counts = np.sum(counts, axis=0)
     if metric == "balanced_accuracy":
         return float(balanced_accuracy_from_counts(total_counts))
     return float(macro_f1_from_counts(total_counts))
+
+
+def _compute_bootstrap_metric_scores(
+    *,
+    request: PairedBootstrapRequest,
+    metric: EvalMetricName,
+    subj_idx: NDArray[np.int64],
+    c_cand: NDArray[np.int64],
+    c_ref: NDArray[np.int64],
+    agg_cand: NDArray[np.int64],
+    agg_ref: NDArray[np.int64],
+    weights: NDArray[np.int64],
+    valid_mask: NDArray[np.bool_],
+) -> tuple[float, float, NDArray[np.float64], NDArray[np.float64]]:
+    if metric == "auroc":
+        cand_score = auroc_f64(request.y_true, request.cand_y_prob)
+        ref_score = auroc_f64(request.y_true, request.ref_y_prob)
+        w_valid = weights[valid_mask]
+        cand_rep = weighted_auroc_batch(
+            request.y_true,
+            request.cand_y_prob,
+            subj_idx,
+            w_valid,
+            chunk_size=request.chunk_size,
+        )
+        cache_key = (request.protocol, request.reference_model, request.target)
+        cached = (
+            request.reference_auroc_cache.get(cache_key)
+            if request.reference_auroc_cache is not None
+            else None
+        )
+        if cached is not None and np.array_equal(cached[0], valid_mask):
+            ref_rep = cached[1]
+        else:
+            ref_rep = weighted_auroc_batch(
+                request.y_true,
+                request.ref_y_prob,
+                subj_idx,
+                w_valid,
+                chunk_size=request.chunk_size,
+            )
+            if request.reference_auroc_cache is not None:
+                request.reference_auroc_cache[cache_key] = (valid_mask, ref_rep)
+        return cand_score, ref_score, cand_rep, ref_rep
+
+    cand_score = _point_score_from_counts(metric, c_cand)
+    ref_score = _point_score_from_counts(metric, c_ref)
+    if metric == "balanced_accuracy":
+        return (
+            cand_score,
+            ref_score,
+            balanced_accuracy_from_counts(agg_cand[valid_mask]),
+            balanced_accuracy_from_counts(agg_ref[valid_mask]),
+        )
+    return (
+        cand_score,
+        ref_score,
+        macro_f1_from_counts(agg_cand[valid_mask]),
+        macro_f1_from_counts(agg_ref[valid_mask]),
+    )
 
 
 def paired_subject_bootstrap(
@@ -178,25 +264,17 @@ def paired_subject_bootstrap(
         msg = "is_gating_slice length must match metrics length"
         raise EvaluationError(msg)
 
-    sorted_subjects, subj_idx = _validate_request(request)
+    _validate_request(request)
+    sorted_subjects, subj_idx, weights = index_subjects_and_weights(
+        request.subject_ids,
+        n_bootstrap=request.n_bootstrap,
+        seed=request.seed,
+        protocol=request.protocol,
+        weight_matrix=request.weight_matrix,
+        label="Paired bootstrap",
+    )
     n_subjects = len(sorted_subjects)
     n_windows = int(request.window_ids.shape[0])
-
-    if request.weight_matrix is not None:
-        weights = request.weight_matrix
-        if weights.shape != (request.n_bootstrap, n_subjects):
-            msg = (
-                f"Provided weight_matrix shape {weights.shape} != "
-                f"expected ({request.n_bootstrap}, {n_subjects})"
-            )
-            raise EvaluationError(msg)
-    else:
-        _, weights = build_subject_weight_matrix(
-            n_subjects,
-            request.n_bootstrap,
-            seed=request.seed,
-            protocol=request.protocol,
-        )
 
     c_cand = confusion_counts_per_subject(
         request.y_true, request.cand_y_pred, subj_idx, n_subjects=n_subjects
@@ -237,46 +315,17 @@ def paired_subject_bootstrap(
             if warnings is not None:
                 warnings.append(detail)
 
-        if metric == "auroc":
-            cand_score = auroc_f64(request.y_true, request.cand_y_prob)
-            ref_score = auroc_f64(request.y_true, request.ref_y_prob)
-            w_valid = weights[valid_mask]
-            cand_rep = weighted_auroc_batch(
-                request.y_true,
-                request.cand_y_prob,
-                subj_idx,
-                w_valid,
-                chunk_size=request.chunk_size,
-            )
-            cache_key = (request.protocol, request.reference_model, request.target)
-            cached = (
-                request.reference_auroc_cache.get(cache_key)
-                if request.reference_auroc_cache is not None
-                else None
-            )
-            if cached is not None and np.array_equal(cached[0], valid_mask):
-                ref_rep = cached[1]
-            else:
-                ref_rep = weighted_auroc_batch(
-                    request.y_true,
-                    request.ref_y_prob,
-                    subj_idx,
-                    w_valid,
-                    chunk_size=request.chunk_size,
-                )
-                if request.reference_auroc_cache is not None:
-                    request.reference_auroc_cache[cache_key] = (valid_mask, ref_rep)
-        elif metric == "balanced_accuracy":
-            cand_score = _point_score_from_counts(metric, c_cand)
-            ref_score = _point_score_from_counts(metric, c_ref)
-            cand_rep = balanced_accuracy_from_counts(agg_cand[valid_mask])
-            ref_rep = balanced_accuracy_from_counts(agg_ref[valid_mask])
-        else:
-            cand_score = _point_score_from_counts(metric, c_cand)
-            ref_score = _point_score_from_counts(metric, c_ref)
-            cand_rep = macro_f1_from_counts(agg_cand[valid_mask])
-            ref_rep = macro_f1_from_counts(agg_ref[valid_mask])
-
+        cand_score, ref_score, cand_rep, ref_rep = _compute_bootstrap_metric_scores(
+            request=request,
+            metric=metric,
+            subj_idx=subj_idx,
+            c_cand=c_cand,
+            c_ref=c_ref,
+            agg_cand=agg_cand,
+            agg_ref=agg_ref,
+            weights=weights,
+            valid_mask=valid_mask,
+        )
         delta_obs = float(cand_score - ref_score)
         deltas = cand_rep - ref_rep
         ci_low = float(np.percentile(deltas, alpha_half, method="linear"))
@@ -332,6 +381,8 @@ def _align_slice_pair(
     NDArray[np.float64],
     NDArray[np.int64],
 ]:
+    assert_oof_column_types(cand_slice, label=f"candidate OOF ({protocol}/{target})")
+    assert_oof_column_types(ref_slice, label=f"reference OOF ({protocol}/{target})")
     c_folds = np.asarray(
         cand_slice.column("fold_id").to_numpy(zero_copy_only=False), dtype=np.int64
     )
@@ -383,6 +434,64 @@ def _align_slice_pair(
     return c_folds, c_wids, c_subjs, c_y, c_prob, c_pred, r_prob, r_pred
 
 
+def _compare_reference_slice(
+    *,
+    cand_slice: pa.Table,
+    ref_slice: pa.Table,
+    reference_model: EvalModelName,
+    proto: SplitProtocol,
+    ckpt: CheckpointType,
+    target: BaselineTarget,
+    eval_cfg: EvalConfig,
+    inputs: EvalInputs,
+    test_pairs: frozenset[tuple[int, int]],
+    proto_weights: NDArray[np.int64],
+    is_gating_flags: tuple[bool, ...],
+    seed: int,
+    reference_auroc_cache: (
+        dict[tuple[str, ...], tuple[NDArray[np.bool_], NDArray[np.float64]]] | None
+    ) = None,
+    warnings: list[str] | None = None,
+) -> tuple[BootstrapComparisonResult, ...]:
+    c_folds, c_wids, c_subjs, c_y, c_prob, c_pred, r_prob, r_pred = _align_slice_pair(
+        cand_slice=cand_slice,
+        ref_slice=ref_slice,
+        protocol=proto,
+        target=target,
+        manifest_subjects=inputs.manifest_subjects,
+        manifest_labels=inputs.manifest_labels_by_target[target],
+        test_pairs=test_pairs,
+    )
+    return paired_subject_bootstrap(
+        PairedBootstrapRequest(
+            protocol=proto,
+            checkpoint_type=ckpt,
+            candidate_model=eval_cfg.candidate_model_name,
+            reference_model=reference_model,
+            target=target,
+            fold_ids=c_folds,
+            window_ids=c_wids,
+            subject_ids=c_subjs,
+            y_true=c_y,
+            cand_y_prob=c_prob,
+            cand_y_pred=c_pred,
+            ref_y_prob=r_prob,
+            ref_y_pred=r_pred,
+            metrics=eval_cfg.reported_metrics,
+            n_bootstrap=eval_cfg.n_bootstrap,
+            chunk_size=eval_cfg.bootstrap_chunk_size,
+            ci_level=eval_cfg.ci_level,
+            min_valid_replicate_ratio=eval_cfg.min_valid_replicate_ratio,
+            seed=seed,
+            is_gating_slice=is_gating_flags,
+            expected_test_pairs=test_pairs,
+            reference_auroc_cache=reference_auroc_cache,
+            weight_matrix=proto_weights,
+        ),
+        warnings=warnings,
+    )
+
+
 def compute_all_bootstrap_comparisons(
     *,
     inputs: EvalInputs,
@@ -397,7 +506,6 @@ def compute_all_bootstrap_comparisons(
 
     for proto in EVAL_PROTOCOLS:
         test_pairs = inputs.test_pairs_by_protocol[proto]
-        # Precompute unique sorted subject list for this protocol's test set.
         sample_subjs = sorted({inputs.manifest_subjects[wid] for _, wid in test_pairs})
         _, proto_weights = build_subject_weight_matrix(
             len(sample_subjs),
@@ -407,7 +515,6 @@ def compute_all_bootstrap_comparisons(
         )
 
         for target in EVAL_TARGETS:
-            manifest_labels = inputs.manifest_labels_by_target[target]
             class_slice = filter_oof_slice(
                 inputs.baseline_oof,
                 protocol=proto,
@@ -431,49 +538,24 @@ def compute_all_bootstrap_comparisons(
                     )
                     for m in eval_cfg.reported_metrics
                 )
-
-                # Compare against classical baseline (reusing classical AUROC draws across ckpts).
-                c_folds, c_wids, c_subjs, c_y, c_prob, c_pred, r_prob, r_pred = _align_slice_pair(
-                    cand_slice=cand_slice,
-                    ref_slice=class_slice,
-                    protocol=proto,
-                    target=target,
-                    manifest_subjects=inputs.manifest_subjects,
-                    manifest_labels=manifest_labels,
-                    test_pairs=test_pairs,
-                )
                 all_rows.extend(
-                    paired_subject_bootstrap(
-                        PairedBootstrapRequest(
-                            protocol=proto,
-                            checkpoint_type=ckpt,
-                            candidate_model=candidate_model,
-                            reference_model=eval_cfg.reference_classical_model,
-                            target=target,
-                            fold_ids=c_folds,
-                            window_ids=c_wids,
-                            subject_ids=c_subjs,
-                            y_true=c_y,
-                            cand_y_prob=c_prob,
-                            cand_y_pred=c_pred,
-                            ref_y_prob=r_prob,
-                            ref_y_pred=r_pred,
-                            metrics=eval_cfg.reported_metrics,
-                            n_bootstrap=eval_cfg.n_bootstrap,
-                            chunk_size=eval_cfg.bootstrap_chunk_size,
-                            ci_level=eval_cfg.ci_level,
-                            min_valid_replicate_ratio=eval_cfg.min_valid_replicate_ratio,
-                            seed=seed,
-                            is_gating_slice=is_gating_flags,
-                            expected_test_pairs=test_pairs,
-                            reference_auroc_cache=classical_auroc_cache,
-                            weight_matrix=proto_weights,
-                        ),
+                    _compare_reference_slice(
+                        cand_slice=cand_slice,
+                        ref_slice=class_slice,
+                        reference_model=eval_cfg.reference_classical_model,
+                        proto=proto,
+                        ckpt=ckpt,
+                        target=target,
+                        eval_cfg=eval_cfg,
+                        inputs=inputs,
+                        test_pairs=test_pairs,
+                        proto_weights=proto_weights,
+                        is_gating_flags=is_gating_flags,
+                        seed=seed,
+                        reference_auroc_cache=classical_auroc_cache,
                         warnings=warnings,
                     )
                 )
-
-                # Compare against each reference teacher mode with matching checkpoint_type.
                 for ref_mode in eval_cfg.reference_teacher_modes:
                     ref_model = TEACHER_MODE_TO_MODEL_NAME[ref_mode]
                     ref_slice = filter_oof_slice(
@@ -483,50 +565,20 @@ def compute_all_bootstrap_comparisons(
                         target=target,
                         checkpoint_type=ckpt,
                     )
-                    (
-                        c_folds,
-                        c_wids,
-                        c_subjs,
-                        c_y,
-                        c_prob,
-                        c_pred,
-                        r_prob,
-                        r_pred,
-                    ) = _align_slice_pair(
-                        cand_slice=cand_slice,
-                        ref_slice=ref_slice,
-                        protocol=proto,
-                        target=target,
-                        manifest_subjects=inputs.manifest_subjects,
-                        manifest_labels=manifest_labels,
-                        test_pairs=test_pairs,
-                    )
                     all_rows.extend(
-                        paired_subject_bootstrap(
-                            PairedBootstrapRequest(
-                                protocol=proto,
-                                checkpoint_type=ckpt,
-                                candidate_model=candidate_model,
-                                reference_model=ref_model,
-                                target=target,
-                                fold_ids=c_folds,
-                                window_ids=c_wids,
-                                subject_ids=c_subjs,
-                                y_true=c_y,
-                                cand_y_prob=c_prob,
-                                cand_y_pred=c_pred,
-                                ref_y_prob=r_prob,
-                                ref_y_pred=r_pred,
-                                metrics=eval_cfg.reported_metrics,
-                                n_bootstrap=eval_cfg.n_bootstrap,
-                                chunk_size=eval_cfg.bootstrap_chunk_size,
-                                ci_level=eval_cfg.ci_level,
-                                min_valid_replicate_ratio=eval_cfg.min_valid_replicate_ratio,
-                                seed=seed,
-                                is_gating_slice=is_gating_flags,
-                                expected_test_pairs=test_pairs,
-                                weight_matrix=proto_weights,
-                            ),
+                        _compare_reference_slice(
+                            cand_slice=cand_slice,
+                            ref_slice=ref_slice,
+                            reference_model=ref_model,
+                            proto=proto,
+                            ckpt=ckpt,
+                            target=target,
+                            eval_cfg=eval_cfg,
+                            inputs=inputs,
+                            test_pairs=test_pairs,
+                            proto_weights=proto_weights,
+                            is_gating_flags=is_gating_flags,
+                            seed=seed,
                             warnings=warnings,
                         )
                     )

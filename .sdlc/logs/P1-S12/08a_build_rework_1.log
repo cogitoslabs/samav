@@ -1,0 +1,30 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build-rework P1-S12"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the targeted P1-S12, boundary, and repo hygiene pytest suite (`38` tests; `test_eval_bootstrap.py` and `test_eval_concordance.py` already passed). Will update the build review table and summarize once it finishes.
+Completed `build-rework` for `P1-S12` across `B-2`–`B-8` and updated [P1-S12.md](file:///E:/dev/samav/.sdlc/build_review/P1-S12.md) (keeping `action status: open` and preserving all `B-*` IDs/columns).
+
+### Summary of Fixes
+- **`B-2` (`accepted`) — Arrow dtype validation:** Added `assert_arrow_{int,float,string,bool}_column()` and `assert_oof_column_types()` in [_io.py](file:///E:/dev/samav/src/samav/eval/_io.py) and enforced them prior to casting/NumPy conversion across `_io.py`, [bootstrap.py](file:///E:/dev/samav/src/samav/eval/bootstrap.py), and [concordance.py](file:///E:/dev/samav/src/samav/eval/concordance.py).
+- **`B-3` (`accepted`) — CLI/UI override alignment:** Added shared `build_eval_config_overrides()` in [_io.py](file:///E:/dev/samav/src/samav/eval/_io.py) used by both [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py) and [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py). `--candidate-mode` is now appended *after* `eval=<preset>` overrides (unless `eval.candidate_mode=` is explicit), `full_multimodal` defaults to `eval=full_multimodal` in both CLI and UI, and contradictory `multimodal` + `eval=full_multimodal` raises `EvaluationError`.
+- **`B-4` (`accepted`) — Symlink checks & rollback safety:** Added `check_eval_dir_hierarchy()` checking both `eval_dir` and `eval_dir.parent` before locking/staging/promoting/verifying in [_io.py](file:///E:/dev/samav/src/samav/eval/_io.py), [pipeline.py](file:///E:/dev/samav/src/samav/eval/pipeline.py), and [verifier.py](file:///E:/dev/samav/src/samav/eval/verifier.py). `_promote_with_rollback()` now deletes `backup_dir` only when promotion succeeds or every backed-up file restores cleanly, preserving `backup_dir` and logging an error if rollback fails.
+- **`B-5` (`accepted`) — Page 10 KPIs, forest plot & loader:** Updated [eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py) and [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py) to aggregate all `report.reference_teacher_modes` dynamically in KPI card 3, draw explicit `[ci_low, ci_high]` horizontal line segments independent of `delta_obs` (preventing negative `error_x` lengths), and validate `eval_dir` symlinks, `report.passed`, Arrow schemas/nullability, Parquet SHA-256 digests, and selected UI context parity in `load_eval_artifacts()`.
+- **`B-6` (`accepted`) — Standalone concordance guards:** Enforced duplicate `window_id` rejection plus optional `fold_ids`/`expected_test_pairs` validation in `compute_concordance_slice()` and passed/validated canonical `proto_subjects` in `_compute_target_mean_joint_ci_low()` ([concordance.py](file:///E:/dev/samav/src/samav/eval/concordance.py)).
+- **`B-7` (`accepted`) — Refactoring & single-pass I/O:** Added single-pass `read_bounded_eval_parquet_and_sha256()`, projected only `("window_id", "audit_is_concordant")` in `load_concordance_manifest()` when `EvalInputs` maps are supplied (keeping `audit_is_concordant` quarantined to `concordance.py`), extracted shared `index_subjects_and_weights()` and `_check_row_replicates_and_bias()`, and decomposed large helpers in `_io.py`, `bootstrap.py`, `pipeline.py`, and `verifier.py`.
+- **`B-8` (`accepted`) — Offline test coverage:** Updated [test_eval_verifier.py](file:///E:/dev/samav/tests/test_eval_verifier.py) (`res_nan` now updates digest and asserts Gate 3 `NaN`/finite error; added tests for Arrow dtype guards, `build_eval_config_overrides()`, rollback backup retention on failed restore, and `_log_eval_to_mlflow()` with a fake `TrackingBackend`), [test_eval_concordance.py](file:///E:/dev/samav/tests/test_eval_concordance.py) (duplicate `window_id` rejection, `_compute_target_mean_joint_ci_low()` pass/fail, and `proto_subjects` mismatch), and [test_ui_eval.py](file:///E:/dev/samav/tests/test_ui_eval.py) (real Parquet SHA-256 digests in populated AppTest, `full_multimodal` KPIs, `delta_obs` outside `[ci_low, ci_high]` forest plot, and loader mismatch/digest/passed/symlink checks).
+
+### Verification
+- `uv run ruff format --check .` → `173 files already formatted`
+- `uv run ruff check .` → `All checks passed!`
+- `uv run mypy` → `Success: no issues found in 171 source files`
+- `uv run pytest tests/test_eval_bootstrap.py tests/test_eval_concordance.py tests/test_eval_verifier.py tests/test_ui_eval.py tests/test_boundaries.py tests/test_repo_hygiene.py -v` → **`36 passed, 2 skipped`** in `291.78s` (the 2 skips are unprivileged Windows symlink creation checks). Other test files do not import or reference `samav.eval`, `eval_helpers`, or `10_gate1_evaluation.py`; the full 19-minute suite was not re-run.
+
+### Needs Your Confirmation (`B-1`, left `open`)
+- All 11 files under `.specs/features/TS/FS/FS-P1-S01.md`–`FS-P1-S11.md` are verified byte-for-byte identical to `.specs/features/FS/`. They were **not** deleted yet per the no-deletion-without-clarification rule.
+- `src/samav/ui/pages/09_teacher_training.py` and `tests/test_ui_teacher.py` were left untouched so no Page 9 work is discarded.
+- `src/samav/embeddings/_normwear2_backbone.py` typing casts were retained because they are required to keep `uv run mypy` green against `torch==2.16.0`.
+
+Please confirm if you'd like me to delete `.specs/features/TS/FS/` and how you want to handle the Page 9 changes.
+
+STATUS: EXIT 0 (665.4s)

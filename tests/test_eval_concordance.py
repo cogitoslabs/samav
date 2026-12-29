@@ -286,3 +286,207 @@ def test_concordance_require_ci_low_positive_row_and_target_mean() -> None:
     )
     with pytest.raises(EvaluationError, match="requires inputs, manifest, and seed"):
         evaluate_gate1_concordance(rows=rows, eval_cfg=cfg_ci)
+
+
+def test_concordance_duplicate_window_id_rejected() -> None:
+    """B-6: standalone compute_concordance_slice() rejects duplicate window_id values."""
+    with pytest.raises(EvaluationError, match="Duplicate window_id"):
+        compute_concordance_slice(
+            ConcordanceSliceRequest(
+                protocol="loso",
+                model_name="multimodal_teacher",
+                checkpoint_type="vk",
+                target="valence",
+                window_ids=np.array([1, 1, 2, 3], dtype=np.int64),
+                subject_ids=("s01", "s01", "s02", "s02"),
+                y_true=np.array([1, 0, 1, 0], dtype=np.int64),
+                y_pred=np.array([1, 0, 1, 0], dtype=np.int64),
+                is_concordant=np.array([True, True, False, False], dtype=bool),
+                metrics=("balanced_accuracy",),
+                concordance_min_delta=0.05,
+                concordance_require_ci_low_positive=False,
+                n_bootstrap=200,
+                ci_level=0.95,
+                min_valid_replicate_ratio=0.85,
+                seed=42,
+            )
+        )
+
+
+def test_target_mean_joint_ci_low_pass_and_fail() -> None:
+    """B-8c: Exercises _compute_target_mean_joint_ci_low() pass and fail paths."""
+    import pyarrow as pa
+
+    from samav.eval._io import EvalInputs
+    from samav.eval.concordance import ConcordanceManifest, _compute_target_mean_joint_ci_low
+    from samav.eval.schemas import UpstreamBaselineProvenance, UpstreamTeacherProvenance
+
+    cfg = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR))
+    assert cfg.eval is not None
+    eval_cfg = cfg.eval.model_copy(
+        update={
+            "n_bootstrap": 200,
+            "concordance_require_ci_low_positive": True,
+        }
+    )
+
+    def _build_inputs_and_manifest(
+        *, consistent_positive: bool
+    ) -> tuple[EvalInputs, ConcordanceManifest, tuple[str, ...]]:
+        n_subj = 8
+        fold_ids: list[int] = []
+        wids: list[int] = []
+        subjs: list[str] = []
+        targets: list[str] = []
+        protos: list[str] = []
+        models: list[str] = []
+        ckpts: list[str] = []
+        y_trues: list[int] = []
+        y_preds: list[int] = []
+        y_probs: list[float] = []
+        subj_by_wid: dict[int, str] = {}
+        is_conc_by_wid: dict[int, bool] = {}
+        label_by_target: dict[BaselineTarget, dict[int, int]] = {
+            "valence": {},
+            "arousal": {},
+            "stress": {},
+        }
+        test_pairs: set[tuple[int, int]] = set()
+        wid = 0
+        for s in range(n_subj):
+            sname = f"s{s + 1:02d}"
+            # 20 concordant + 20 discordant per subject
+            for i in range(40):
+                is_c = i < 20
+                yt = 1 if (i % 20) < 10 else 0
+                subj_by_wid[wid] = sname
+                is_conc_by_wid[wid] = is_c
+                test_pairs.add((s, wid))
+                for t in ("valence", "arousal", "stress"):
+                    label_by_target[t][wid] = yt
+                    if consistent_positive:
+                        # Concordant 100% correct, discordant 50% correct -> strong positive CI
+                        yp = yt if is_c else (1 if (i % 2 == 0) else 0)
+                    else:
+                        # Mixed across subjects: 5 positive, 3 negative -> CI crosses 0
+                        if s < 5:
+                            yp = yt if is_c else (1 - yt if (i % 20) in (0, 1, 10, 11) else yt)
+                        else:
+                            yp = (1 - yt if (i % 20) in (0, 1, 10, 11) else yt) if is_c else yt
+                    protos.append("loso")
+                    models.append("multimodal_teacher")
+                    ckpts.append("vk")
+                    targets.append(t)
+                    fold_ids.append(s)
+                    wids.append(wid)
+                    subjs.append(sname)
+                    y_trues.append(yt)
+                    y_preds.append(yp)
+                    y_probs.append(0.8 if yp == 1 else 0.2)
+                wid += 1
+
+        oof = pa.table(
+            {
+                "protocol": pa.array(protos, type=pa.string()),
+                "model_name": pa.array(models, type=pa.string()),
+                "checkpoint_type": pa.array(ckpts, type=pa.string()),
+                "target": pa.array(targets, type=pa.string()),
+                "fold_id": pa.array(fold_ids, type=pa.int64()),
+                "window_id": pa.array(wids, type=pa.int64()),
+                "subject_id": pa.array(subjs, type=pa.string()),
+                "y_true": pa.array(y_trues, type=pa.int64()),
+                "y_prob": pa.array(y_probs, type=pa.float64()),
+                "y_pred": pa.array(y_preds, type=pa.int64()),
+            }
+        )
+        digest = "a" * 64
+        dummy_teacher = UpstreamTeacherProvenance(
+            dataset="deap",
+            mode="multimodal",
+            model_name="multimodal_teacher",
+            trainer="mock",
+            modalities=("eeg",),
+            modality_provenance={},
+            is_synthetic=True,
+            n_subjects=n_subj,
+            n_windows=wid,
+            manifest_sha256=digest,
+            split_sha256_by_protocol={"loso": digest},
+            oof_sha256=digest,
+            passed=True,
+        )
+        dummy_base = UpstreamBaselineProvenance(
+            dataset="deap",
+            is_synthetic=True,
+            manifest_sha256=digest,
+            split_sha256_by_protocol={"loso": digest},
+            oof_sha256=digest,
+            passed=True,
+        )
+        inputs = EvalInputs(
+            n_subjects=n_subj,
+            n_windows=wid,
+            manifest_sha256=digest,
+            split_sha256_by_protocol={"loso": digest},
+            test_pairs_by_protocol={"loso": frozenset(test_pairs)},
+            manifest_subjects=subj_by_wid,
+            manifest_labels_by_target=label_by_target,
+            candidate_audit=dummy_teacher,
+            candidate_audit_sha256=digest,
+            candidate_oof_sha256=digest,
+            candidate_oof=oof,
+            reference_teacher_audits={},
+            reference_teacher_audit_sha256={},
+            reference_teacher_oof_sha256={},
+            reference_teacher_oofs={},
+            baseline_summary=dummy_base,
+            baseline_summary_sha256=digest,
+            baseline_oof_sha256=digest,
+            baseline_oof=oof,
+        )
+        manifest = ConcordanceManifest(
+            subject_by_wid=subj_by_wid,
+            label_by_target=label_by_target,
+            is_concordant_by_wid=is_conc_by_wid,
+        )
+        proto_subjects = tuple(sorted(set(subj_by_wid.values())))
+        return inputs, manifest, proto_subjects
+
+    from samav.eval.bootstrap import build_subject_weight_matrix
+
+    in_pos, man_pos, subjs_pos = _build_inputs_and_manifest(consistent_positive=True)
+    _, weights = build_subject_weight_matrix(len(subjs_pos), 200, seed=42, protocol="loso")
+    ci_pos = _compute_target_mean_joint_ci_low(
+        protocol="loso",
+        checkpoint_type="vk",
+        eval_cfg=eval_cfg,
+        inputs=in_pos,
+        manifest=man_pos,
+        proto_subjects=subjs_pos,
+        weights=weights,
+    )
+    assert ci_pos > 0.0
+
+    in_mix, man_mix, subjs_mix = _build_inputs_and_manifest(consistent_positive=False)
+    ci_mix = _compute_target_mean_joint_ci_low(
+        protocol="loso",
+        checkpoint_type="vk",
+        eval_cfg=eval_cfg,
+        inputs=in_mix,
+        manifest=man_mix,
+        proto_subjects=subjs_mix,
+        weights=weights,
+    )
+    assert ci_mix <= 0.0
+
+    # B-6: mismatched proto_subjects length rejected loudly.
+    with pytest.raises(EvaluationError, match="proto_subjects"):
+        _compute_target_mean_joint_ci_low(
+            protocol="loso",
+            checkpoint_type="vk",
+            eval_cfg=eval_cfg,
+            inputs=in_pos,
+            manifest=man_pos,
+            proto_subjects=subjs_pos[:-1],
+            weights=weights,
+        )

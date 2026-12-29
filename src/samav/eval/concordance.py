@@ -20,6 +20,10 @@ from samav.config.schema import (
 from samav.errors import EvaluationError
 from samav.eval._io import (
     EvalInputs,
+    assert_arrow_bool_column,
+    assert_arrow_int_column,
+    assert_arrow_string_column,
+    assert_oof_column_types,
     filter_oof_slice,
     read_bounded_eval_parquet,
 )
@@ -29,7 +33,7 @@ from samav.eval._metrics import (
     confusion_counts_per_subject,
     validate_binary_int_array,
 )
-from samav.eval.bootstrap import build_subject_weight_matrix
+from samav.eval.bootstrap import build_subject_weight_matrix, index_subjects_and_weights
 from samav.eval.schemas import (
     EVAL_PROTOCOLS,
     EVAL_TARGETS,
@@ -79,6 +83,8 @@ class ConcordanceSliceRequest:
     seed: int
     is_gating_slice: tuple[bool, ...] | None = None
     weight_matrix: NDArray[np.int64] | None = None
+    fold_ids: NDArray[np.int64] | None = None
+    expected_test_pairs: frozenset[tuple[int, int]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -92,15 +98,28 @@ class Gate1ConcordanceOutcome:
     min_concordance_delta: float
 
 
-def load_concordance_manifest(manifest_path: Path, *, max_bytes: int) -> ConcordanceManifest:
-    """Read evaluation-only audit_is_concordant alongside identity and target labels."""
+def load_concordance_manifest(
+    manifest_path: Path,
+    *,
+    max_bytes: int,
+    preloaded_subjects: dict[int, str] | None = None,
+    preloaded_labels: dict[BaselineTarget, dict[int, int]] | None = None,
+) -> ConcordanceManifest:
+    """Read evaluation-only audit_is_concordant alongside identity and target labels.
+
+    When ``preloaded_subjects`` and ``preloaded_labels`` are supplied from ``EvalInputs``,
+    only ``("window_id", "audit_is_concordant")`` are projected from disk to avoid redundant
+    parsing and validation while keeping ``audit_is_concordant`` quarantined to this module.
+    """
+    use_preloaded = preloaded_subjects is not None and preloaded_labels is not None
+    cols = ("window_id", "audit_is_concordant") if use_preloaded else CONCORDANCE_MANIFEST_COLUMNS
     table = read_bounded_eval_parquet(
         manifest_path,
         max_bytes=max_bytes,
         label="manifest.parquet (concordance)",
-        columns=CONCORDANCE_MANIFEST_COLUMNS,
+        columns=cols,
     )
-    for col in CONCORDANCE_MANIFEST_COLUMNS:
+    for col in cols:
         if col not in table.column_names:
             msg = f"manifest.parquet missing required concordance column {col!r}"
             raise EvaluationError(msg)
@@ -108,22 +127,34 @@ def load_concordance_manifest(manifest_path: Path, *, max_bytes: int) -> Concord
             msg = f"manifest.parquet contains null values in column {col!r}"
             raise EvaluationError(msg)
 
-    if not pa.types.is_boolean(table.schema.field("audit_is_concordant").type):
-        msg = (
-            "audit_is_concordant must have bool dtype, got "
-            f"{table.schema.field('audit_is_concordant').type}"
-        )
-        raise EvaluationError(msg)
-
+    assert_arrow_int_column(table, "window_id", label="manifest.parquet (concordance)")
+    assert_arrow_bool_column(table, "audit_is_concordant", label="manifest.parquet (concordance)")
     wids = table.column("window_id").cast(pa.int64()).to_pylist()
     if len(set(wids)) != len(wids):
         msg = "manifest.parquet contains duplicate window_id values"
         raise EvaluationError(msg)
+    conc_flags = [bool(v) for v in table.column("audit_is_concordant").to_pylist()]
+    is_conc_map = dict(zip(wids, conc_flags, strict=True))
+
+    if preloaded_subjects is not None and preloaded_labels is not None:
+        if set(wids) != set(preloaded_subjects.keys()):
+            msg = "manifest.parquet window_id set mismatch during concordance projection"
+            raise EvaluationError(msg)
+        return ConcordanceManifest(
+            subject_by_wid=preloaded_subjects,
+            label_by_target=preloaded_labels,
+            is_concordant_by_wid=is_conc_map,
+        )
+
+    for col in ("valence_bin", "arousal_bin"):
+        assert_arrow_int_column(table, col, label="manifest.parquet (concordance)")
+    for col in ("subject_id", "quadrant"):
+        assert_arrow_string_column(table, col, label="manifest.parquet (concordance)")
+
     subjs = table.column("subject_id").to_pylist()
     val_bins = table.column("valence_bin").cast(pa.int64()).to_pylist()
     aro_bins = table.column("arousal_bin").cast(pa.int64()).to_pylist()
     quads = table.column("quadrant").to_pylist()
-    conc_flags = [bool(v) for v in table.column("audit_is_concordant").to_pylist()]
 
     return ConcordanceManifest(
         subject_by_wid=dict(zip(wids, subjs, strict=True)),
@@ -132,7 +163,7 @@ def load_concordance_manifest(manifest_path: Path, *, max_bytes: int) -> Concord
             "arousal": dict(zip(wids, aro_bins, strict=True)),
             "stress": {wid: 1 if q == "HALV" else 0 for wid, q in zip(wids, quads, strict=True)},
         },
-        is_concordant_by_wid=dict(zip(wids, conc_flags, strict=True)),
+        is_concordant_by_wid=is_conc_map,
     )
 
 
@@ -191,12 +222,7 @@ def _compute_subset_counts_and_deltas(
     return score_conc, score_disc, valid_mask, rep_conc - rep_disc
 
 
-def compute_concordance_slice(
-    request: ConcordanceSliceRequest,
-    *,
-    warnings: list[str] | None = None,
-) -> tuple[ConcordanceAuditResult, ...]:
-    """Compute Concordant vs. Discordant scores and paired subject-bootstrap CIs for one slice."""
+def _validate_concordance_slice_request(request: ConcordanceSliceRequest) -> tuple[int, int, int]:
     n = int(request.window_ids.shape[0])
     if (
         n < 2
@@ -207,6 +233,41 @@ def compute_concordance_slice(
     ):
         msg = "Concordance slice arrays must have equal 1D length >= 2"
         raise EvaluationError(msg)
+    if request.window_ids.dtype == np.bool_ or not np.issubdtype(
+        request.window_ids.dtype, np.integer
+    ):
+        msg = f"window_ids must have integer dtype (not bool), got {request.window_ids.dtype}"
+        raise EvaluationError(msg)
+    win_list = [int(w) for w in request.window_ids.tolist()]
+    if len(set(win_list)) != n:
+        msg = (
+            f"Duplicate window_id detected in concordance slice "
+            f"{request.protocol}/{request.model_name}/{request.checkpoint_type}/{request.target}"
+        )
+        raise EvaluationError(msg)
+    if request.fold_ids is not None:
+        if request.fold_ids.shape != (n,):
+            msg = "fold_ids must share equal 1D length with window_ids"
+            raise EvaluationError(msg)
+        if request.fold_ids.dtype == np.bool_ or not np.issubdtype(
+            request.fold_ids.dtype, np.integer
+        ):
+            msg = f"fold_ids must have integer dtype (not bool), got {request.fold_ids.dtype}"
+            raise EvaluationError(msg)
+    if request.expected_test_pairs is not None:
+        if request.fold_ids is None:
+            msg = "fold_ids is required when expected_test_pairs is provided"
+            raise EvaluationError(msg)
+        observed_pairs = frozenset(
+            zip((int(f) for f in request.fold_ids.tolist()), win_list, strict=True)
+        )
+        if observed_pairs != request.expected_test_pairs:
+            msg = (
+                f"Concordance (fold_id, window_id) set mismatch for "
+                f"{request.protocol}/{request.target}: "
+                f"observed={len(observed_pairs)} vs split_test={len(request.expected_test_pairs)}"
+            )
+            raise EvaluationError(msg)
     if request.is_gating_slice is not None and len(request.is_gating_slice) != len(request.metrics):
         msg = "is_gating_slice length must match metrics length"
         raise EvaluationError(msg)
@@ -226,30 +287,25 @@ def compute_concordance_slice(
             f"got n_concordant={n_conc}, n_discordant={n_disc}"
         )
         raise EvaluationError(msg)
+    return n, n_conc, n_disc
 
-    sorted_subjects = tuple(sorted(set(request.subject_ids)))
+
+def compute_concordance_slice(
+    request: ConcordanceSliceRequest,
+    *,
+    warnings: list[str] | None = None,
+) -> tuple[ConcordanceAuditResult, ...]:
+    """Compute Concordant vs. Discordant scores and paired subject-bootstrap CIs for one slice."""
+    n, n_conc, n_disc = _validate_concordance_slice_request(request)
+    sorted_subjects, subj_idx, weights = index_subjects_and_weights(
+        request.subject_ids,
+        n_bootstrap=request.n_bootstrap,
+        seed=request.seed,
+        protocol=request.protocol,
+        weight_matrix=request.weight_matrix,
+        label="Concordance audit",
+    )
     n_subjects = len(sorted_subjects)
-    if n_subjects < 2:
-        msg = f"Concordance audit requires >= 2 unique subjects, got {n_subjects}"
-        raise EvaluationError(msg)
-    subj_to_idx = {s: idx for idx, s in enumerate(sorted_subjects)}
-    subj_idx = np.array([subj_to_idx[s] for s in request.subject_ids], dtype=np.int64)
-
-    if request.weight_matrix is not None:
-        weights = request.weight_matrix
-        if weights.shape != (request.n_bootstrap, n_subjects):
-            msg = (
-                f"Provided weight_matrix shape {weights.shape} != "
-                f"expected ({request.n_bootstrap}, {n_subjects})"
-            )
-            raise EvaluationError(msg)
-    else:
-        _, weights = build_subject_weight_matrix(
-            n_subjects,
-            request.n_bootstrap,
-            seed=request.seed,
-            protocol=request.protocol,
-        )
 
     min_valid_req = math.ceil(request.min_valid_replicate_ratio * request.n_bootstrap)
     alpha_half = 50.0 * (1.0 - request.ci_level)
@@ -335,8 +391,14 @@ def _extract_aligned_slice(
     target: BaselineTarget,
     checkpoint_type: EvalCheckpointType,
     manifest: ConcordanceManifest,
+    expected_test_pairs: frozenset[tuple[int, int]] | None = None,
 ) -> tuple[
-    NDArray[np.int64], tuple[str, ...], NDArray[np.int64], NDArray[np.int64], NDArray[np.bool_]
+    NDArray[np.int64],
+    NDArray[np.int64],
+    tuple[str, ...],
+    NDArray[np.int64],
+    NDArray[np.int64],
+    NDArray[np.bool_],
 ]:
     oof_ckpt = None if checkpoint_type == "none" else checkpoint_type
     sliced = filter_oof_slice(
@@ -346,10 +408,25 @@ def _extract_aligned_slice(
         target=target,
         checkpoint_type=oof_ckpt,
     )
+    assert_oof_column_types(
+        sliced,
+        label=f"concordance OOF ({protocol}/{model_name}/{checkpoint_type}/{target})",
+        include_prob=False,
+    )
+    fold_ids = np.asarray(sliced.column("fold_id").to_numpy(zero_copy_only=False), dtype=np.int64)
     wids = np.asarray(sliced.column("window_id").to_numpy(zero_copy_only=False), dtype=np.int64)
     subjs = tuple(str(s) for s in sliced.column("subject_id").to_pylist())
     y_true = np.asarray(sliced.column("y_true").to_numpy(zero_copy_only=False), dtype=np.int64)
     y_pred = np.asarray(sliced.column("y_pred").to_numpy(zero_copy_only=False), dtype=np.int64)
+    if expected_test_pairs is not None:
+        observed = frozenset(zip(fold_ids.tolist(), wids.tolist(), strict=True))
+        if observed != expected_test_pairs:
+            msg = (
+                f"Concordance OOF test pairs mismatch split table for "
+                f"{protocol}/{model_name}/{checkpoint_type}/{target}: "
+                f"observed={len(observed)} vs expected={len(expected_test_pairs)}"
+            )
+            raise EvaluationError(msg)
     labels_map = manifest.label_by_target[target]
 
     flags: list[bool] = []
@@ -366,7 +443,7 @@ def _extract_aligned_slice(
             raise EvaluationError(msg)
         flags.append(flag)
 
-    return wids, subjs, y_true, y_pred, np.asarray(flags, dtype=np.bool_)
+    return fold_ids, wids, subjs, y_true, y_pred, np.asarray(flags, dtype=np.bool_)
 
 
 def _compute_target_mean_joint_ci_low(
@@ -376,25 +453,38 @@ def _compute_target_mean_joint_ci_low(
     eval_cfg: EvalConfig,
     inputs: EvalInputs,
     manifest: ConcordanceManifest,
-    seed: int,
+    proto_subjects: tuple[str, ...],
     weights: NDArray[np.int64],
 ) -> float:
     candidate_model = eval_cfg.candidate_model_name
     joint_valid: NDArray[np.bool_] | None = None
     full_deltas_list: list[NDArray[np.float64]] = []
     n_subjects = weights.shape[1]
+    if len(proto_subjects) != n_subjects or proto_subjects != tuple(sorted(set(proto_subjects))):
+        msg = (
+            f"Canonical proto_subjects ({len(proto_subjects)}) does not match "
+            f"weight_matrix width ({n_subjects}) on {protocol}/{checkpoint_type}"
+        )
+        raise EvaluationError(msg)
+    subj_to_idx = {s: idx for idx, s in enumerate(proto_subjects)}
+    expected_subj_set = set(proto_subjects)
+    test_pairs = inputs.test_pairs_by_protocol[protocol]
 
     for target in eval_cfg.concordance_gating_targets:
-        _, subjs, y_true, y_pred, flags = _extract_aligned_slice(
+        _, _, subjs, y_true, y_pred, flags = _extract_aligned_slice(
             table=inputs.candidate_oof,
             protocol=protocol,
             model_name=candidate_model,
             target=target,
             checkpoint_type=checkpoint_type,
             manifest=manifest,
+            expected_test_pairs=test_pairs,
         )
-        sorted_subjects = tuple(sorted(set(subjs)))
-        subj_to_idx = {s: idx for idx, s in enumerate(sorted_subjects)}
+        if set(subjs) != expected_subj_set:
+            msg = (
+                f"Subject set mismatch for target_mean CI on {protocol}/{checkpoint_type}/{target}"
+            )
+            raise EvaluationError(msg)
         subj_idx = np.array([subj_to_idx[s] for s in subjs], dtype=np.int64)
         _, _, valid_mask, deltas_valid = _compute_subset_counts_and_deltas(
             y_true=y_true,
@@ -450,7 +540,12 @@ def compute_concordance_audit(
             min_concordance_delta=0.0,
         )
 
-    manifest = load_concordance_manifest(manifest_path, max_bytes=max_manifest_bytes)
+    manifest = load_concordance_manifest(
+        manifest_path,
+        max_bytes=max_manifest_bytes,
+        preloaded_subjects=inputs.manifest_subjects,
+        preloaded_labels=inputs.manifest_labels_by_target,
+    )
     candidate_model = eval_cfg.candidate_model_name
 
     # Build ordered list of (table, model_name, checkpoint_type) entries to audit.
@@ -466,10 +561,11 @@ def compute_concordance_audit(
 
     all_rows: list[ConcordanceAuditResult] = []
     weights_by_proto: dict[SplitProtocol, NDArray[np.int64]] = {}
+    subjects_by_proto: dict[SplitProtocol, tuple[str, ...]] = {}
 
     for proto in EVAL_PROTOCOLS:
         test_pairs = inputs.test_pairs_by_protocol[proto]
-        proto_subjects = sorted({inputs.manifest_subjects[wid] for _, wid in test_pairs})
+        proto_subjects = tuple(sorted({inputs.manifest_subjects[wid] for _, wid in test_pairs}))
         _, weights = build_subject_weight_matrix(
             len(proto_subjects),
             eval_cfg.n_bootstrap,
@@ -477,16 +573,18 @@ def compute_concordance_audit(
             protocol=proto,
         )
         weights_by_proto[proto] = weights
+        subjects_by_proto[proto] = proto_subjects
 
         for table, model_name, ckpt in audit_targets:
             for target in EVAL_TARGETS:
-                wids, subjs, y_true, y_pred, flags = _extract_aligned_slice(
+                fold_ids, wids, subjs, y_true, y_pred, flags = _extract_aligned_slice(
                     table=table,
                     protocol=proto,
                     model_name=model_name,
                     target=target,
                     checkpoint_type=ckpt,
                     manifest=manifest,
+                    expected_test_pairs=test_pairs,
                 )
                 is_gating_flags = tuple(
                     (
@@ -520,6 +618,8 @@ def compute_concordance_audit(
                             seed=seed,
                             is_gating_slice=is_gating_flags,
                             weight_matrix=weights,
+                            fold_ids=fold_ids,
+                            expected_test_pairs=test_pairs,
                         ),
                         warnings=warnings,
                     )
@@ -534,6 +634,7 @@ def compute_concordance_audit(
         manifest=manifest,
         seed=seed,
         weights_by_proto=weights_by_proto,
+        subjects_by_proto=subjects_by_proto,
     )
     return rows_tuple, outcome
 
@@ -546,6 +647,7 @@ def evaluate_gate1_concordance(
     manifest: ConcordanceManifest | None = None,
     seed: int | None = None,
     weights_by_proto: dict[SplitProtocol, NDArray[np.int64]] | None = None,
+    subjects_by_proto: dict[SplitProtocol, tuple[str, ...]] | None = None,
 ) -> Gate1ConcordanceOutcome:
     """Roll up candidate concordance rows into the Gate 1 verdict per EvalConfig policy."""
     if not eval_cfg.concordance_enabled:
@@ -599,14 +701,17 @@ def evaluate_gate1_concordance(
                         )
                         raise EvaluationError(msg)
                     w_map = weights_by_proto or {}
-                    weights = w_map.get(proto)
-                    if weights is None:
-                        proto_subjects = sorted(
+                    s_map = subjects_by_proto or {}
+                    proto_subjects = s_map.get(proto) or tuple(
+                        sorted(
                             {
                                 inputs.manifest_subjects[wid]
                                 for _, wid in inputs.test_pairs_by_protocol[proto]
                             }
                         )
+                    )
+                    weights = w_map.get(proto)
+                    if weights is None:
                         _, weights = build_subject_weight_matrix(
                             len(proto_subjects),
                             eval_cfg.n_bootstrap,
@@ -619,7 +724,7 @@ def evaluate_gate1_concordance(
                         eval_cfg=eval_cfg,
                         inputs=inputs,
                         manifest=manifest,
-                        seed=seed,
+                        proto_subjects=proto_subjects,
                         weights=weights,
                     )
                     ok = ci_low_mean > 0.0

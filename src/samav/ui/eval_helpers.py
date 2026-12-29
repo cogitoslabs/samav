@@ -16,15 +16,19 @@ from samav.config.schema import (
 from samav.errors import ComputeError, EvaluationError
 from samav.eval._io import (
     BASELINE_SUMMARY_FILENAME,
+    BOOTSTRAP_ARROW_SCHEMA,
+    CONCORDANCE_ARROW_SCHEMA,
     TEACHER_AUDIT_FILENAME,
+    check_eval_dir_hierarchy,
     check_regular_bounded_file,
-    read_bounded_eval_parquet,
+    read_bounded_eval_parquet_and_sha256,
 )
 from samav.eval.schemas import (
     BOOTSTRAP_FILENAME,
     CONCORDANCE_FILENAME,
     EVAL_AUDIT_FILENAME,
     EVAL_PROTOCOLS,
+    TEACHER_MODE_TO_MODEL_NAME,
     BootstrapComparisonResult,
     ConcordanceAuditResult,
     EvalAuditReport,
@@ -99,11 +103,34 @@ def format_eval_cli_command(
     return " ".join(parts)
 
 
+def _validate_arrow_schema_strict(table: pa.Table, expected: pa.Schema, *, label: str) -> None:
+    if len(table.schema) != len(expected):
+        msg = f"{label} schema column count mismatch: {len(table.schema)} != {len(expected)}"
+        raise EvaluationError(msg)
+    for actual_field, exp_field in zip(table.schema, expected, strict=True):
+        if (
+            actual_field.name != exp_field.name
+            or actual_field.type != exp_field.type
+            or actual_field.nullable != exp_field.nullable
+        ):
+            msg = (
+                f"{label} schema mismatch for {exp_field.name!r}: "
+                f"got ({actual_field.name}, {actual_field.type}, nullable={actual_field.nullable})"
+            )
+            raise EvaluationError(msg)
+        if table.column(actual_field.name).null_count > 0:
+            msg = f"{label} contains null values in column {actual_field.name!r}"
+            raise EvaluationError(msg)
+
+
 def load_eval_artifacts(
     eval_dir: Path,
     *,
     max_audit_json_bytes: int = 4_194_304,
     max_parquet_bytes: int = 67_108_864,
+    expected_dataset: str | None = None,
+    expected_candidate_mode: EvalCandidateMode | None = None,
+    expected_is_synthetic: bool | None = None,
 ) -> tuple[
     str,
     EvalAuditReport | None,
@@ -113,9 +140,17 @@ def load_eval_artifacts(
 ]:
     """Load persisted Gate 1 artifacts, distinguishing 'missing' from 'error' states.
 
+    Validates directory/file symlinks, ``report.passed``, Arrow schemas & nullability,
+    Parquet SHA-256 digests against ``eval_audit.json``, and optional UI context parity.
+
     Returns ``(status, report, bootstrap_rows, concordance_rows, error_message)`` where
     ``status`` is one of ``"missing"``, ``"error"``, or ``"ok"``.
     """
+    try:
+        check_eval_dir_hierarchy(eval_dir)
+    except EvaluationError as exc:
+        return ("error", None, (), (), str(exc))
+
     audit_path = eval_dir / EVAL_AUDIT_FILENAME
     if audit_path.is_symlink():
         return ("error", None, (), (), f"Refusing symlinked audit file: {audit_path}")
@@ -133,15 +168,44 @@ def load_eval_artifacts(
             EvalAuditReport,
             max_bytes=max_audit_json_bytes,
         )
-        boot_table = read_bounded_eval_parquet(
+        if not report.passed:
+            msg = f"{EVAL_AUDIT_FILENAME} records passed=False"
+            raise EvaluationError(msg)
+        if expected_dataset is not None and report.dataset != expected_dataset:
+            msg = f"dataset mismatch: loaded {report.dataset!r} != selected {expected_dataset!r}"
+            raise EvaluationError(msg)
+        if expected_candidate_mode is not None and report.candidate_mode != expected_candidate_mode:
+            msg = (
+                f"candidate_mode mismatch: loaded {report.candidate_mode!r} "
+                f"!= selected {expected_candidate_mode!r}"
+            )
+            raise EvaluationError(msg)
+        if expected_is_synthetic is not None and report.is_synthetic != expected_is_synthetic:
+            msg = (
+                f"is_synthetic mismatch: loaded {report.is_synthetic!r} "
+                f"!= selected {expected_is_synthetic!r}"
+            )
+            raise EvaluationError(msg)
+
+        boot_table, boot_sha = read_bounded_eval_parquet_and_sha256(
             eval_dir / BOOTSTRAP_FILENAME,
             max_bytes=max_parquet_bytes,
             label=BOOTSTRAP_FILENAME,
         )
-        conc_table = read_bounded_eval_parquet(
+        conc_table, conc_sha = read_bounded_eval_parquet_and_sha256(
             eval_dir / CONCORDANCE_FILENAME,
             max_bytes=max_parquet_bytes,
             label=CONCORDANCE_FILENAME,
+        )
+        if boot_sha != report.bootstrap_parquet_sha256:
+            msg = f"{BOOTSTRAP_FILENAME} SHA-256 mismatch against {EVAL_AUDIT_FILENAME}"
+            raise EvaluationError(msg)
+        if conc_sha != report.concordance_parquet_sha256:
+            msg = f"{CONCORDANCE_FILENAME} SHA-256 mismatch against {EVAL_AUDIT_FILENAME}"
+            raise EvaluationError(msg)
+        _validate_arrow_schema_strict(boot_table, BOOTSTRAP_ARROW_SCHEMA, label=BOOTSTRAP_FILENAME)
+        _validate_arrow_schema_strict(
+            conc_table, CONCORDANCE_ARROW_SCHEMA, label=CONCORDANCE_FILENAME
         )
         boot_rows = tuple(
             BootstrapComparisonResult.model_validate(r) for r in boot_table.to_pylist()
@@ -160,12 +224,13 @@ def compute_scorecard_kpis(
 ) -> dict[str, Any]:
     """Compute summary KPI values for the 4-card Gate 1 Scorecard banner."""
 
-    def _ref_summary(ref_model: str) -> tuple[int, int, float | None]:
+    def _ref_summary(ref_models: tuple[str, ...]) -> tuple[int, int, float | None]:
+        ref_set = set(ref_models)
         matching = [
             r
             for r in bootstrap_rows
             if r.candidate_model == report.candidate_model
-            and r.reference_model == ref_model
+            and r.reference_model in ref_set
             and r.metric == report.primary_metric
             and r.checkpoint_type in report.gating_checkpoints
             and r.target in report.bootstrap_gating_targets
@@ -176,13 +241,36 @@ def compute_scorecard_kpis(
         min_ci = min(r.ci_low for r in matching)
         return passed, len(matching), min_ci
 
-    cls_pass, cls_tot, cls_min_ci = _ref_summary(report.reference_classical_model)
-    eeg_pass, eeg_tot, eeg_min_ci = _ref_summary("eeg_only_teacher")
+    cls_pass, cls_tot, cls_min_ci = _ref_summary((report.reference_classical_model,))
+    ref_teacher_models = tuple(
+        TEACHER_MODE_TO_MODEL_NAME[m] for m in report.reference_teacher_modes
+    )
+    rt_pass, rt_tot, rt_min_ci = _ref_summary(ref_teacher_models)
+    eeg_pass, eeg_tot, eeg_min_ci = _ref_summary(("eeg_only_teacher",))
+    if len(ref_teacher_models) == 1:
+        rt_label = f"vs. {ref_teacher_models[0]}"
+    else:
+        rt_label = f"vs. ref teachers ({', '.join(report.reference_teacher_modes)})"
+
+    per_ref_teacher = {
+        model_name: {
+            "passed": p,
+            "total": t,
+            "min_ci": c,
+        }
+        for model_name in ref_teacher_models
+        for p, t, c in (_ref_summary((model_name,)),)
+    }
     return {
         "overall_passed": report.gate1_overall_passed,
         "classical_passed": cls_pass,
         "classical_total": cls_tot,
         "classical_min_ci": cls_min_ci,
+        "ref_teachers_label": rt_label,
+        "ref_teachers_passed": rt_pass,
+        "ref_teachers_total": rt_tot,
+        "ref_teachers_min_ci": rt_min_ci,
+        "ref_teacher_summaries": per_ref_teacher,
         "eeg_passed": eeg_pass,
         "eeg_total": eeg_tot,
         "eeg_min_ci": eeg_min_ci,
@@ -199,7 +287,12 @@ def build_bootstrap_forest_figure(
     metric: EvalMetricName,
     reference_model: str,
 ) -> go.Figure:
-    """Build horizontal Plotly Forest Plot of paired bootstrap 95% CIs (vk vs final)."""
+    """Build horizontal Plotly Forest Plot of paired bootstrap 95% CIs (vk vs final).
+
+    Draws explicit ``[ci_low, ci_high]`` horizontal segments independent of ``delta_obs`` so
+    finite-sample cluster-bootstrap bias (``delta_obs`` outside ``[ci_low, ci_high]``) never
+    produces negative error-bar lengths.
+    """
     filtered = [
         r
         for r in rows
@@ -208,34 +301,58 @@ def build_bootstrap_forest_figure(
     fig = go.Figure()
     color_map = {"vk": "#1f77b4", "final": "#ff7f0e"}
     label_map = {"vk": "V_K (Best Val)", "final": "Fixed Final Epoch"}
+    y_offset_map = {"vk": -0.10, "final": 0.10}
+    target_order = sorted({r.target for r in filtered})
+    y_pos = {t: float(idx) for idx, t in enumerate(target_order)}
+
     for ckpt in ("vk", "final"):
         subset = [r for r in filtered if r.checkpoint_type == ckpt]
         subset.sort(key=lambda r: r.target)
         if not subset:
             continue
+        offset = y_offset_map[ckpt]
+        seg_x: list[float | None] = []
+        seg_y: list[float | None] = []
+        for r in subset:
+            yv = y_pos[r.target] + offset
+            seg_x.extend([r.ci_low, r.ci_high, None])
+            seg_y.extend([yv, yv, None])
+        fig.add_trace(
+            go.Scatter(
+                x=seg_x,
+                y=seg_y,
+                mode="lines",
+                name=f"{label_map[ckpt]} 95% CI",
+                legendgroup=ckpt,
+                showlegend=False,
+                hoverinfo="skip",
+                line={"color": color_map[ckpt], "width": 2.5},
+            )
+        )
         fig.add_trace(
             go.Scatter(
                 x=[r.delta_obs for r in subset],
-                y=[r.target.capitalize() for r in subset],
+                y=[y_pos[r.target] + offset for r in subset],
                 mode="markers",
                 name=label_map[ckpt],
+                legendgroup=ckpt,
                 marker={"size": 10, "color": color_map[ckpt]},
-                error_x={
-                    "type": "data",
-                    "symmetric": False,
-                    "array": [r.ci_high - r.delta_obs for r in subset],
-                    "arrayminus": [r.delta_obs - r.ci_low for r in subset],
-                },
                 customdata=[
-                    (r.ci_low, r.ci_high, r.p_value_one_sided, "PASS" if r.passed else "FAIL")
+                    (
+                        r.target.capitalize(),
+                        r.ci_low,
+                        r.ci_high,
+                        r.p_value_one_sided,
+                        "PASS" if r.passed else "FAIL",
+                    )
                     for r in subset
                 ],
                 hovertemplate=(
-                    "Target: %{y}<br>"
+                    "Target: %{customdata[0]}<br>"
                     "Delta: %{x:+.4f}<br>"
-                    "95% CI: [%{customdata[0]:+.4f}, %{customdata[1]:+.4f}]<br>"
-                    "p (one-sided): %{customdata[2]:.4f}<br>"
-                    "Gate: %{customdata[3]}<extra>%{fullData.name}</extra>"
+                    "95% CI: [%{customdata[1]:+.4f}, %{customdata[2]:+.4f}]<br>"
+                    "p (one-sided): %{customdata[3]:.4f}<br>"
+                    "Gate: %{customdata[4]}<extra>%{fullData.name}</extra>"
                 ),
             )
         )
@@ -243,7 +360,12 @@ def build_bootstrap_forest_figure(
     fig.update_layout(
         title=f"Paired Subject-Level Bootstrap CI ({protocol}, {metric}, vs {reference_model})",
         xaxis_title="Delta (Candidate - Reference)",
-        yaxis_title="Target",
+        yaxis={
+            "title": "Target",
+            "tickmode": "array",
+            "tickvals": [y_pos[t] for t in target_order],
+            "ticktext": [t.capitalize() for t in target_order],
+        },
         legend_title="Checkpoint",
         height=380,
         margin={"l": 60, "r": 20, "t": 50, "b": 50},
