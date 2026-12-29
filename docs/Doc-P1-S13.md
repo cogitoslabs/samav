@@ -153,7 +153,19 @@ First-time runs download `model.safetensors` from `PCC-Lab-USI/UME-eda-foundatio
 
 **Option A — Colab CLI (`--backend colab`):**
 
+```powershell
+# PowerShell 5.1
+uv run samav embed eda deap --encoder edamame --backend colab `
+  -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache --dry-run
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+uv run samav embed eda deap --encoder edamame --backend colab `
+  -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+uv run samav embed verify deap --modality eda --encoder edamame
+```
+
 ```bash
+# bash (Linux / macOS / WSL2)
 uv run samav embed eda deap --encoder edamame --backend colab \
   -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache --dry-run
 uv run samav embed eda deap --encoder edamame --backend colab \
@@ -163,8 +175,23 @@ uv run samav embed verify deap --modality eda --encoder edamame
 
 **Option B — 1-Cell Colab Web Notebook (`--export-notebook`):**
 
+*(Replace `colab_gdrive:` with your own configured rclone `<remote>:`. Omitting `--rclone-remote` auto-selects `--output-mode download`.)*
+
+```powershell
+# PowerShell 5.1 — plan first (no writes or uploads)
+uv run samav embed eda deap --encoder edamame --backend colab --export-notebook --dry-run `
+  --rclone-remote colab_gdrive: `
+  -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Export & upload (omit --rclone-remote for browser-download mode)
+uv run samav embed eda deap --encoder edamame --backend colab --export-notebook `
+  --rclone-remote colab_gdrive: `
+  -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+```
+
 ```bash
-# Plan first (no writes or uploads)
+# bash (Linux / macOS / WSL2) — plan first (no writes or uploads)
 uv run samav embed eda deap --encoder edamame --backend colab --export-notebook --dry-run \
   --rclone-remote colab_gdrive: \
   -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
@@ -207,8 +234,26 @@ Backward-compatibility behavior for `--modality all`:
 
 Match `--eeg-encoder` and `--ppg-encoder` to your existing R1.2 `multimodal` Teacher (`luna` in `dvc.yaml`, or `reve` for controlled ablation against a `reve`-trained R1.2 Teacher).
 
+```powershell
+# PowerShell 5.1 — dry-run first (Colab example; swap --backend local|aws_spot or add --export-notebook as needed)
+uv run samav teacher train deap --mode full_multimodal --trainer torch `
+  --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend colab `
+  -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache --dry-run
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Live train + automatic post-submit 5-gate verification
+uv run samav teacher train deap --mode full_multimodal --trainer torch `
+  --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend colab `
+  -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Standalone read-only verification
+uv run samav teacher verify deap --mode full_multimodal `
+  --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame
+```
+
 ```bash
-# Dry-run first (Colab example; swap --backend local|aws_spot or add --export-notebook as needed)
+# bash (Linux / macOS / WSL2) — dry-run first (Colab example; swap --backend local|aws_spot or add --export-notebook as needed)
 uv run samav teacher train deap --mode full_multimodal --trainer torch \
   --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend colab \
   -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache --dry-run
@@ -261,16 +306,16 @@ Requires `--group ui` (`streamlit`, `plotly`). Select **11 EDA Integration** (`1
 
 | Sidebar Control | Session Key | Options / Default | Post-Switch Behavior |
 | :--- | :--- | :--- | :--- |
-| **Dataset** | `eda_int_dataset` | `["deap"]` (`"deap"`) | Part of context tuple; resets stale banner/error. |
-| **Mode** | `eda_int_mode_radio` / `eda_int_synthetic` | `Synthetic` / `Real` (`True`) | Switching updates `eda_int_n_bootstrap` (`200` for Synthetic, `2000` for Real), locks/unlocks `eda_int_skip_cloud`, and resets stale banner/error. |
-| **Step scope** | `eda_int_step_scope` | `End-to-End Local (Embed -> Norm -> Full-Multimodal Teacher -> Lift Eval)`, `1. Extract EDA Embeddings`, `2. Normalize EDA`, `3. Train Full-Multimodal Teacher`, `4. Run EDA Lift Eval` | Part of context tuple; resets stale banner/error. |
-| **EDA encoder** | `eda_int_eda_encoder` | `["mock", "edamame"]` (`"mock"`) | Part of context tuple; resets stale banner/error. |
-| **EEG encoder** | `eda_int_eeg_encoder` | `["mock", "luna", "reve"]` (`"mock"`) | Used for Teacher & downstream paths. |
-| **PPG encoder** | `eda_int_ppg_encoder` | `["mock", "normwear2"]` (`"mock"`) | Used for Teacher & downstream paths. |
-| **Trainer** | `eda_int_trainer` | `["mock", "torch"]` (`"mock"`) | Selects mock (`latent_dim=32, proj_dim=32, max_epochs=6`) vs. real Teacher config. |
-| **Backend** | `eda_int_backend` | `["local", "colab", "aws_spot"]` (`"local"`) | Changing backend resets stale banner/error and updates `eda_int_dry_run` via `default_dry_run_for_backend(backend)`. |
+| **Dataset** | `eda_int_dataset` | `["deap"]` (`"deap"`) | Part of `cur_ctx`; changing resets stale banner/error and `eda_int_dry_run` via `default_dry_run_for_backend(backend)`. |
+| **Mode** | `eda_int_mode_radio` / `eda_int_synthetic` | `Synthetic` / `Real` (`True`) | Part of `cur_ctx`; switching updates `eda_int_n_bootstrap` (`200` for Synthetic, `2000` for Real), locks/unlocks `eda_int_skip_cloud`, and resets stale banner/error and `eda_int_dry_run`. |
+| **Step scope** | `eda_int_step_scope` | `End-to-End Local (Embed -> Norm -> Full-Multimodal Teacher -> Lift Eval)`, `1. Extract EDA Embeddings`, `2. Normalize EDA`, `3. Train Full-Multimodal Teacher`, `4. Run EDA Lift Eval` | Part of `cur_ctx`; changing resets stale banner/error and `eda_int_dry_run`. |
+| **EDA encoder** | `eda_int_eda_encoder` | `["mock", "edamame"]` (`"mock"`) | Part of `cur_ctx`; changing resets stale banner/error and `eda_int_dry_run`. |
+| **EEG encoder** | `eda_int_eeg_encoder` | `["mock", "luna", "reve"]` (`"mock"`) | Used for Teacher & downstream paths (not in `cur_ctx`; changing does not clear stale banners/errors or reset `eda_int_dry_run`). |
+| **PPG encoder** | `eda_int_ppg_encoder` | `["mock", "normwear2"]` (`"mock"`) | Used for Teacher & downstream paths (not in `cur_ctx`; changing does not clear stale banners/errors or reset `eda_int_dry_run`). |
+| **Trainer** | `eda_int_trainer` | `["mock", "torch"]` (`"mock"`) | Selects mock (`latent_dim=32, proj_dim=32, max_epochs=6`) vs. real Teacher config (not in `cur_ctx`; changing does not clear stale banners/errors or reset `eda_int_dry_run`). |
+| **Backend** | `eda_int_backend` | `["local", "colab", "aws_spot"]` (`"local"`) | Part of `cur_ctx`; changing resets stale banner/error and `eda_int_dry_run` via `default_dry_run_for_backend(backend)`. |
 | **Bootstrap replicates (B)** | `eda_int_n_bootstrap` | `100`–`50000`, step `100` (`200` Synthetic / `2000` Real) | Auto-adjusted on Synthetic ↔ Real toggle. |
-| **Dry-run** | `eda_int_dry_run` | Checkbox (`False`) | Auto-updated when backend changes. |
+| **Dry-run** | `eda_int_dry_run` | Checkbox (`False`) | Reset via `default_dry_run_for_backend(backend)` whenever any `cur_ctx` item (`Dataset`, `Mode`, `Step scope`, `EDA encoder`, or `Backend`) changes. |
 | **Force recompute** | `eda_int_force` | Checkbox (`False`) | Forces recomputation ignoring valid caches/shards. |
 | **Skip cloud (MLflow/DVC)** | `eda_int_skip_cloud` | Checkbox (`True`) | Disabled & forced `True` in Synthetic or `SAMAV_SKIP_CLOUD=1`. |
 
@@ -283,16 +328,16 @@ Requires `--group ui` (`streamlit`, `plotly`). Select **11 EDA Integration** (`1
   - `EDA Window L2 Norm by Subject` box plot.
   - `EDA Per-Dimension Std vs. Floor` histogram against `min_median_dim_std`.
 - **EDA lift scorecard:** Selectors for `Protocol`, `Metric` (`auroc`, `balanced_accuracy`, `macro_f1`), and `Reference model` (defaults to `multimodal_teacher`), rendering:
-  - Marginal EDA lift KPI cards (`full_multimodal - multimodal_teacher` for `arousal`, `valence`, `stress` with 95% CI).
+  - Marginal EDA lift KPI cards (always computed for `checkpoint_type="vk"` and `reference_model="multimodal_teacher"` across `arousal`, `valence`, and `stress` with 95% CI; the `Reference model` dropdown updates only the forest plot).
   - Paired Bootstrap 95% CI Forest Plot.
   - Expandable `Paired bootstrap comparison table` and `DEAP concordance audit table`.
 - **Pages 08 & 09 selector parity:**
   - Page 08 (`08_baseline_normalization.py`): adds `"eda"` to Modality options and a conditional **`EDA encoder`** selector (`edamame`, `mock`; disabled when Modality != `"eda"`). `"all"` stays scoped to EEG + PPG.
-  - Page 09 (`09_teacher_training.py`): adds `"full_multimodal"` to Teacher variant options and a conditional **`EDA encoder`** selector (`mock`, `edamame`; disabled when variant != `"full_multimodal"`). Changing any encoder clears stale banners/errors without resetting `dry_run`.
+  - Page 09 (`09_teacher_training.py`): adds `"full_multimodal"` to Teacher variant options and a conditional **`EDA encoder`** selector (`mock`, `edamame`; disabled when variant != `"full_multimodal"`). Changing any encoder clears stale banners/errors without resetting `dry_run`. Note that selecting `full_multimodal` displays its KPIs, per-fold curves, and OOF `L_T` PCA, while the dual-checkpoint comparison bar chart (`build_comparison_rows`) still compares `multimodal`, `eeg_only`, and classical baselines only (use Page 11 for `full_multimodal` lift comparisons).
 
 ### CLI-Only Flags (Not Exposed in Workbench UI)
 
-`--export-notebook`, `--out-dir`, `--gdrive-root`, `--sync-mode`, `--rclone-remote`, `--output-mode`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`, `--strict-full`, `--skip-dvc`, `--format json`, `--emit-bundle`, `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--fail-on-gate` (`eval`), `--data-dir` / `--processed-dir` / `--splits-dir` / `--embeddings-dir` / `--normalized-dir` / `--teacher-dir` / `--config-dir`, `-o/--override`, and combining `--eda-encoder` with `norm --modality all` or `teacher --mode all`.
+`--export-notebook`, `--out-dir`, `--gdrive-root`, `--sync-mode`, `--rclone-remote`, `--output-mode`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`, `--strict-full`, `--skip-dvc`, `--format json`, `--emit-bundle`, `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--force` (`eval`), `--fail-on-gate` (`eval`), `--data-dir` / `--processed-dir` / `--splits-dir` / `--baselines-dir` / `--embeddings-dir` / `--normalized-dir` / `--teacher-dir` / `--teacher-root` / `--eval-dir` / `--config-dir`, `-o/--override`, and combining `--eda-encoder` with `norm --modality all` or `teacher --mode all`.
 
 ---
 
@@ -330,11 +375,11 @@ uv run samav eval verify deap --candidate-mode full_multimodal --format json
 | `WARN: Loaded legacy shard(s) without raw flatline counts (flatline_counted=False): [...]` | Pre-P1-S13 `eeg`/`ppg` shard metadata lacks flatline fields (EDA shards auto-recompute when `flatline_counted=False`). | Informational only for `eeg`/`ppg`; pass `--force` if you want flatline counts backfilled on legacy `eeg`/`ppg` caches. |
 | `Refusing symlink ...` (embeddings dir, shards dir, signal archive, audit file, or `SAMAV_COLAB_CACHE_RO`) | Input/output path or `$SAMAV_COLAB_CACHE_RO` parent directory is a symlink. | Replace the symlink with a real directory/file (HF Hub snapshot blobs are resolved safely inside `EdamameEncoder.load_weights()`). |
 | `Uncentered raw embeddings SHA-256 drift for eda/<enc>: live=... != norm=...` | EDA embeddings were regenerated after `samav norm run` without re-normalizing. | Re-run `uv run samav norm run deap --modality eda --eda-encoder <enc>` before training the Teacher. |
-| `In-process local extraction is disabled for 'edamame', and required extras (torch, huggingface_hub, safetensors, scipy) are missing.` | Tried to run `edamame` inside Workbench UI without `--extra gpu` (or local `edamame` is UI-blocked even with GPU extras). | Run `edamame` via CLI (`uv run samav embed eda ...`) or switch UI Backend to `colab` / `aws_spot`. |
+| `In-process local extraction is disabled for 'edamame', and required extras (torch, huggingface_hub, safetensors, scipy) are missing.` | Tried to run `edamame` inside Workbench UI without `--extra gpu` (and local `edamame` is UI-blocked even with GPU extras). | Install GPU extras (keeping any other needed groups, e.g. `uv sync --frozen --extra gpu --group dev --group ui --group mlops --group biosignal`) and run `uv run --frozen --extra gpu samav embed eda ...`, or switch UI Backend to `colab` / `aws_spot`. |
 | `End-to-end 4-step execution is blocked on remote backend '...'` | Selected `End-to-End Local` scope in Page 11 with `colab` or `aws_spot`. | Run steps 1 and 3 individually on the remote GPU backend, then run steps 2 and 4 locally. |
 | `Unsupported EDA encoder ...; expected one of ['edamame', 'mock']` | Invalid or missing `--eda-encoder` for `full_multimodal`. | Pass `--eda-encoder edamame` (real) or `--eda-encoder mock` (synthetic). |
 | `mode='full_multimodal' requires canonical modalities=('eeg', 'ppg', 'eda'), got ...` | Custom `-o teacher.modalities=...` override broke the mode-modality bijection. | Use `teacher=full_multimodal` preset or pass exact `[eeg, ppg, eda]` order. |
-| **Quiet blocking steps:** first `edamame` run or full `uv run pytest` | First `edamame` run lazily imports `torch`/`scipy` and downloads `model.safetensors`; full `uv run pytest` takes **~35 min** (`2099.52s` in latest run). | Let the download/suite complete; for fast targeted checks run `uv run pytest tests/test_eda_embeddings.py tests/test_full_multimodal_teacher.py tests/test_ui_eda_integration.py`. |
+| **Quiet blocking steps:** first `edamame` run or full `uv run pytest` | First `edamame` run lazily imports `torch`/`scipy` and downloads `model.safetensors`; full `uv run pytest` takes **~35 min** (varies by host CPU/cache; see test report for run timing). | Let the download/suite complete; for fast targeted checks run `uv run pytest tests/test_eda_embeddings.py tests/test_full_multimodal_teacher.py tests/test_ui_eda_integration.py`. |
 
 ---
 
@@ -361,10 +406,10 @@ uv run samav eval verify deap --candidate-mode full_multimodal --format json
 
 | Variable | Local | CI | Container / Remote Worker | Purpose |
 | :--- | :---: | :---: | :---: | :--- |
-| `SAMAV_SKIP_CLOUD` | Optional | Optional | Optional | Truthy (`1`, `true`, `yes`) disables MLflow/cloud tracking and locks Page 11's `Skip cloud (MLflow/DVC)` checkbox. |
-| `SAMAV_COLAB_CACHE_RO` | Not used | Not used | Colab | Read-only Google Drive cache root used by `embeddings` and `teacher/data_loader.py` (requires `all(...)` uncentered modalities for sentinel hit, with per-modality RO fallback). Ignored when `--synthetic`. |
-| `SAMAV_BUNDLE_ID` | Not used | Not used | Remote worker | Stamps `RunBundle` ID when `--emit-bundle` is passed on remote `embed`/`teacher` runs. |
-| `HF_TOKEN` | Gated EEG only | Not used | Gated EEG only | Read-only HuggingFace token validated in memory when `cfg.requires_hf_token` is `True`. **Not required** for ungated `edamame` (UME). |
+| `SAMAV_SKIP_CLOUD` | Optional | Optional | Auto-set (`1`) | Truthy (`1`, `true`, `yes`) disables MLflow/cloud tracking and locks Page 11's `Skip cloud (MLflow/DVC)` checkbox. Both `colab.py` and `aws_spot.py` unconditionally set `SAMAV_SKIP_CLOUD=1` on remote workers. |
+| `SAMAV_COLAB_CACHE_RO` | Read if set (non-synthetic) | Not used | Auto-set (Colab) | Read-only Google Drive cache root auto-set by `colab.py` and read whenever `not synthetic` in `eeg_pipeline.py` and `teacher/data_loader.py` (even locally if exported; requires `all(...)` uncentered modalities for sentinel hit, with per-modality RO fallback). Ignored when `--synthetic`. |
+| `SAMAV_BUNDLE_ID` | Not used | Not used | Auto-set (Colab / AWS Spot) | Auto-set by both `colab.py` and `aws_spot.py` (not user-set) to stamp `RunBundle` ID when `--emit-bundle` is passed on remote `embed`/`teacher` runs. |
+| `HF_TOKEN` | Gated EEG only | Not used | Gated EEG only (`aws_spot` / `--export-notebook`) | Read-only HuggingFace token validated in memory when `cfg.requires_hf_token` is `True`. `embeddings/job_spec.py` blocks `requires_hf_token=True` on Colab CLI (`--backend colab`), whereas `--export-notebook` loads `HF_TOKEN` from Colab Secrets (`userdata.get("HF_TOKEN")`). **Not required** for ungated `edamame` (UME). |
 | `SAMAV_UI_HOST` | Set by `samav ui` | Not used | Not used | Host string forwarded to the Streamlit child process by `samav ui --host`. |
 
 ### Architecture & Safety Notes
@@ -378,19 +423,19 @@ uv run samav eval verify deap --candidate-mode full_multimodal --format json
 
 ### CLI Flags & Exit Codes
 
-All commands exit **`0`** on pass, **`1`** on domain/verification error (or `{"passed": false, "errors": [...]}` with `--format json` on execution commands), and **`2`** on invalid Typer/CLI argument choices.
+All commands exit **`0`** on pass, **`1`** on domain/verification error, and **`2`** on invalid Typer/CLI argument choices. With `--format json`, `SamavError` emits `{"passed": false, "errors": [...]}` on `samav embed {eeg,ppg,eda,verify}`, `samav norm run`, and `samav teacher train`; **`samav eval run`, `samav eval verify`, `samav norm verify`, and `samav teacher verify` emit Rich text `ERROR: ...` instead of JSON on `SamavError`**.
 
 | Command | P1-S13 Key Flags | Default |
 | :--- | :--- | :--- |
 | `samav embed eda <dataset>` | `--encoder [edamame\|mock]`, `--backend [local\|colab\|aws_spot]`, `--gpu`, `--export-notebook`, `--out-dir`, `--gdrive-root`, `--sync-mode`, `--rclone-remote`, `--output-mode`, `--embed-source/--no-embed-source`, `--no-auto-disconnect`, `--synthetic`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, `--strict-full`, `--emit-bundle`, `--bundle-dvc-target`, `--reported-backend`, `--reported-profile`, `--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`, `-o/--override`, `--format [text\|json]` | `--encoder edamame`, `--backend local`, `--format text` |
 | `samav embed verify <dataset>` | `--modality [eeg\|ppg\|eda]`, `--encoder`, `--synthetic`, `--strict-full`, `--skip-dvc`, `--data-dir`, `--processed-dir`, `--embeddings-dir`, `--config-dir`, `--format [text\|json]` | `--modality eeg` (defaults encoder to `edamame` when `--modality eda`) |
-| `samav norm run <dataset>` | `--modality [eeg\|ppg\|eda\|all]`, `--eeg-encoder`, `--ppg-encoder`, `--eda-encoder`, `--synthetic`, `--strict-full`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, path overrides, `--config-dir`, `-o/--override`, `--format [text\|json]` | `--modality all` (`eeg`+`ppg` unless `--eda-encoder` passed) |
+| `samav norm run <dataset>` | `--modality [eeg\|ppg\|eda\|all]`, `--eeg-encoder`, `--ppg-encoder`, `--eda-encoder`, `--synthetic`, `--strict-full`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, path overrides, `--config-dir`, `-o/--override`, `--format [text\|json]` | `--modality all` (`eeg`+`ppg` unless `--eda-encoder` passed; `--eda-encoder` defaults to `edamame` when `--modality eda`) |
 | `samav norm verify <dataset>` | Same as `norm run` (minus `--force`, `--dry-run`, `--skip-cloud`) | `--modality all` |
-| `samav teacher train <dataset>` | `--mode [multimodal\|eeg_only\|full_multimodal\|all]`, `--trainer [torch\|mock]`, `--backend`, `--gpu`, `--export-notebook` + notebook flags, `--eeg-encoder`, `--ppg-encoder`, `--eda-encoder`, `--synthetic`, `--strict-full`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, path overrides, `--config-dir`, `-o/--override`, `--format [text\|json]` (hidden worker flags: `--emit-bundle`, `--reported-backend`, `--reported-profile`, `--bundle-dvc-target`) | `--mode multimodal`, `--trainer torch`, `--backend local` (`--mode all` includes `full_multimodal` only when `--eda-encoder` passed) |
+| `samav teacher train <dataset>` | `--mode [multimodal\|eeg_only\|full_multimodal\|all]`, `--trainer [torch\|mock]`, `--backend`, `--gpu`, `--export-notebook` + notebook flags, `--eeg-encoder`, `--ppg-encoder`, `--eda-encoder`, `--synthetic`, `--strict-full`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, path overrides, `--config-dir`, `-o/--override`, `--format [text\|json]` (hidden worker flags: `--emit-bundle`, `--reported-backend`, `--reported-profile`, `--bundle-dvc-target`) | `--mode multimodal`, `--trainer torch`, `--backend local` (`--mode all` includes `full_multimodal` only when `--eda-encoder` passed; `--eda-encoder` defaults to `edamame` when omitted for `--mode full_multimodal`) |
 | `samav teacher verify <dataset>` | `--mode [multimodal\|eeg_only\|full_multimodal\|all]`, `--eeg-encoder`, `--ppg-encoder`, `--eda-encoder`, `--synthetic`, `--strict-full`, `--skip-dvc`, path overrides, `--config-dir`, `-o/--override`, `--format [text\|json]` | `--mode multimodal` |
-| `samav eval run <dataset>` | `--candidate-mode [multimodal\|full_multimodal]`, `--synthetic`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, `--fail-on-gate`, `-o/--override`, `--format [text\|json]` (unchanged P1-S12 CLI) | `--fail-on-gate` is `False` |
-| `samav eval verify <dataset>` | `--candidate-mode [multimodal\|full_multimodal]`, `--synthetic`, `--skip-dvc`, `-o/--override`, `--format [text\|json]` (unchanged P1-S12 CLI) | Exit `0` when 4 integrity gates pass |
-| `python scripts/audit_deap_eda_polarity.py` | `--data-dir`, `--max-subject-idx`, `--dry-run`, `--format [text\|json]` | `data/processed/deap`, `22`, `text` |
+| `samav eval run <dataset>` | `--candidate-mode [multimodal\|full_multimodal]`, `--synthetic`, `--strict-full`, `--force`, `--dry-run`, `--skip-cloud`, `--skip-dvc`, `--fail-on-gate`, `--data-dir`, `--processed-dir`, `--splits-dir`, `--baselines-dir`, `--teacher-root`, `--eval-dir`, `--config-dir`, `-o/--override`, `--format [text\|json]` (unchanged P1-S12 CLI) | `--fail-on-gate` is `False` |
+| `samav eval verify <dataset>` | `--candidate-mode [multimodal\|full_multimodal]`, `--synthetic`, `--strict-full`, `--skip-dvc`, `--data-dir`, `--processed-dir`, `--splits-dir`, `--baselines-dir`, `--teacher-root`, `--eval-dir`, `--config-dir`, `-o/--override`, `--format [text\|json]` (unchanged P1-S12 CLI) | Exit `0` when 4 integrity gates pass |
+| `python scripts/audit_deap_eda_polarity.py` | `--data-dir`, `--max-subject-idx`, `--dry-run`, `--format [text\|json]` (errors emit plain stderr text, or a `ValueError` traceback on malformed `.npz`, even with `--format json`) | `data/processed/deap`, `22`, `text` |
 
 *(Note: `--format text|json` was also added to `samav embed eeg` and `samav embed ppg` for parity.)*
 
@@ -433,7 +478,8 @@ See [`.sdlc/test_results/P1-S13.md`](../.sdlc/test_results/P1-S13.md) for the fu
   - `tests/fixtures/edamame_golden_output.json`
   - `tests/test_eda_embeddings.py`, `tests/test_full_multimodal_teacher.py`, `tests/test_ui_eda_integration.py`
   - `tests/test_boundaries.py`, `tests/test_teacher_pipeline.py`, `tests/test_ui_eval.py`, `tests/test_ui_teacher.py`
-- **Specs, Logs & Project Tracking:**
+- **Docs, Specs, Logs & Project Tracking:**
+  - `docs/Doc-P1-S13.md`
   - `.guidelines/changes.md`, `.specs/Solution Specificaiton.md`, `.specs/current-feature.md`, `.specs/features/FS/FS-P1-S13.md`, `.specs/features/TS/TS-P1-S13.md`, `.specs/features/backlog/P1-S13.md`
   - `.sdlc/spec_review/P1-S13.md`, `.sdlc/design_review/P1-S13.md`, `.sdlc/build_review/P1-S13.md`, `.sdlc/test_results/P1-S13.md`, `.sdlc/state/P1-S13/state.json`, `.sdlc/logs/P1-S13/*`
 

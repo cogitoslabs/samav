@@ -1,0 +1,24 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S13"
+
+--- OUTPUT ---
+Completed the documentation review for **P1-S13** and wrote all findings to [P1-S13.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S13.md).
+
+**Final Verdict:** **Needs changes** (`0` `high`, `5` `med`, `5` `low`).
+
+### Summary of Medium Issues
+- **DOC-1 (`med`):** [Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md#L239-L250) states `eda_int_dry_run` only resets when `backend` changes, whereas [11_eda_integration.py](file:///E:/dev/samav/src/samav/ui/pages/11_eda_integration.py#L139-L145) resets it on any change to `(dataset, synthetic, step_scope, eda_encoder, backend)` and omits `eeg_encoder`/`ppg_encoder`/`trainer` from the stale-banner reset tuple.
+- **DOC-2 (`med`):** Environment Variables table ([Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md#L316-L322)) lists `SAMAV_SKIP_CLOUD` as optional on remote workers and omits auto-injection details for `SAMAV_BUNDLE_ID`, `SAMAV_COLAB_CACHE_RO`, and `HF_TOKEN` Colab CLI vs. Colab Secrets behavior.
+- **DOC-3 (`med`):** Missing-extras Troubleshooting row ([Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md#L275)) omits the `--extra gpu` install/run prerequisite before `uv run samav embed eda ...`.
+- **DOC-4 (`med`):** Workflows 3 (Options A & B) and 5 use bash-only `\` line continuations without PowerShell 5.1 variants ([Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md#L145-L160)).
+- **DOC-5 (`med`):** `--format json` error-envelope statement ([Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md#L336)) does not hold for `samav eval run` (or `eval`/`norm`/`teacher verify`), and the `eval run/verify` CLI rows omit `--strict-full`, `--force` (`eval run`), and path/config overrides.
+
+### Low Issues
+- **DOC-6:** Clarify Page 11 Marginal EDA lift KPI cards are hardcoded to `checkpoint_type="vk"` and `reference_model="multimodal_teacher"`.
+- **DOC-7:** Drop inline transient wall-clock pytest duration (`2099.52s`) in Troubleshooting.
+- **DOC-8:** Add `docs/Doc-P1-S13.md` itself to the `Changed Files` list.
+- **DOC-9:** Note that Page 09's comparison bar chart (`build_comparison_rows`) does not include a `full_multimodal` bar series.
+- **DOC-10:** Minor clarifications on `colab_gdrive:` placeholder, default `--eda-encoder edamame` on `norm run`/`teacher train`, and plain-text errors in `scripts/audit_deap_eda_polarity.py`.
+
+Next step: run `/feature doc-rework P1-S13` to address these comments.
+
+STATUS: EXIT 0 (171.4s)

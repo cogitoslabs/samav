@@ -1,0 +1,20 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S13"
+
+--- OUTPUT ---
+Completed doc rework for **P1-S13** across [`docs/Doc-P1-S13.md`](file:///E:/dev/samav/docs/Doc-P1-S13.md) and updated all `10` rows (`DOC-1`–`DOC-10`) in [`.sdlc/doc_review/P1-S13.md`](file:///E:/dev/samav/.sdlc/doc_review/P1-S13.md) to `acceptance status: accepted` (leaving `action status: open` for verification).
+
+### Summary of Fixes
+- **`DOC-1`:** Corrected Page 11 sidebar context-tuple (`cur_ctx = (dataset, synthetic, step_scope, eda_encoder, backend)`) and `eda_int_dry_run` reset behavior; noted that `EEG encoder`, `PPG encoder`, and `Trainer` are outside `cur_ctx`.
+- **`DOC-2`:** Updated the Environment Variables table to reflect unconditional `SAMAV_SKIP_CLOUD=1` and auto-injected `SAMAV_BUNDLE_ID` on `colab.py`/`aws_spot.py`, `SAMAV_COLAB_CACHE_RO` read behavior whenever `not synthetic` (even locally if exported), and `HF_TOKEN` blocking on Colab CLI vs. Colab Secrets loading in `--export-notebook`.
+- **`DOC-3`:** Added the `--extra gpu` install/run prerequisite (`uv sync --frozen --extra gpu ...` and `uv run --frozen --extra gpu samav embed eda ...`) to the missing-extras troubleshooting row.
+- **`DOC-4`:** Added Windows PowerShell 5.1 (`` ` `` continuation) equivalents alongside bash blocks in Workflow 3 (Options A & B) and Workflow 5.
+- **`DOC-5`:** Clarified which commands emit `{"passed": false, "errors": [...]}` vs. Rich text `ERROR: ...` on `SamavError` with `--format json`; added missing `samav eval run`/`verify` flags (`--strict-full`, `--force`, `--data-dir`, `--processed-dir`, `--splits-dir`, `--baselines-dir`, `--teacher-root`, `--eval-dir`, `--config-dir`) and updated `CLI-Only Flags`.
+- **`DOC-6`:** Noted that Page 11 marginal EDA lift KPI cards are hardcoded to `checkpoint_type="vk"` and `reference_model="multimodal_teacher"` (the dropdown updates only the forest plot).
+- **`DOC-7`:** Generalized the inline pytest duration to `~35 min (varies by host CPU/cache; see test report for run timing)`.
+- **`DOC-8`:** Added `docs/Doc-P1-S13.md` to `Changed Files` so the list matches all `69` changed files (`53` non-log + `16` logs).
+- **`DOC-9`:** Noted that Page 09's comparison bar chart (`build_comparison_rows`) still compares `multimodal`, `eeg_only`, and classical baselines only when `full_multimodal` is selected.
+- **`DOC-10`:** Noted `colab_gdrive:` is a placeholder (omitting `--rclone-remote` auto-selects `--output-mode download`), documented `--eda-encoder` defaulting to `edamame` on `samav norm run` (`--modality eda`) and `samav teacher train` (`--mode full_multimodal`), and noted plain stderr / traceback error output on `scripts/audit_deap_eda_polarity.py`.
+
+All table columns and `DOC-*` IDs are intact. No `scripts/` changes were needed (no manual-lookup gaps flagged).
+
+STATUS: EXIT 0 (101.8s)
