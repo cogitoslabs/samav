@@ -1,0 +1,22 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-rework-verify P1-S13"
+
+--- OUTPUT ---
+Verified rework commit `adef22c` against [P1-S13.md](file:///E:/dev/samav/.sdlc/build_review/P1-S13.md) (`git diff 96ba982..adef22c`) and updated all `action status` cells (columns and `B-*` IDs preserved):
+
+- **B-1 (`closed`)**: [eda_edamame.py](file:///E:/dev/samav/src/samav/embeddings/eda_edamame.py#L68-L103) resolves symlinked HF Hub snapshots via `resolve(strict=True)` and `is_file()`, hashes the resolved regular file with strict `compute_file_sha256()`, and loads `str(resolved_weights_path)`. Symlinked-snapshot test added in [test_eda_embeddings.py](file:///E:/dev/samav/tests/test_eda_embeddings.py#L874-L910).
+- **B-2 (`closed`)**: [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L333-L930) returns `(exit_code, payload)` from `_submit_remote_teacher`, `_run_local_teacher`, and `_train_single_mode`, embeds `verification` on post-submit verify, and emits one JSON document (`payloads` array on `--mode all`). Confirmed live: `uv run samav teacher train deap --mode all --dry-run --format json --synthetic --eeg-encoder mock --ppg-encoder mock --eda-encoder mock` exits `0` and parses cleanly as `['multimodal', 'eeg_only', 'full_multimodal']`; post-submit verify failure covered in [test_full_multimodal_teacher.py](file:///E:/dev/samav/tests/test_full_multimodal_teacher.py#L737-L821).
+- **B-3 (`closed`)**: [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py#L779-L785) now checks `_check_not_symlink` on `dirs.embeddings_ro_root / modality` before `encoder_name` and `window_embeddings.parquet`. [test_full_multimodal_teacher.py](file:///E:/dev/samav/tests/test_full_multimodal_teacher.py#L354-L419) executes `run_teacher_pipeline(..., trainer="mock")` and `verify_teacher()` on the split-tree RO workspace and asserts parent-modality symlink rejection.
+- **B-4 (`closed`)**: [08_baseline_normalization.py](file:///E:/dev/samav/src/samav/ui/pages/08_baseline_normalization.py#L238-L244) and [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py#L98-L132) disable the `EDA encoder` selector when not applicable with explanatory help text; Page 9 `cur_context` now includes encoder/trainer keys (only resetting `teacher_dry_run` when `backend` changes), verified in [test_ui_teacher.py](file:///E:/dev/samav/tests/test_ui_teacher.py#L352-L360).
+- **B-5 (`closed`)**: [11_eda_integration.py](file:///E:/dev/samav/src/samav/ui/pages/11_eda_integration.py#L133-L248) removes `value=` from `eda_int_n_bootstrap` (syncing via `eda_int_prev_synthetic`, tested in [test_ui_eda_integration.py](file:///E:/dev/samav/tests/test_ui_eda_integration.py#L190-L194)), passes `eda_encoder=eda_encoder` to `check_local_torch_availability()`, tracks `eda_int_last_banner_ok` (`st.success` vs. `st.error`), and extracts PCA/step helpers into [eda_helpers.py](file:///E:/dev/samav/src/samav/ui/eda_helpers.py#L405-L601) (`706 -> 574` lines).
+- **B-6 (`closed`)**: [audit_deap_eda_polarity.py](file:///E:/dev/samav/scripts/audit_deap_eda_polarity.py#L17-L165) enforces `_MAX_NPZ_BYTES` (`200 MiB`), rejects empty/non-finite `eda` and `diffs`, and excludes `bool` in numeric formatting checks.
+- **B-7 (`closed`)**: [test_eda_embeddings.py](file:///E:/dev/samav/tests/test_eda_embeddings.py#L531-L871) adds the wrong-dtype rejection test for `load_safetensors_backbone`, corrects the synthetic polarity comment with explicit asymmetric-SCR tests covering both `resistance_inverted` and `conductance_upward`, and asserts `abs(raw_first_mean) > 1e-6` before Geneva negation checks. (`tests/test_ui_eval.py` remains a commit/PR-note item.)
+
+**Notes:**
+- Retest log [08b_retest_1.log](file:///E:/dev/samav/.sdlc/logs/P1-S13/08b_retest_1.log) reports `ruff check .` passed, `mypy` passed (`181` files), and `pytest` `379 passed, 5 skipped`.
+- This Windows host lacks symlink privileges (`WinError 1314`), so the symlink assertions in `B-1` (`pytest.skip`) and `B-3` (`except OSError: pass`) will execute on Linux CI.
+
+**Counts:** `7 closed`, `0 open`.
+
+Fixes verified
+
+STATUS: EXIT 0 (103.9s)
