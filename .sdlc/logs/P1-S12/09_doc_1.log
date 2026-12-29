@@ -1,0 +1,13 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S12"
+
+--- OUTPUT ---
+Created task-first user documentation for **P1-S12** in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L16) (`Status: Docs Completed`, `Date: 2026-12-29`).
+
+### What Was Verified & Documented
+- **Source-verified contracts & flags:** CLI options/exit codes (`0`/`1`/`2`) verified against live `uv run samav eval --help`, `run --help`, and `verify --help` plus [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py), schemas/configs ([schema.py](file:///E:/dev/samav/src/samav/config/schema.py), `configs/eval/{default,fast_ci,full_multimodal}.yaml`, `MAX_RUN_PARAMS = 384`), error/warning strings quoted verbatim from `src/samav/eval/`, and exact Page 10 (`eval_*`) UI controls and states from [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py) and [eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py).
+- **Task-first layout & cross-platform commands:** Overview/glossary and config-preset comparison table, non-auto-set prerequisites, combined `uv sync --frozen --group ui --group mlops` commands with WSL2 venv isolation, paired PowerShell 5.1 (`$LASTEXITCODE`, no `&&`) and POSIX `bash` workflows leading with `--dry-run`, split blocking MLflow tunnel (`Terminal 1` / `Terminal 2`), DVC (`eval_deap_r1_2`), Page 10 UI guide, day-2/troubleshooting table (noting quiet CPU runtimes), architecture/env/MLflow/changed-files appendix, and standalone limitations section.
+- **Test report linked:** References [P1-S12.md](file:///E:/dev/samav/.sdlc/test_results/P1-S12.md) (`17/17` checks passing; full suite `363 passed, 4 skipped, 1 warning`) and accurately distinguishes `verify_passed=True` from the current real DEAP empirical Gate 1 verdict (`gate1_overall_passed=False`, `0/24` bootstrap, `0/6` concordance).
+
+> Note: `src/samav/ui/pages/09_teacher_training.py`, `src/samav/embeddings/_normwear2_backbone.py`, and `tests/test_ui_teacher.py` appeared in `git diff --name-only 8af1f84..HEAD` and are listed cleanly under minor compatibility/formatting fixes in the appendix.
+
+STATUS: EXIT 0 (154.7s)
