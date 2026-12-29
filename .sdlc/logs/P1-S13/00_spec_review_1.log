@@ -1,0 +1,59 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S13"
+
+--- OUTPUT ---
+Completed `spec-review` for **`P1-S13` (Frozen EDA Foundation Model Integration)**:
+
+- **Revised Functional Spec:** [FS-P1-S13.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S13.md) (`v0.2`; raw [P1-S13.md](file:///E:/dev/samav/.specs/features/backlog/P1-S13.md) left untouched)
+- **Spec Review Log:** [P1-S13.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S13.md) (`11` items: `9` `spec revised`, `2` `decision deferred to human`)
+- **Final Verdict:** **`Paused — human review and approval required`**
+
+---
+
+### 1. Decisions Deferred to Human (`SPEC-1` & `SPEC-2` — Pipeline Paused)
+
+Per SDLC workflow rules, two scientific/product contentions uncovered against live HuggingFace model weights and live DEAP/Teacher artifacts were recorded in [FS-P1-S13.md §0](file:///E:/dev/samav/.specs/features/FS/FS-P1-S13.md#L48-L115) for your decision:
+
+1. **`SPEC-1` (`high` — Upstream `EDAMAME` / `UME` 3-Channel Input Contract, DEAP Geneva `s01–s22` Skin-Resistance Polarity, & Segment Length):**
+   - **Findings:**
+     - **EDAMAME** is USI Lugano's pretraining archive; the released EDA foundation model is **UME** (`PCC-Lab-USI/UME-eda-foundation-model`, MIT license, ungated, SHA `6ee5a174525487ef8824b35d250f93bd923c74b2`, `model.safetensors`, $D=64$ @ $4\text{ Hz}$), whose `stem_conv.weight` (`[64, 3, 3]`) requires **3 ordered channels** `(mixed, phasic, tonic)` rather than 1 channel.
+     - Empirical audit of all 32 live `data/processed/deap/signals/s01..s32.npz` files shows Geneva subjects **`s01`–`s22`** (`68.75%` of DEAP) store mean-centered **skin resistance in Ohms** (downward negative SCR spikes; derivative skewness `-3.4` to `-6.1`), whereas Twente **`s23`–`s32`** store **skin conductance in nS** (upward positive SCR spikes; skewness `+0.005` to `+0.89`), while `UME` was pretrained on wearable skin conductance ($\mu\text{S}$, upward SCR spikes).
+     - `EfficientNetContrastive` ends in `AdaptiveAvgPool1d(1)`, natively pooling DEAP's $30\text{ s}$ (`120`-sample) windows and $3\text{ s}$ (`12`-sample) baselines without $50\%$ zero-padding dilution to `seq_len = 240`.
+   - **Options:**
+     - **Option 1A *(Recommended)*:** Keep alias `encoder_name="edamame"` $\rightarrow$ `PCC-Lab-USI/UME-eda-foundation-model` @ $4\text{ Hz}$; enable configurable `eda_deap_invert_geneva_resistance: true` (negating `-x` on `s01–s22` on the fly without altering `P1-S03` `.npz` files); apply flatline-safe z-scoring (`zscore_eps=1e-6`) followed by amplitude-preserving order-2 Butterworth low-pass SOS split at `0.05 Hz` (`tonic = lowpass(z)`, `phasic = z - tonic`, with `< 20 s` short-baseline mean-subtraction fallback); and run unpadded `AdaptiveAvgPool1d(1)`.
+     - **Option 1B:** Same as 1A, but `eda_deap_invert_geneva_resistance: false` (leave `s01–s22` resistance polarity un-inverted).
+     - **Option 1C:** Independently z-score all 3 `(mixed, phasic, tonic)` channels and edge/reflect-pad `T < 240` to `240`.
+
+2. **`SPEC-2` (`high` — `P1-S13` EDA Lift Role vs. Strict 36-Slice Gate 1 Roll-Up & `dvc.yaml` `luna` vs. Live `reve` Alignment):**
+   - **Findings:**
+     - Live [full_multimodal.yaml](file:///E:/dev/samav/configs/eval/full_multimodal.yaml) sets `reference_teacher_modes: [eeg_only, multimodal]`, meaning zero-edit `src/samav/eval/` requires `full_multimodal` to achieve `ci_low > 0.0` over `multimodal` on **both** `valence` and `arousal` (`36/36` slices) for `gate1_overall_passed == True`—even though EDA is physiologically an autonomic **arousal** signal that may be neutral on valence.
+     - Live `data/teacher/deap/{multimodal,eeg_only}/teacher_audit.json` on disk used `eeg_encoder="reve"`, whereas [dvc.yaml](file:///E:/dev/samav/dvc.yaml) uses `luna` (`P1-S12` rejects mixed encoders via `_validate_controlled_ablation_parity()`).
+   - **Options:**
+     - **Option 2A *(Recommended)*:** Keep zero edits to `src/samav/eval/`; gate `P1-S13` DoD on 4-gate integrity/provenance/recomputation `report.passed == True` (`--fail-on-gate` default `False`) to quantify marginal EDA lift while deferring the final `@champion` (`full_multimodal` vs. `multimodal`) freeze rule to **`P1-S17`**; keep `--eeg-encoder luna` in `dvc.yaml` for DAG consistency while documenting `--eeg-encoder reve` for the current local `reve` Teacher artifacts.
+     - **Option 2B:** Same evaluation rule as 2A, plus switch `dvc.yaml` normalization/teacher stages from `luna` to `reve`.
+     - **Option 2C:** Add `gating_reference_teacher_modes` to `EvalConfig` (requires a minor edit to `src/samav/eval/`).
+
+---
+
+### 2. Concrete Technical & Contract Revisions Applied (`SPEC-3` – `SPEC-11`)
+
+- **`SPEC-3` (`high`):** Pinned `PCC-Lab-USI/UME-eda-foundation-model` (`6ee5a174525487ef8824b35d250f93bd923c74b2`, `model.safetensors`, $D=64$) via an audited pure-PyTorch `_edamame_backbone.py` (avoiding `ume-eda` dependency bloat and `.ckpt` / `trust_remote_code` risks).
+- **`SPEC-4` (`high`):** Fixed flatline zero-vector contradiction against `verifier.py` Gate 4 (`min_l2 > 1e-6`), added shard-persisted `flatline_window_count` / `flatline_baseline_count` + `max_flatline_ratio` (`0.50`) with defaults preserving `P1-S08`/`P1-S09` JSON and `encoder_config_hash` bit-identity.
+- **`SPEC-5` (`high`):** Delegated `eda_pipeline.py` to `_run_embedding_pipeline()` with dynamic `channel_modalities == "eda"` selection and fixed `run_bundle.json` location (`data/compute/runs/<bundle_id>/run_bundle.json`, not inside DVC-tracked `embeddings_dir`).
+- **`SPEC-6` (`high`):** Wired `TeacherMode="full_multimodal"` / `"full_multimodal_teacher"`, uncentered EDA remote staging (`normalized` + `embeddings` in `teacher/job_spec.py`), and preserved R1.2 `--modality all` / `--mode all` behavior when `--eda-encoder` is omitted so existing `dvc.yaml` and `test_normalization.py` / `test_teacher_pipeline.py` suites never regress.
+- **`SPEC-7` (`high`):** Corrected `P1-S12` filenames from `bootstrap_ci.parquet` / `gate1_eval_report.json` to live `bootstrap_comparisons.parquet` (`162` rows), `concordance_audit.parquet` (`126` rows), and `eval_audit.json`.
+- **`SPEC-8` (`med`):** Added disjoint `--skip-cloud --skip-dvc` DVC stages (`embed_eda_edamame`, `normalize_deap_eda`, `train_teacher_deap_full_multimodal` with raw EDA embeddings dep, and `eval_deap_r1_3`) and verified MLflow param headroom (`270 + 11 + 8 = 289 <= 384`).
+- **`SPEC-9`–`SPEC-11` (`med`/`low`):** Locked CLI flag parity (`--export-notebook`, `--format text|json`, `verify --modality eda`), hermetic CI remote dry-runs, AST/subprocess `torch`/`scipy`-free isolation, and Page 11 `mock`-only local UI safety + `lstat()` caching + missing-vs-corrupt banners.
+
+---
+
+### 3. Candidate Enhancements for `Solution Specificaiton.md` (Untouched — Logged for Approval)
+
+Logged in [P1-S13.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S13.md#L25-L45) without modifying [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md):
+1. Clarify **UME** (`PCC-Lab-USI/UME-eda-foundation-model`, trained on the **EDAMAME** archive; config alias `edamame`) in §2.2, §5, and §9.
+2. Document DEAP's site-specific GSR polarity split (`s01–s22` Geneva Ohms resistance vs. `s23–s32` Twente nS conductance) in §3.1–§3.2.
+3. Codify the locked `P1-S12` Gate 1 statistical rules (`AUROC`, trained `(valence, arousal)` heads, dual `(vk, final)` checkpoints, target-mean `balanced_accuracy` concordance $> 5\text{ pp}$) and `R1.3` marginal EDA lift policy in §6.1 & §7.
+4. Sync §2.1 & §5 with the 3-backend hybrid GPU compute layer (`local`, `colab` CLI / 1-cell Colab Web `.ipynb` + `rclone`, `aws_spot`), 40-char SHA `.safetensors`-only pure-PyTorch backbones, and the 11-page **SAMAV Workbench**.
+
+Please let me know your decisions on **`SPEC-1`** and **`SPEC-2`** (and whether you want any of the candidate Solution Spec updates applied).
+
+STATUS: EXIT 0 (1148.7s)

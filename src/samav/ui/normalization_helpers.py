@@ -36,7 +36,7 @@ from samav.ui.eeg_embeddings_helpers import (
     stat_token as stat_token,
 )
 
-ModalityOption = Literal["eeg", "ppg", "all"]
+ModalityOption = Literal["eeg", "ppg", "eda", "all"]
 PcaColorOption = Literal["subject_id", "quadrant", "arousal_bin", "valence_bin"]
 
 
@@ -68,6 +68,7 @@ def format_norm_cli_command(
     modality: ModalityOption,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
     synthetic: bool,
     force: bool = False,
     skip_cloud: bool = False,
@@ -83,6 +84,8 @@ def format_norm_cli_command(
         "--ppg-encoder",
         ppg_encoder,
     ]
+    if eda_encoder is not None:
+        parts.extend(["--eda-encoder", eda_encoder])
     if synthetic:
         parts.append("--synthetic")
     if force:
@@ -103,11 +106,13 @@ def format_norm_empty_state_message(
     mode = "synthetic" if synthetic else "real"
     eeg_enc: EncoderName = encoder if modality == "eeg" else ("mock" if synthetic else "luna")
     ppg_enc: EncoderName = encoder if modality == "ppg" else ("mock" if synthetic else "normwear2")
+    eda_enc: EncoderName | None = encoder if modality == "eda" else None
     cli_cmd = format_norm_cli_command(
         dataset=dataset,
         modality=modality,
         eeg_encoder=eeg_enc,
         ppg_encoder=ppg_enc,
+        eda_encoder=eda_enc,
         synthetic=synthetic,
         skip_cloud=True,
     )

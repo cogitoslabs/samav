@@ -1,0 +1,24 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S13"
+
+--- OUTPUT ---
+Design rework for P1-S13 is verified. All 9 review items (D-1 to D-9) now show `closed` in [P1-S13.md](file:///E:/dev/samav/.sdlc/design_review/P1-S13.md), and none are open. I checked each fix against [TS-P1-S13.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S13.md). I only read the spec text; I didn't build or run any tests.
+
+The TS is untracked, so there was no `git diff` to inspect. I judged the fixes from the current text instead.
+
+| ID | How the TS now addresses it |
+| :--- | :--- |
+| D-1 | `report.passed` is defined as artifact and integrity checks only. The scientific lift gate is not asserted in CI. |
+| D-2 | The UME numerical parity check is a mandatory build gate, with a golden fixture at `tests/fixtures/edamame_golden_output.json`. |
+| D-3 | `ShardCheckpointMeta` gets a `flatline_counted` flag, and the flatline error is EDA-only. The legacy-shard regression test is listed. |
+| D-4 | `max_flatline_ratio` now bounds the baseline flatline ratio as well as the window ratio. |
+| D-5 | The 120-sample edge limitation is documented, and a ramp/step edge-error test is added. |
+| D-6 | A new `scripts/audit_deap_eda_polarity.py` supports `--dry-run` and `--format json`. |
+| D-7 | The encoder field equalities are written out, with a mismatch-rejection test. |
+| D-8 | The spec adds `weights_sha256` and a key/shape/dtype check on the weights. |
+| D-9 | `dvc.yaml` `deps` are specified, and `eval_deap_r1_3` mirrors `eval_deap_r1_2`. |
+
+Verdict: **Design verified — ready for build** (9 closed, 0 open).
+
+I also appended a verification summary to the end of the review file. The next step is `/feature build P1-S13`.
+
+STATUS: EXIT 0 (40.9s)

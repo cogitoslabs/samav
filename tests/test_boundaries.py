@@ -466,6 +466,8 @@ def test_layer_dag_isolation_ast() -> None:
         src_root / "embeddings" / "eeg_pipeline.py",
         src_root / "embeddings" / "ppg_mock.py",
         src_root / "embeddings" / "ppg_pipeline.py",
+        src_root / "embeddings" / "eda_mock.py",
+        src_root / "embeddings" / "eda_pipeline.py",
         src_root / "embeddings" / "verifier.py",
     ):
         mods = _extract_imported_modules(torch_free_emb)
@@ -473,6 +475,29 @@ def test_layer_dag_isolation_ast() -> None:
             assert not _has_prefix(mods, forbidden), (
                 f"{torch_free_emb} must remain torch-free (found {forbidden})"
             )
+
+    # Verify lazy-import GPU adapters have zero top-level [gpu] imports.
+    for lazy_file in (
+        src_root / "embeddings" / "eda_edamame.py",
+        src_root / "embeddings" / "_adapter_utils.py",
+    ):
+        tree = ast.parse(lazy_file.read_text(encoding="utf-8"), filename=str(lazy_file))
+        for stmt in tree.body:
+            top_mods: set[str] = set()
+            if isinstance(stmt, ast.Import):
+                top_mods.update(alias.name for alias in stmt.names)
+            elif isinstance(stmt, ast.ImportFrom) and stmt.module:
+                top_mods.add(stmt.module)
+            for forbidden in (
+                "torch",
+                "scipy",
+                "safetensors",
+                "huggingface_hub",
+                "samav.embeddings._edamame_backbone",
+            ):
+                assert not _has_prefix(top_mods, forbidden), (
+                    f"{lazy_file} must lazy-import {forbidden} inside functions/methods"
+                )
 
     norm_schemas_mods = _extract_imported_modules(src_root / "normalization" / "schemas.py")
     for forbidden in (
@@ -910,7 +935,9 @@ def test_runtime_import_isolation_subprocesses() -> None:
                 "import sys, samav.embeddings.base, samav.embeddings._shards, "
                 "samav.embeddings.job_spec, samav.embeddings.eeg_mock, "
                 "samav.embeddings.eeg_pipeline, samav.embeddings.ppg_mock, "
-                "samav.embeddings.ppg_pipeline, samav.embeddings.verifier; "
+                "samav.embeddings.ppg_pipeline, samav.embeddings.eda_mock, "
+                "samav.embeddings.eda_pipeline, samav.embeddings.eda_edamame, "
+                "samav.embeddings.verifier; "
                 "assert 'torch' not in sys.modules; "
                 "assert 'braindecode' not in sys.modules; "
                 "assert 'huggingface_hub' not in sys.modules; "
@@ -1031,3 +1058,22 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert eval_probe.returncode == 0, eval_probe.stderr
+
+    ui_eda_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.ui.eda_helpers; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'safetensors' not in sys.modules; "
+                "assert 'huggingface_hub' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ui_eda_probe.returncode == 0, ui_eda_probe.stderr

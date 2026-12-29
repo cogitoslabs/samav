@@ -2,6 +2,7 @@
 
 import logging
 import os
+import re
 import time
 import uuid
 from pathlib import Path
@@ -62,6 +63,37 @@ from samav.utils.provenance import get_git_sha, hash_config, is_git_dirty
 logger = logging.getLogger(__name__)
 
 _COLAB_CACHE_ENV_VAR: Final[str] = "SAMAV_COLAB_CACHE_RO"
+_DEAP_SUBJECT_INDEX_RE: Final[re.Pattern[str]] = re.compile(r"^s(\d+)$")
+
+
+def _should_invert_deap_geneva_eda(
+    *,
+    subject_id: str,
+    dataset_cfg: DatasetConfig,
+    embeddings_cfg: EmbeddingsConfig,
+    is_synthetic: bool,
+) -> bool:
+    """Return True iff real DEAP Geneva resistance channel should be negated to conductance."""
+    if (
+        embeddings_cfg.modality != "eda"
+        or not embeddings_cfg.eda_deap_invert_geneva_resistance
+        or dataset_cfg.name != "deap"
+        or is_synthetic
+    ):
+        return False
+    match = _DEAP_SUBJECT_INDEX_RE.fullmatch(subject_id)
+    if match is None:
+        return False
+    subject_idx = int(match.group(1))
+    return 1 <= subject_idx <= embeddings_cfg.eda_deap_geneva_max_subject_idx
+
+
+def _count_raw_flatlines(batch: NDArray[np.float32], *, zscore_eps: float) -> int:
+    """Count segments where every channel has float64 std <= zscore_eps pre-preprocessing."""
+    if batch.size == 0:
+        return 0
+    stds = np.std(batch.astype(np.float64, copy=False), axis=-1)
+    return int(np.sum(np.all(stds <= zscore_eps, axis=-1)))
 
 
 class EegEmbeddingRequest(BaseModel):
@@ -277,7 +309,8 @@ def _extract_subject_shards(
     encoder: SignalEncoder,
     encoder_config_hash: str,
     manifest_sha256: str,
-) -> tuple[pa.Table, pa.Table]:
+    is_synthetic: bool,
+) -> tuple[pa.Table, pa.Table, ShardCheckpointMeta]:
     rel_paths = {str(r["signal_path"]) for r in subj_rows}
     if len(rel_paths) != 1:
         msg = f"Expected single signal_path for subject {subject_id}, got {sorted(rel_paths)}"
@@ -288,6 +321,13 @@ def _extract_subject_shards(
         signal_relpath=signal_relpath,
         embeddings_cfg=embeddings_cfg,
     )
+    if _should_invert_deap_geneva_eda(
+        subject_id=subject_id,
+        dataset_cfg=dataset_cfg,
+        embeddings_cfg=embeddings_cfg,
+        is_synthetic=is_synthetic,
+    ):
+        signal_arr = np.ascontiguousarray(-signal_arr, dtype=np.float32)
     n_trials, _n_ch, n_samples = signal_arr.shape
 
     ordered_rows = sorted(subj_rows, key=lambda r: int(r["window_id"]))
@@ -330,6 +370,7 @@ def _extract_subject_shards(
         raise EmbeddingError(msg)
 
     window_batch = np.ascontiguousarray(np.stack(window_slices, axis=0), dtype=np.float32)
+    win_flatlines = _count_raw_flatlines(window_batch, zscore_eps=embeddings_cfg.zscore_eps)
     win_emb = _encode_segments_in_batches(
         window_batch,
         encoder=encoder,
@@ -344,6 +385,7 @@ def _extract_subject_shards(
         signal_arr[t_idx, :, 0 : baseline_by_trial[t_idx]] for t_idx in sorted_trials
     ]
     baseline_batch = np.ascontiguousarray(np.stack(baseline_slices, axis=0), dtype=np.float32)
+    base_flatlines = _count_raw_flatlines(baseline_batch, zscore_eps=embeddings_cfg.zscore_eps)
     base_emb = _encode_segments_in_batches(
         baseline_batch,
         encoder=encoder,
@@ -369,10 +411,13 @@ def _extract_subject_shards(
         embedding_dim=embeddings_cfg.embedding_dim,
         window_count=len(ordered_rows),
         baseline_count=len(base_keys),
+        flatline_window_count=win_flatlines,
+        flatline_baseline_count=base_flatlines,
+        flatline_counted=True,
         generated_at_utc=utc_now_iso(),
     )
     atomic_write_json(meta_path, meta)
-    return win_table, base_table
+    return win_table, base_table, meta
 
 
 def _emit_mlflow_tracking(
@@ -432,6 +477,10 @@ def _emit_mlflow_tracking(
                         report.baseline_window_centroid_cosine_mean
                     ),
                     "baseline_window_norm_ratio_mean": report.baseline_window_norm_ratio_mean,
+                    "flatline_window_count": float(report.flatline_window_count),
+                    "flatline_baseline_count": float(report.flatline_baseline_count),
+                    "flatline_ratio": report.flatline_ratio,
+                    "flatline_baseline_ratio": report.flatline_baseline_ratio,
                     "computed_subjects": float(report.computed_subjects),
                     "skipped_subjects": float(report.skipped_subjects),
                 }
@@ -499,6 +548,10 @@ def _emit_run_bundle_file(
             "baseline_median_dim_std": report.baseline_median_dim_std,
             "baseline_window_centroid_cosine_mean": report.baseline_window_centroid_cosine_mean,
             "baseline_window_norm_ratio_mean": report.baseline_window_norm_ratio_mean,
+            "flatline_window_count": float(report.flatline_window_count),
+            "flatline_baseline_count": float(report.flatline_baseline_count),
+            "flatline_ratio": report.flatline_ratio,
+            "flatline_baseline_ratio": report.flatline_baseline_ratio,
             "computed_subjects": float(report.computed_subjects),
             "skipped_subjects": float(report.skipped_subjects),
         },
@@ -586,6 +639,9 @@ def _run_embedding_pipeline(
         weights_loaded = False
         computed_subjects = 0
         skipped_subjects = 0
+        total_flatline_windows = 0
+        total_flatline_baselines = 0
+        legacy_uncounted_shards: list[str] = []
         win_tables: list[pa.Table] = []
         base_tables: list[pa.Table] = []
 
@@ -608,6 +664,11 @@ def _run_embedding_pipeline(
                 if cached is not None:
                     win_tables.append(cached[0])
                     base_tables.append(cached[1])
+                    shard_meta = cached[2]
+                    if not shard_meta.flatline_counted:
+                        legacy_uncounted_shards.append(sid)
+                    total_flatline_windows += shard_meta.flatline_window_count
+                    total_flatline_baselines += shard_meta.flatline_baseline_count
                     skipped_subjects += 1
                     continue
 
@@ -617,7 +678,7 @@ def _run_embedding_pipeline(
                 active_encoder.load_weights()
                 weights_loaded = True
 
-            win_tbl, base_tbl = _extract_subject_shards(
+            win_tbl, base_tbl, shard_meta = _extract_subject_shards(
                 subject_id=sid,
                 subj_rows=subj_rows,
                 processed_dir=processed_dir,
@@ -627,10 +688,19 @@ def _run_embedding_pipeline(
                 encoder=active_encoder,
                 encoder_config_hash=encoder_config_hash,
                 manifest_sha256=manifest_sha,
+                is_synthetic=request.synthetic,
             )
             win_tables.append(win_tbl)
             base_tables.append(base_tbl)
+            total_flatline_windows += shard_meta.flatline_window_count
+            total_flatline_baselines += shard_meta.flatline_baseline_count
             computed_subjects += 1
+
+        if legacy_uncounted_shards:
+            lock_warnings.append(
+                "Loaded legacy shard(s) without raw flatline counts "
+                f"(flatline_counted=False): {legacy_uncounted_shards[:8]}"
+            )
 
         staged_win = embeddings_dir / f".staging_{WINDOW_EMBEDDINGS_FILENAME}"
         staged_base = embeddings_dir / f".staging_{BASELINE_EMBEDDINGS_FILENAME}"
@@ -673,6 +743,8 @@ def _run_embedding_pipeline(
                 skipped_subjects=skipped_subjects,
                 elapsed_sec=elapsed_sec,
                 dvc_status=dvc_status,
+                flatline_window_count=total_flatline_windows,
+                flatline_baseline_count=total_flatline_baselines,
                 initial_warnings=tuple(lock_warnings),
                 window_path_override=staged_win,
                 baseline_path_override=staged_base,

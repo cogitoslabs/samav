@@ -47,7 +47,7 @@ norm_app = typer.Typer(
 _console = Console()
 _SAFE_ID_RE: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 
-ModalityChoice = Literal["eeg", "ppg", "all"]
+ModalityChoice = Literal["eeg", "ppg", "eda", "all"]
 
 
 def _resolve_repo_root() -> Path:
@@ -68,6 +68,7 @@ def _resolve_targets(
     modality: ModalityChoice,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
     embeddings_dir: Path | None,
     normalized_dir: Path | None,
     overrides: list[str] | None,
@@ -79,24 +80,30 @@ def _resolve_targets(
     extra_overrides = list(overrides or ())
     if modality == "all":
         if embeddings_dir is not None:
-            msg = "--embeddings-dir cannot be used with --modality all; select eeg or ppg."
+            msg = "--embeddings-dir cannot be used with --modality all; select eeg, ppg, or eda."
             raise NormalizationError(msg)
         if normalized_dir is not None:
-            msg = "--normalized-dir cannot be used with --modality all; select eeg or ppg."
+            msg = "--normalized-dir cannot be used with --modality all; select eeg, ppg, or eda."
             raise NormalizationError(msg)
         if any(_is_embeddings_group_override(ov) for ov in extra_overrides):
             msg = (
-                "-o embeddings=... override cannot be used with --modality all; select eeg or ppg."
+                "-o embeddings=... override cannot be used with --modality all; "
+                "select eeg, ppg, or eda."
             )
             raise NormalizationError(msg)
         targets: list[tuple[EmbeddingModality, EncoderName]] = [
             ("eeg", eeg_encoder),
             ("ppg", ppg_encoder),
         ]
+        if eda_encoder is not None:
+            targets.append(("eda", eda_encoder))
     elif modality == "eeg":
         targets = [("eeg", eeg_encoder)]
-    else:
+    elif modality == "ppg":
         targets = [("ppg", ppg_encoder)]
+    else:
+        resolved_eda: EncoderName = eda_encoder if eda_encoder is not None else "edamame"
+        targets = [("eda", resolved_eda)]
 
     for mod, enc in targets:
         allowed = MODALITY_ALLOWED_ENCODERS[mod]
@@ -337,7 +344,7 @@ def norm_run_cmd(
     dataset: Annotated[str, typer.Argument(help="Dataset identifier (e.g., deap).")],
     modality: Annotated[
         ModalityChoice,
-        typer.Option("--modality", help="Modality to normalize: eeg, ppg, or all."),
+        typer.Option("--modality", help="Modality to normalize: eeg, ppg, eda, or all."),
     ] = "all",
     eeg_encoder: Annotated[
         EncoderName,
@@ -347,6 +354,13 @@ def norm_run_cmd(
         EncoderName,
         typer.Option("--ppg-encoder", help="PPG encoder name (normwear2, mock)."),
     ] = "normwear2",
+    eda_encoder: Annotated[
+        EncoderName | None,
+        typer.Option(
+            "--eda-encoder",
+            help="EDA encoder name (edamame, mock); defaults to 'edamame' for --modality eda.",
+        ),
+    ] = None,
     synthetic: Annotated[
         bool,
         typer.Option("--synthetic", help="Use isolated synthetic data/embeddings/splits roots."),
@@ -399,6 +413,10 @@ def norm_run_cmd(
         list[str] | None,
         typer.Option("-o", "--override", help="Repeatable Hydra config override."),
     ] = None,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json."),
+    ] = "text",
 ) -> None:
     """Run per-subject baseline normalization and fold-local scaling."""
     promoted: list[str] = []
@@ -408,6 +426,7 @@ def norm_run_cmd(
             modality=modality,
             eeg_encoder=eeg_encoder,
             ppg_encoder=ppg_encoder,
+            eda_encoder=eda_encoder,
             embeddings_dir=embeddings_dir,
             normalized_dir=normalized_dir,
             overrides=override,
@@ -444,7 +463,15 @@ def norm_run_cmd(
                     repo_root=repo_root,
                 )
                 plans.append(plan_normalization_dry_run(req))
-            _render_dry_run_table(plans, dataset=dataset)
+            if output_format == "json":
+                payload = (
+                    [p.model_dump(mode="json") for p in plans]
+                    if modality == "all"
+                    else plans[0].model_dump(mode="json")
+                )
+                typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+            else:
+                _render_dry_run_table(plans, dataset=dataset)
             return
 
         reports: list[NormalizationAuditReport] = []
@@ -478,17 +505,31 @@ def norm_run_cmd(
             reports.append(rep)
             promoted.append(f"{mod}/{enc}")
     except SamavError as exc:
-        if promoted:
-            _console.print(
-                f"[yellow]NOTE:[/yellow] Already promoted target(s): {', '.join(promoted)}"
-            )
-        _console.print(f"[red]ERROR:[/red] {exc}")
+        if output_format == "json":
+            typer.echo(json.dumps({"passed": False, "errors": [str(exc)]}, indent=2))
+        else:
+            if promoted:
+                _console.print(
+                    f"[yellow]NOTE:[/yellow] Already promoted target(s): {', '.join(promoted)}"
+                )
+            _console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from None
 
-    _render_run_table(
-        reports,
-        title=f"Baseline Normalization Summary ({dataset}, {'synthetic' if synthetic else 'real'})",
-    )
+    if output_format == "json":
+        payload = (
+            [rep.model_dump(mode="json") for rep in reports]
+            if modality == "all"
+            else reports[0].model_dump(mode="json")
+        )
+        typer.echo(json.dumps(payload, indent=2, sort_keys=True))
+    else:
+        _render_run_table(
+            reports,
+            title=(
+                f"Baseline Normalization Summary ({dataset}, "
+                f"{'synthetic' if synthetic else 'real'})"
+            ),
+        )
     if not all(rep.passed for rep in reports):
         raise typer.Exit(code=1)
 
@@ -498,7 +539,7 @@ def norm_verify_cmd(
     dataset: Annotated[str, typer.Argument(help="Dataset identifier (e.g., deap).")],
     modality: Annotated[
         ModalityChoice,
-        typer.Option("--modality", help="Modality to verify: eeg, ppg, or all."),
+        typer.Option("--modality", help="Modality to verify: eeg, ppg, eda, or all."),
     ] = "all",
     eeg_encoder: Annotated[
         EncoderName,
@@ -508,6 +549,13 @@ def norm_verify_cmd(
         EncoderName,
         typer.Option("--ppg-encoder", help="PPG encoder name (normwear2, mock)."),
     ] = "normwear2",
+    eda_encoder: Annotated[
+        EncoderName | None,
+        typer.Option(
+            "--eda-encoder",
+            help="EDA encoder name (edamame, mock); defaults to 'edamame' for --modality eda.",
+        ),
+    ] = None,
     synthetic: Annotated[
         bool,
         typer.Option("--synthetic", help="Verify isolated synthetic normalized outputs."),
@@ -561,6 +609,7 @@ def norm_verify_cmd(
             modality=modality,
             eeg_encoder=eeg_encoder,
             ppg_encoder=ppg_encoder,
+            eda_encoder=eda_encoder,
             embeddings_dir=embeddings_dir,
             normalized_dir=normalized_dir,
             overrides=override,

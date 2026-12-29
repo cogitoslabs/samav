@@ -30,6 +30,7 @@ from samav.teacher.schemas import (
 DVC_REGISTERED_TEACHER_PAIRS: Final[dict[str, tuple[tuple[str, str], ...]]] = {
     "multimodal": (("eeg", "luna"), ("ppg", "normwear2")),
     "eeg_only": (("eeg", "luna"),),
+    "full_multimodal": (("eeg", "luna"), ("ppg", "normwear2"), ("eda", "edamame")),
 }
 _SAFE_OVERRIDE_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.\-/+=:,]+$")
 
@@ -55,6 +56,7 @@ def _validate_remote_request(
     teacher_cfg: TeacherConfig,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
     trainer: TeacherTrainerName,
     backend: ComputeBackendName,
     gpu_type: GpuType | None,
@@ -81,6 +83,7 @@ def _validate_remote_request(
         teacher_cfg,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
     )
     profile = resolve_compute_profile(cfg, backend=backend, gpu_type=gpu_type)
     if backend == "colab":
@@ -143,6 +146,10 @@ def _build_remote_dvc_paths(
         ppg_enc = encoders_by_mod["ppg"]
         input_rel_paths.append(f"{norm_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
         input_rel_paths.append(f"{emb_sub}/{dataset_cfg.name}/ppg/{ppg_enc}")
+    if "eda" in encoders_by_mod:
+        eda_enc = encoders_by_mod["eda"]
+        input_rel_paths.append(f"{norm_sub}/{dataset_cfg.name}/eda/{eda_enc}")
+        input_rel_paths.append(f"{emb_sub}/{dataset_cfg.name}/eda/{eda_enc}")
 
     dvc_pull_targets: tuple[str, ...] = ()
     cache_rel_paths: tuple[str, ...] = ()
@@ -177,6 +184,8 @@ def _build_remote_command(
     ]
     if "ppg" in encoders_by_mod:
         cmd_parts.extend(["--ppg-encoder", encoders_by_mod["ppg"]])
+    if "eda" in encoders_by_mod:
+        cmd_parts.extend(["--eda-encoder", encoders_by_mod["eda"]])
     cmd_parts.extend(
         [
             "--backend local --skip-cloud --skip-dvc --emit-bundle",
@@ -204,6 +213,7 @@ def build_remote_teacher_job_spec(
     teacher_cfg: TeacherConfig,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
     trainer: TeacherTrainerName,
     backend: ComputeBackendName,
     gpu_type: GpuType | None = None,
@@ -221,6 +231,7 @@ def build_remote_teacher_job_spec(
         teacher_cfg=teacher_cfg,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
         trainer=trainer,
         backend=backend,
         gpu_type=gpu_type,

@@ -108,3 +108,51 @@ stages:
       - data/teacher/deap/eeg_only
     outs:
       - data/eval/deap/multimodal
+  embed_eda_edamame:
+    cmd: uv run samav embed eda deap --encoder edamame --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/embeddings/_eda_base.yaml
+      - configs/embeddings/eda_edamame.yaml
+      - src/samav/embeddings
+      - data/processed/deap/manifest.parquet
+      - data/processed/deap/signals
+    outs:
+      - data/embeddings/deap/eda/edamame
+  normalize_deap_eda:
+    cmd: uv run samav norm run deap --modality eda --eda-encoder edamame --skip-cloud --skip-dvc
+    deps:
+      - configs/normalization/default.yaml
+      - src/samav/normalization
+      - data/processed/deap/manifest.parquet
+      - data/embeddings/deap/eda/edamame
+      - data/splits/deap
+    outs:
+      - data/normalized/deap/eda/edamame
+  train_teacher_deap_full_multimodal:
+    cmd: uv run samav teacher train deap --mode full_multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/teacher/full_multimodal.yaml
+      - src/samav/teacher
+      - data/processed/deap/manifest.parquet
+      - data/splits/deap
+      - data/normalized/deap/eeg/luna
+      - data/normalized/deap/ppg/normwear2
+      - data/embeddings/deap/ppg/normwear2
+      - data/normalized/deap/eda/edamame
+      - data/embeddings/deap/eda/edamame
+    outs:
+      - data/teacher/deap/full_multimodal
+  eval_deap_r1_3:
+    cmd: uv run samav eval run deap --candidate-mode full_multimodal --skip-cloud --skip-dvc
+    deps:
+      - configs/eval/default.yaml
+      - configs/eval/full_multimodal.yaml
+      - src/samav/eval
+      - data/processed/deap/manifest.parquet
+      - data/splits/deap
+      - data/baselines/deap
+      - data/teacher/deap/full_multimodal
+      - data/teacher/deap/multimodal
+      - data/teacher/deap/eeg_only
+    outs:
+      - data/eval/deap/full_multimodal

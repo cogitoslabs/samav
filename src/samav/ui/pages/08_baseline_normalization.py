@@ -44,9 +44,10 @@ from samav.ui.normalization_helpers import (
 st.set_page_config(page_title="Baseline normalization — SAMAV Workbench", layout="wide")
 
 _DATASET_OPTIONS: Final[tuple[str, ...]] = ("deap",)
-_MODALITY_OPTIONS: Final[tuple[ModalityOption, ...]] = ("eeg", "ppg", "all")
+_MODALITY_OPTIONS: Final[tuple[ModalityOption, ...]] = ("eeg", "ppg", "eda", "all")
 _EEG_ENCODER_OPTIONS: Final[tuple[EncoderName, ...]] = ("luna", "reve", "mock")
 _PPG_ENCODER_OPTIONS: Final[tuple[EncoderName, ...]] = ("normwear2", "mock")
+_EDA_ENCODER_OPTIONS: Final[tuple[EncoderName, ...]] = ("edamame", "mock")
 _PCA_COLOR_OPTIONS: Final[tuple[PcaColorOption, ...]] = (
     "subject_id",
     "quadrant",
@@ -232,8 +233,15 @@ with st.sidebar:
         index=ppg_default_idx,
         key="norm_ppg_encoder",
     )
+    eda_default_idx = 1 if synthetic else 0
+    eda_encoder = st.selectbox(
+        "EDA encoder",
+        options=_EDA_ENCODER_OPTIONS,
+        index=eda_default_idx,
+        key="norm_eda_encoder",
+    )
 
-    context_key = (dataset, synthetic, modality_sel, eeg_encoder, ppg_encoder)
+    context_key = (dataset, synthetic, modality_sel, eeg_encoder, ppg_encoder, eda_encoder)
     if st.session_state["norm_last_context"] != context_key:
         st.session_state["norm_last_context"] = context_key
         st.session_state["norm_last_error"] = None
@@ -262,6 +270,8 @@ targets_to_run: list[tuple[EmbeddingModality, EncoderName]] = (
     else [("eeg", eeg_encoder)]
     if modality_sel == "eeg"
     else [("ppg", ppg_encoder)]
+    if modality_sel == "ppg"
+    else [("eda", eda_encoder)]
 )
 
 if trigger:
@@ -312,7 +322,11 @@ if modality_sel == "all":
     )
 else:
     inspect_modality = modality_sel
-inspect_encoder: EncoderName = eeg_encoder if inspect_modality == "eeg" else ppg_encoder
+inspect_encoder: EncoderName = (
+    eeg_encoder
+    if inspect_modality == "eeg"
+    else (ppg_encoder if inspect_modality == "ppg" else eda_encoder)
+)
 
 try:
     cfg, dataset_cfg, splits_cfg, norm_cfg = _load_target_config(

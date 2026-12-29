@@ -39,6 +39,10 @@ from samav.embeddings.base import (
     EmbeddingAuditReport,
     EmbeddingVerificationResult,
 )
+from samav.embeddings.eda_pipeline import (
+    EdaEmbeddingRequest,
+    run_eda_embedding_pipeline,
+)
 from samav.embeddings.eeg_pipeline import (
     EegEmbeddingRequest,
     resolve_embeddings_dir,
@@ -57,7 +61,7 @@ from samav.embeddings.verifier import verify_embeddings
 from samav.errors import EmbeddingError, SamavError
 
 embed_app = typer.Typer(
-    help="Frozen EEG & PPG foundation model embedding extraction and verification.",
+    help="Frozen EEG, PPG & EDA foundation model embedding extraction and verification.",
     no_args_is_help=True,
 )
 _console = Console()
@@ -65,6 +69,7 @@ _SAFE_ID_RE: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
 _DEFAULT_ENCODER_BY_MODALITY: Final[dict[EmbeddingModality, EncoderName]] = {
     "eeg": "luna",
     "ppg": "normwear2",
+    "eda": "edamame",
 }
 
 
@@ -148,6 +153,11 @@ def _render_audit_table(report: EmbeddingAuditReport, *, title: str) -> None:
     table.add_row("Baselines", f"{report.actual_baselines}/{report.expected_baselines}")
     table.add_row(
         "NaN / Inf (W / B)", f"{report.window_nan_inf_count} / {report.baseline_nan_inf_count}"
+    )
+    table.add_row(
+        "Flatlines (W / B)",
+        f"{report.flatline_window_count} ({report.flatline_ratio:.1%}) / "
+        f"{report.flatline_baseline_count} ({report.flatline_baseline_ratio:.1%})",
     )
     table.add_row(
         "Median Dim Std (W / B)",
@@ -241,8 +251,9 @@ def _run_embed_command(
     embeddings_dir: Path | None,
     config_dir: Path | None,
     override: list[str] | None,
+    output_format: Literal["text", "json"] = "text",
 ) -> None:
-    """Shared implementation for `samav embed eeg` and `samav embed ppg`."""
+    """Shared implementation for `samav embed {eeg,ppg,eda}`."""
     modality_label = modality.upper()
     try:
         cfg, dataset_cfg, emb_cfg = _load_embed_config(
@@ -304,6 +315,9 @@ def _run_embed_command(
                     dry_run=dry_run,
                 )
                 mode = "DRY RUN" if nb_res.dry_run else "EXPORTED"
+                if output_format == "json":
+                    _console.print_json(json.dumps(nb_res.model_dump(mode="json")))
+                    raise typer.Exit(code=0)
                 _console.print(
                     f"Notebook Export [{mode}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
                     f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded} "
@@ -356,7 +370,10 @@ def _run_embed_command(
                 data_dir=eff_data_dir,
             )
             result = runner.submit(spec, dry_run=dry_run)
-            _render_submit_table(result, modality=modality)
+            if output_format == "json":
+                _console.print_json(json.dumps(result.model_dump(mode="json")))
+            else:
+                _render_submit_table(result, modality=modality)
             raise typer.Exit(code=result.exit_code)
 
         if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
@@ -380,6 +397,31 @@ def _run_embed_command(
             )
             manifest_exists = (eff_proc / "manifest.parquet").is_file()
             is_symlink_out = eff_out.is_symlink()
+            if output_format == "json":
+                if is_symlink_out:
+                    msg = f"Refusing symlink embeddings directory: {eff_out}"
+                    raise EmbeddingError(msg)
+                if not manifest_exists:
+                    msg = f"Canonical manifest.parquet not found: {eff_proc / 'manifest.parquet'}"
+                    raise EmbeddingError(msg)
+                plan_payload = {
+                    "dry_run": True,
+                    "backend": "local",
+                    "modality": modality,
+                    "dataset": dataset_cfg.name,
+                    "encoder_name": emb_cfg.encoder_name,
+                    "repo_id": emb_cfg.repo_id,
+                    "checkpoint_revision": emb_cfg.checkpoint_revision,
+                    "embedding_dim": emb_cfg.embedding_dim,
+                    "target_sample_rate_hz": emb_cfg.target_sample_rate_hz,
+                    "processed_dir": str(eff_proc),
+                    "manifest_exists": manifest_exists,
+                    "embeddings_dir": str(eff_out),
+                    "synthetic": synthetic,
+                    "force": force,
+                }
+                _console.print_json(json.dumps(plan_payload))
+                raise typer.Exit(code=0)
             table = Table(title=f"{modality_label} Embedding Dry-Run Plan (local)")
             table.add_column("Field", style="cyan")
             table.add_column("Value")
@@ -404,7 +446,27 @@ def _run_embed_command(
                 raise EmbeddingError(msg)
             raise typer.Exit(code=0)
 
-        if modality == "ppg":
+        if modality == "eda":
+            report = run_eda_embedding_pipeline(
+                EdaEmbeddingRequest(
+                    config=cfg,
+                    synthetic=synthetic,
+                    force=force,
+                    skip_cloud=effective_skip_cloud,
+                    skip_dvc=skip_dvc,
+                    strict_full=strict_full,
+                    backend="local",
+                    reported_backend=reported_backend,
+                    reported_profile=reported_profile,
+                    data_dir=eff_data_dir,
+                    processed_dir=processed_dir,
+                    embeddings_dir=embeddings_dir,
+                    repo_root=repo_root,
+                    emit_run_bundle=emit_bundle,
+                    bundle_dvc_targets=validated_dvc_targets,
+                )
+            )
+        elif modality == "ppg":
             report = run_ppg_embedding_pipeline(
                 PpgEmbeddingRequest(
                     config=cfg,
@@ -444,15 +506,21 @@ def _run_embed_command(
                     bundle_dvc_targets=validated_dvc_targets,
                 )
             )
-        _render_audit_table(
-            report,
-            title=f"{modality_label} Embedding Extraction ({dataset_cfg.name}/{encoder})",
-        )
+        if output_format == "json":
+            _console.print_json(json.dumps(report.model_dump(mode="json")))
+        else:
+            _render_audit_table(
+                report,
+                title=f"{modality_label} Embedding Extraction ({dataset_cfg.name}/{encoder})",
+            )
         raise typer.Exit(code=0 if report.passed else 1)
     except typer.Exit:
         raise
     except SamavError as exc:
-        _console.print(f"[red]ERROR:[/red] {exc}")
+        if output_format == "json":
+            _console.print_json(json.dumps({"passed": False, "errors": [str(exc)]}))
+        else:
+            _console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from exc
 
 
@@ -575,6 +643,10 @@ _OverrideOpt = Annotated[
     list[str] | None,
     typer.Option("-o", "--override", help="Additional Hydra KEY=VAL override."),
 ]
+_FormatOpt = Annotated[
+    Literal["text", "json"],
+    typer.Option("--format", help="Output format: text or json."),
+]
 
 
 @embed_app.command("eeg")
@@ -609,6 +681,7 @@ def embed_eeg_cmd(
     embeddings_dir: _EmbeddingsDirOpt = None,
     config_dir: _ConfigDirOpt = None,
     override: _OverrideOpt = None,
+    output_format: _FormatOpt = "text",
 ) -> None:
     """Extract and cache frozen EEG foundation embeddings for windows and pre-trial baselines."""
     _run_embed_command(
@@ -640,6 +713,7 @@ def embed_eeg_cmd(
         embeddings_dir=embeddings_dir,
         config_dir=config_dir,
         override=override,
+        output_format=output_format,
     )
 
 
@@ -675,6 +749,7 @@ def embed_ppg_cmd(
     embeddings_dir: _EmbeddingsDirOpt = None,
     config_dir: _ConfigDirOpt = None,
     override: _OverrideOpt = None,
+    output_format: _FormatOpt = "text",
 ) -> None:
     """Extract and cache frozen PPG foundation embeddings for windows and pre-trial baselines."""
     _run_embed_command(
@@ -706,6 +781,75 @@ def embed_ppg_cmd(
         embeddings_dir=embeddings_dir,
         config_dir=config_dir,
         override=override,
+        output_format=output_format,
+    )
+
+
+@embed_app.command("eda")
+def embed_eda_cmd(
+    dataset: _DatasetArg,
+    encoder: Annotated[
+        EncoderName,
+        typer.Option("--encoder", help="EDA encoder: edamame or mock."),
+    ] = "edamame",
+    backend: _BackendOpt = "local",
+    gpu: _GpuOpt = None,
+    export_notebook: _ExportNotebookOpt = False,
+    out_dir: _OutDirOpt = None,
+    gdrive_root: _GdriveRootOpt = None,
+    sync_mode: _SyncModeOpt = None,
+    rclone_remote: _RcloneRemoteOpt = None,
+    output_mode: _OutputModeOpt = None,
+    embed_source: _EmbedSourceOpt = None,
+    no_auto_disconnect: _NoAutoDisconnectOpt = False,
+    synthetic: _SyntheticOpt = False,
+    force: _ForceOpt = False,
+    dry_run: _DryRunOpt = False,
+    skip_cloud: _SkipCloudOpt = False,
+    skip_dvc: _SkipDvcOpt = False,
+    strict_full: _StrictFullOpt = False,
+    emit_bundle: _EmitBundleOpt = False,
+    bundle_dvc_target: _BundleDvcTargetOpt = None,
+    reported_backend: _ReportedBackendOpt = None,
+    reported_profile: _ReportedProfileOpt = None,
+    data_dir: _DataDirOpt = None,
+    processed_dir: _ProcessedDirOpt = None,
+    embeddings_dir: _EmbeddingsDirOpt = None,
+    config_dir: _ConfigDirOpt = None,
+    override: _OverrideOpt = None,
+    output_format: _FormatOpt = "text",
+) -> None:
+    """Extract and cache frozen EDA foundation embeddings for windows and pre-trial baselines."""
+    _run_embed_command(
+        modality="eda",
+        dataset=dataset,
+        encoder=encoder,
+        backend=backend,
+        gpu=gpu,
+        export_notebook=export_notebook,
+        out_dir=out_dir,
+        gdrive_root=gdrive_root,
+        sync_mode=sync_mode,
+        rclone_remote=rclone_remote,
+        output_mode=output_mode,
+        embed_source=embed_source,
+        no_auto_disconnect=no_auto_disconnect,
+        synthetic=synthetic,
+        force=force,
+        dry_run=dry_run,
+        skip_cloud=skip_cloud,
+        skip_dvc=skip_dvc,
+        strict_full=strict_full,
+        emit_bundle=emit_bundle,
+        bundle_dvc_target=bundle_dvc_target,
+        reported_backend=reported_backend,
+        reported_profile=reported_profile,
+        data_dir=data_dir,
+        processed_dir=processed_dir,
+        embeddings_dir=embeddings_dir,
+        config_dir=config_dir,
+        override=override,
+        output_format=output_format,
     )
 
 
@@ -714,13 +858,15 @@ def embed_verify_cmd(
     dataset: Annotated[str, typer.Argument(help="Dataset name (e.g. deap).")],
     modality: Annotated[
         EmbeddingModality,
-        typer.Option("--modality", help="Signal modality: eeg or ppg."),
+        typer.Option("--modality", help="Signal modality: eeg, ppg, or eda."),
     ] = "eeg",
     encoder: Annotated[
         EncoderName | None,
         typer.Option(
             "--encoder",
-            help="Encoder name (defaults to 'luna' for eeg, 'normwear2' for ppg).",
+            help=(
+                "Encoder name (defaults to 'luna' for eeg, 'normwear2' for ppg, 'edamame' for eda)."
+            ),
         ),
     ] = None,
     synthetic: Annotated[

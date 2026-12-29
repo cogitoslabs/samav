@@ -65,6 +65,7 @@ for key, default in (
     ("teacher_mode", "multimodal"),
     ("teacher_eeg_encoder", "mock"),
     ("teacher_ppg_encoder", "mock"),
+    ("teacher_eda_encoder", "mock"),
     ("teacher_trainer", "mock"),
     ("teacher_backend", "local"),
     ("teacher_dry_run", False),
@@ -81,7 +82,7 @@ with st.sidebar:
     synthetic: bool = st.toggle("Synthetic mode", key="teacher_synthetic")
     mode_choice: str = st.selectbox(
         "Teacher variant",
-        options=["multimodal", "eeg_only", "all"],
+        options=["multimodal", "full_multimodal", "eeg_only", "all"],
         key="teacher_mode",
     )
     eeg_encoder: EncoderName = st.selectbox(
@@ -93,6 +94,11 @@ with st.sidebar:
         "PPG encoder",
         options=["mock", "normwear2"],
         key="teacher_ppg_encoder",
+    )
+    eda_encoder: EncoderName = st.selectbox(
+        "EDA encoder",
+        options=["mock", "edamame"],
+        key="teacher_eda_encoder",
     )
     trainer: TeacherTrainerName = st.selectbox(
         "Trainer",
@@ -116,13 +122,22 @@ with st.sidebar:
     force_retrain: bool = st.checkbox("Force retrain", value=False, key="teacher_force")
     run_clicked = st.button("Train & verify teacher", width="stretch", key="teacher_run_btn")
 
-inspect_mode: TeacherMode = "eeg_only" if mode_choice == "eeg_only" else "multimodal"
+inspect_mode: TeacherMode = (
+    "eeg_only"
+    if mode_choice == "eeg_only"
+    else ("full_multimodal" if mode_choice == "full_multimodal" else "multimodal")
+)
+_preset_by_mode: dict[TeacherMode, str] = {
+    "multimodal": "default",
+    "eeg_only": "eeg_only",
+    "full_multimodal": "full_multimodal",
+}
 config_dir = resolve_default_config_dir()
 repo_root = resolve_ui_repo_root(Path(__file__))
 
 base_overrides: list[str] = [
     f"dataset={dataset}",
-    f"teacher={'default' if inspect_mode == 'multimodal' else 'eeg_only'}",
+    f"teacher={_preset_by_mode[inspect_mode]}",
 ]
 if trainer == "mock":
     base_overrides.extend(["teacher.latent_dim=32", "teacher.proj_dim=32", "teacher.max_epochs=6"])
@@ -147,6 +162,7 @@ if run_clicked:
         trainer=trainer,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder if mode_choice == "full_multimodal" else None,
         backend=backend,
         synthetic=synthetic,
         dry_run=dry_run,
@@ -162,7 +178,7 @@ if run_clicked:
             for single_mode in modes_to_run:
                 run_ov = [
                     f"dataset={dataset}",
-                    f"teacher={'default' if single_mode == 'multimodal' else 'eeg_only'}",
+                    f"teacher={_preset_by_mode[single_mode]}",
                 ]
                 if trainer == "mock":
                     run_ov.extend(
@@ -186,6 +202,7 @@ if run_clicked:
                         teacher_cfg=run_cfg.teacher,
                         eeg_encoder=eeg_encoder,
                         ppg_encoder=ppg_encoder,
+                        eda_encoder=eda_encoder if single_mode == "full_multimodal" else None,
                         trainer=trainer,
                         backend=backend,
                         synthetic=synthetic,
@@ -212,6 +229,7 @@ if run_clicked:
                         trainer=trainer,
                         eeg_encoder=eeg_encoder,
                         ppg_encoder=ppg_encoder,
+                        eda_encoder=eda_encoder if single_mode == "full_multimodal" else None,
                         synthetic=synthetic,
                         force=force_retrain,
                         skip_cloud=True,
@@ -243,6 +261,7 @@ encoders_by_mod = resolve_encoders_for_mode(
     teacher_cfg,
     eeg_encoder=eeg_encoder,
     ppg_encoder=ppg_encoder,
+    eda_encoder=eda_encoder if teacher_cfg.mode == "full_multimodal" else None,
 )
 dirs = resolve_teacher_dirs(
     config=cfg,
@@ -278,6 +297,7 @@ if audit_report is None:
         trainer=trainer,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder if mode_choice == "full_multimodal" else None,
         backend=backend,
         synthetic=synthetic,
         skip_cloud=True,

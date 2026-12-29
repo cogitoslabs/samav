@@ -85,6 +85,7 @@ def format_teacher_cli_command(
     trainer: TeacherTrainerName,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
     backend: ComputeBackendName,
     synthetic: bool,
     force: bool = False,
@@ -106,8 +107,10 @@ def format_teacher_cli_command(
         "--eeg-encoder",
         eeg_encoder,
     ]
-    if mode in {"multimodal", "all"}:
+    if mode in {"multimodal", "full_multimodal", "all"}:
         parts.extend(["--ppg-encoder", ppg_encoder])
+    if mode == "full_multimodal" or (mode == "all" and eda_encoder is not None):
+        parts.extend(["--eda-encoder", eda_encoder or "edamame"])
     parts.extend(["--backend", backend])
     if synthetic:
         parts.append("--synthetic")
@@ -125,6 +128,7 @@ def check_local_torch_availability(
     trainer: TeacherTrainerName,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
     backend: ComputeBackendName,
     synthetic: bool,
     dry_run: bool,
@@ -142,6 +146,7 @@ def check_local_torch_availability(
         trainer="torch",
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
         backend="local",
         synthetic=synthetic,
     )

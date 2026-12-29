@@ -25,6 +25,7 @@ DVC_REGISTERED_MODALITY_ENCODERS: Final[frozenset[tuple[str, str]]] = frozenset(
         ("eeg", "luna"),
         ("eeg", "reve"),
         ("ppg", "normwear2"),
+        ("eda", "edamame"),
     }
 )
 

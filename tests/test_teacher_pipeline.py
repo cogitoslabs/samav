@@ -129,9 +129,16 @@ def synthetic_teacher_workspace(tmp_path_factory: pytest.TempPathFactory) -> Pat
 
 
 def test_teacher_config_invariants_and_max_run_params_budget() -> None:
-    """Verify TeacherConfig cross-field guards and SamavConfig + RunBundle <= 256 params."""
-    for emb_preset in ("eeg_luna", "eeg_reve", "ppg_normwear2", "ppg_mock"):
-        for teacher_preset in ("default", "eeg_only", "mock"):
+    """Verify TeacherConfig cross-field guards and SamavConfig + RunBundle <= MAX_RUN_PARAMS."""
+    for emb_preset in (
+        "eeg_luna",
+        "eeg_reve",
+        "ppg_normwear2",
+        "ppg_mock",
+        "eda_edamame",
+        "eda_mock",
+    ):
+        for teacher_preset in ("default", "eeg_only", "full_multimodal", "mock"):
             cfg = load_config(
                 ConfigLoadRequest(
                     config_dir=CONFIG_DIR,
@@ -139,8 +146,8 @@ def test_teacher_config_invariants_and_max_run_params_budget() -> None:
                 )
             )
             flat = _flatten_mapping(cfg.model_dump(mode="json"))
-            assert len(flat) + 7 <= MAX_RUN_PARAMS, (
-                f"SamavConfig ({len(flat)}) + RunBundle (7) exceeded "
+            assert len(flat) + 8 <= MAX_RUN_PARAMS, (
+                f"SamavConfig ({len(flat)}) + RunBundle (8) exceeded "
                 f"MAX_RUN_PARAMS ({MAX_RUN_PARAMS})"
             )
 
@@ -150,14 +157,23 @@ def test_teacher_config_invariants_and_max_run_params_budget() -> None:
     assert base_kwargs["mode"] == "multimodal"
 
 
-def test_teacher_config_rejects_eda_and_invalid_modality_pairs() -> None:
-    """Reject EDA in R1.2 with actionable P1-S13 message and mismatched mode/modalities."""
+def test_teacher_config_enforces_mode_modality_bijection() -> None:
+    """Enforce exact mode-modality bijection across eeg_only, multimodal, and full_multimodal."""
     cfg = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR))
     assert cfg.teacher is not None
     raw = cfg.teacher.model_dump()
 
-    with pytest.raises(ValidationError, match="P1-S13"):
+    with pytest.raises(ValidationError, match="multimodal"):
         TeacherConfig(**{**raw, "modalities": ("eeg", "ppg", "eda")})
+
+    fm = TeacherConfig(**{**raw, "mode": "full_multimodal", "modalities": ("eeg", "ppg", "eda")})
+    assert fm.model_name == "full_multimodal_teacher"
+
+    with pytest.raises(ValidationError, match="full_multimodal"):
+        TeacherConfig(**{**raw, "mode": "full_multimodal", "modalities": ("eeg", "ppg")})
+
+    with pytest.raises(ValidationError, match="full_multimodal"):
+        TeacherConfig(**{**raw, "mode": "full_multimodal", "modalities": ("eeg", "eda", "ppg")})
 
     with pytest.raises(ValidationError, match="eeg_only"):
         TeacherConfig(**{**raw, "mode": "eeg_only", "modalities": ("eeg", "ppg")})

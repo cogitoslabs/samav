@@ -40,20 +40,21 @@ ComputeBackendName = Literal["local", "colab", "aws_spot"]
 GpuType = Literal["CPU", "T4", "L4", "A10G", "A100", "L40S"]
 AmpDtype = Literal["bfloat16", "float16", "float32"]
 SkyPilotMode = Literal["managed_job", "ephemeral_cluster"]
-EncoderName = Literal["luna", "reve", "normwear2", "mock"]
-EmbeddingModality = Literal["eeg", "ppg"]
+EncoderName = Literal["luna", "reve", "normwear2", "edamame", "mock"]
+EmbeddingModality = Literal["eeg", "ppg", "eda"]
 MODALITY_ALLOWED_ENCODERS: Final[dict[EmbeddingModality, frozenset[EncoderName]]] = {
     "eeg": frozenset({"luna", "reve", "mock"}),
     "ppg": frozenset({"normwear2", "mock"}),
+    "eda": frozenset({"edamame", "mock"}),
 }
 BANDPASS_SUPPORTED_ENCODERS: Final[frozenset[EncoderName]] = frozenset({"normwear2"})
 PoolingMode = Literal["mean"]
 ChannelNormMode = Literal["zscore", "none"]
 FoldCalibrationSubset = Literal["all_train", "low_arousal_or_neutral_train"]
-TeacherMode = Literal["multimodal", "eeg_only"]
+TeacherMode = Literal["multimodal", "eeg_only", "full_multimodal"]
 TeacherTrainerName = Literal["torch", "mock"]
 CheckpointType = Literal["vk", "final"]
-TeacherModelName = Literal["multimodal_teacher", "eeg_only_teacher"]
+TeacherModelName = Literal["multimodal_teacher", "eeg_only_teacher", "full_multimodal_teacher"]
 TeacherLatentRole = Literal["train", "val", "test"]
 EvalMetricName = Literal["auroc", "balanced_accuracy", "macro_f1"]
 ConcordanceMetricName = Literal["balanced_accuracy", "accuracy"]
@@ -926,6 +927,19 @@ class EmbeddingsConfig(BaseModel):
     model_token_level_fuse: bool | None = None
     model_use_causal: bool | None = None
     model_use_cls: bool | None = None
+    model_in_channels: int | None = Field(default=None, ge=1, le=64)
+    model_stem_channels: int | None = Field(default=None, ge=1, le=1024)
+    model_head_channels: int | None = Field(default=None, ge=1, le=2048)
+    model_kernel_size: int | None = Field(default=None, ge=1, le=31)
+    model_stride: int | None = Field(default=None, ge=1, le=16)
+    model_expand_ratio: int | None = Field(default=None, ge=1, le=16)
+    model_se_ratio: float | None = Field(default=None, gt=0.0, le=1.0, allow_inf_nan=False)
+    model_dropout: float | None = Field(default=None, ge=0.0, lt=1.0, allow_inf_nan=False)
+    eda_tonic_cutoff_hz: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    eda_deap_invert_geneva_resistance: bool = False
+    eda_deap_geneva_max_subject_idx: int = Field(default=22, ge=1, le=512)
+    max_flatline_ratio: float = Field(default=0.50, ge=0.0, le=1.0, allow_inf_nan=False)
+    weights_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     bandpass_low_hz: float | None = Field(default=None, gt=0.0)
     bandpass_high_hz: float | None = Field(default=None, gt=0.0)
     bandpass_order: int = Field(default=2, ge=1, le=8)
@@ -953,8 +967,8 @@ class EmbeddingsConfig(BaseModel):
 
     @property
     def resolved_expected_channels(self) -> int | None:
-        """Return expected channel count without leaking legacy EEG default into PPG configs."""
-        if self.modality == "ppg":
+        """Return expected channel count without leaking legacy EEG default into PPG/EDA."""
+        if self.modality in {"ppg", "eda"}:
             return self.expected_channels
         return (
             self.expected_channels
@@ -1133,6 +1147,73 @@ class EmbeddingsConfig(BaseModel):
                     f"expected_channels ({exp_ch}) == embedding_dim ({self.embedding_dim})"
                 )
                 raise ValueError(msg)
+
+        if self.encoder_name == "edamame":
+            required_eda = (
+                ("model_in_channels", self.model_in_channels),
+                ("model_stem_channels", self.model_stem_channels),
+                ("model_embed_dim", self.model_embed_dim),
+                ("model_depth", self.model_depth),
+                ("model_head_channels", self.model_head_channels),
+                ("model_kernel_size", self.model_kernel_size),
+                ("model_stride", self.model_stride),
+                ("model_expand_ratio", self.model_expand_ratio),
+                ("model_se_ratio", self.model_se_ratio),
+                ("model_dropout", self.model_dropout),
+                ("eda_tonic_cutoff_hz", self.eda_tonic_cutoff_hz),
+                ("weights_sha256", self.weights_sha256),
+            )
+            missing_eda = [name for name, val in required_eda if val is None]
+            if missing_eda:
+                msg = f"edamame encoder requires non-None fields: {missing_eda}"
+                raise ValueError(msg)
+            if self.model_in_channels != 3:
+                msg = (
+                    f"edamame encoder requires model_in_channels == 3 "
+                    f"([mixed, phasic, tonic]), got {self.model_in_channels}"
+                )
+                raise ValueError(msg)
+            if self.resolved_expected_channels != 1:
+                msg = (
+                    "edamame encoder requires resolved_expected_channels == 1, "
+                    f"got {self.resolved_expected_channels}"
+                )
+                raise ValueError(msg)
+            if (
+                self.model_stem_channels is None
+                or self.model_embed_dim is None
+                or self.model_kernel_size is None
+                or self.model_se_ratio is None
+                or self.eda_tonic_cutoff_hz is None
+            ):
+                msg = "edamame encoder architecture fields must not be None"
+                raise ValueError(msg)
+            if self.model_stem_channels != self.model_embed_dim:
+                msg = (
+                    f"edamame encoder requires model_stem_channels ({self.model_stem_channels}) "
+                    f"== model_embed_dim ({self.model_embed_dim})"
+                )
+                raise ValueError(msg)
+            if self.model_kernel_size % 2 != 1:
+                msg = (
+                    f"edamame encoder requires odd model_kernel_size for symmetric padding, "
+                    f"got {self.model_kernel_size}"
+                )
+                raise ValueError(msg)
+            nyquist_hz = 0.5 * float(self.target_sample_rate_hz)
+            if not (0.0 < self.eda_tonic_cutoff_hz < nyquist_hz):
+                msg = (
+                    f"Invalid eda_tonic_cutoff_hz={self.eda_tonic_cutoff_hz} for "
+                    f"target_sample_rate_hz={self.target_sample_rate_hz} (Nyquist={nyquist_hz} Hz)"
+                )
+                raise ValueError(msg)
+            if int(self.model_embed_dim * self.model_se_ratio) < 1:
+                msg = (
+                    f"edamame encoder requires int(model_embed_dim * model_se_ratio) >= 1, "
+                    f"got model_embed_dim={self.model_embed_dim}, "
+                    f"model_se_ratio={self.model_se_ratio}"
+                )
+                raise ValueError(msg)
         return self
 
 
@@ -1262,17 +1343,15 @@ class TeacherConfig(BaseModel):
     @property
     def model_name(self) -> TeacherModelName:
         """Return canonical model_name aligned with P1-S06/P1-S12 OOF schemas."""
-        return "multimodal_teacher" if self.mode == "multimodal" else "eeg_only_teacher"
+        if self.mode == "multimodal":
+            return "multimodal_teacher"
+        if self.mode == "full_multimodal":
+            return "full_multimodal_teacher"
+        return "eeg_only_teacher"
 
     @model_validator(mode="after")
     def _validate_invariants(self) -> "TeacherConfig":
-        """Enforce R1.2 mode-modality pairs and distinct safe relative subdirectories."""
-        if "eda" in self.modalities:
-            msg = (
-                "EDA modality is reserved for P1-S13 (mode='full_multimodal'); "
-                "R1.2 supports 'eeg' and 'ppg' only."
-            )
-            raise ValueError(msg)
+        """Enforce mode-modality bijection and distinct safe relative subdirectories."""
         if not self.modalities:
             msg = "modalities must be non-empty"
             raise ValueError(msg)
@@ -1285,6 +1364,12 @@ class TeacherConfig(BaseModel):
         if self.mode == "multimodal" and self.modalities != ("eeg", "ppg"):
             msg = (
                 "mode='multimodal' requires canonical modalities=('eeg', 'ppg'), "
+                f"got {self.modalities!r}"
+            )
+            raise ValueError(msg)
+        if self.mode == "full_multimodal" and self.modalities != ("eeg", "ppg", "eda"):
+            msg = (
+                "mode='full_multimodal' requires canonical modalities=('eeg', 'ppg', 'eda'), "
                 f"got {self.modalities!r}"
             )
             raise ValueError(msg)
