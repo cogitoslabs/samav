@@ -604,6 +604,114 @@ def test_layer_dag_isolation_ast() -> None:
                 f"{torch_free_teacher} must remain torch-free (found {forbidden})"
             )
 
+    eval_schemas_mods = _extract_imported_modules(src_root / "eval" / "schemas.py")
+    for forbidden in (
+        "numpy",
+        "pyarrow",
+        "pandas",
+        "sklearn",
+        "scipy",
+        "torch",
+        "safetensors",
+        "hydra",
+        "omegaconf",
+        "boto3",
+        "botocore",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "typer",
+        "samav.teacher",
+        "samav.baselines",
+    ):
+        assert not _has_prefix(eval_schemas_mods, forbidden), (
+            f"eval/schemas.py must not import {forbidden}"
+        )
+
+    for eval_file in sorted((src_root / "eval").glob("*.py")):
+        mods = _extract_imported_modules(eval_file)
+        for forbidden in (
+            "torch",
+            "safetensors",
+            "pytorch_lightning",
+            "lightning",
+            "pandas",
+            "scipy",
+            "sklearn",
+            "mne",
+            "pyriemann",
+            "neurokit2",
+            "lightgbm",
+            "braindecode",
+            "huggingface_hub",
+            "transformers",
+            "boto3",
+            "botocore",
+            "s3fs",
+            "google.cloud",
+            "azure",
+            "mlflow",
+            "streamlit",
+            "plotly",
+            "typer",
+            "hydra",
+            "omegaconf",
+            "samav.teacher",
+            "samav.features",
+            "samav.baselines.trainer",
+            "samav.baselines.pipeline",
+            "samav.baselines.verifier",
+            "samav.audit",
+            "scripts",
+            "tests",
+        ):
+            assert not _has_prefix(mods, forbidden), f"{eval_file} must not import {forbidden}"
+
+    cli_eval_mods = _extract_imported_modules(src_root / "cli" / "eval.py")
+    for forbidden in (
+        "torch",
+        "safetensors",
+        "pytorch_lightning",
+        "lightning",
+        "pandas",
+        "scipy",
+        "sklearn",
+        "boto3",
+        "botocore",
+        "mlflow",
+        "streamlit",
+        "plotly",
+        "samav.teacher",
+        "samav.baselines.trainer",
+        "samav.baselines.pipeline",
+        "samav.baselines.verifier",
+    ):
+        assert not _has_prefix(cli_eval_mods, forbidden), f"cli/eval.py must not import {forbidden}"
+
+    # Quarantine audit_is_concordant strictly to data/, eval/concordance.py, and Page 1 UI.
+    allowed_audit_dirs = ((src_root / "data").resolve(),)
+    allowed_audit_files = (
+        (src_root / "eval" / "concordance.py").resolve(),
+        (src_root / "ui" / "pages" / "01_deap_inspector.py").resolve(),
+    )
+    for py_file in sorted(src_root.rglob("*.py")):
+        resolved = py_file.resolve()
+        if resolved in allowed_audit_files or any(
+            d in resolved.parents for d in allowed_audit_dirs
+        ):
+            continue
+        with py_file.open("rb") as handle:
+            for token in tokenize.tokenize(handle.readline):
+                if token.type == tokenize.NAME and token.string == "audit_is_concordant":
+                    raise AssertionError(
+                        f"Forbidden audit_is_concordant identifier in {py_file}:{token.start[0]}"
+                    )
+                if token.type == tokenize.STRING and "audit_is_concordant" in token.string:
+                    raise AssertionError(
+                        "Forbidden audit_is_concordant string literal in "
+                        f"{py_file}:{token.start[0]}"
+                    )
+
     for ui_file in sorted((src_root / "ui").rglob("*.py")):
         mods = _extract_imported_modules(ui_file)
         for forbidden in (
@@ -901,3 +1009,25 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert teacher_probe.returncode == 0, teacher_probe.stderr
+
+    eval_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.eval, samav.eval.schemas, samav.eval._metrics, "
+                "samav.eval.bootstrap, samav.eval.concordance, samav.eval.pipeline, "
+                "samav.eval.verifier, samav.cli.eval; "
+                "assert 'scipy' not in sys.modules; "
+                "assert 'sklearn' not in sys.modules; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'pandas' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules; "
+                "assert 'boto3' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert eval_probe.returncode == 0, eval_probe.stderr

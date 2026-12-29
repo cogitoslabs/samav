@@ -16,9 +16,11 @@ st.write(
 st.info(
     "Select **01 DEAP Inspector**, **02 Split Auditor**, **03 Leakage Audit**, "
     "**04 Classical Baselines**, **05 Compute Launcher**, **06 EEG Embeddings**, "
-    "**07 PPG Embeddings**, **08 Baseline Normalization**, or **09 Teacher Training** "
+    "**07 PPG Embeddings**, **08 Baseline Normalization**, **09 Teacher Training**, "
+    "or **10 Gate 1 Evaluation** "
     "from the sidebar to inspect canonical DEAP data, leak-free evaluation splits, "
     "Track A vs. Track B leakage verification, R1.1 classical EEG & peripheral baselines, "
     "R1.2 hybrid ephemeral GPU compute, frozen EEG/PPG foundation embeddings, "
-    "per-subject baseline normalization, and Multimodal/EEG-Only Teacher training."
+    "per-subject baseline normalization, Multimodal/EEG-Only Teacher training, "
+    "and paired subject-level bootstrap CI & DEAP concordance evaluation."
 )

@@ -1,0 +1,6 @@
+defaults:
+  - /eval/default@_here_
+  - _self_
+
+candidate_mode: full_multimodal
+reference_teacher_modes: [eeg_only, multimodal]

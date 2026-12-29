@@ -10,6 +10,7 @@ defaults:
   - embeddings: eeg_luna
   - normalization: default
   - teacher: default
+  - eval: default
   - _self_
 
 project_name: ${oc.env:SAMAV_PROJECT_NAME,samav}

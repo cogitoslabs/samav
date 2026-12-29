@@ -32,7 +32,7 @@ from samav.utils.provenance import get_git_sha, hash_config, is_git_dirty
 
 logger = logging.getLogger(__name__)
 
-MAX_RUN_PARAMS: Final[int] = 256
+MAX_RUN_PARAMS: Final[int] = 384
 MAX_PARAM_VALUE_LENGTH: Final[int] = 500
 MAX_ARTIFACT_BYTES: Final[int] = 100 * 1024 * 1024
 MODEL_VERSION_PATTERN: Final[str] = r"^[1-9][0-9]*$"

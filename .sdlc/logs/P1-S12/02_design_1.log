@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S12"
+
+--- OUTPUT ---
+Completed the technical design specification for **P1-S12** and updated the feature status log:
+
+- **Technical Design Spec:** [TS-P1-S12.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S12.md)
+- **Change Log:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L16) (`Status` updated to `Design Completed`, `2026-12-28`)
+
+### Key Design Highlights (Verified Against Live Repo)
+- **Zero `scipy`/`sklearn`/`torch`/`pandas` Isolation:** `src/samav/eval/schemas.py` uses self-contained upstream provenance readers (`UpstreamBaselineProvenance`, `UpstreamTeacherProvenance`, `UpstreamModalityProvenance`) so `src/samav/eval/` never imports `samav.teacher` or `samav.baselines.verifier`/`trainer`. `audit_is_concordant` is quarantined strictly to `src/samav/eval/concordance.py` (alongside `src/samav/data/*` and `src/samav/ui/*`).
+- **Fast Vectorized Pure-NumPy Bootstrap (`< 1 s` CPU):** Uses a single per-protocol deterministic subject multiplicity matrix `W` (`(B, M)`), BLAS-vectorized confusion counts (`W @ C`) for `accuracy`/`balanced_accuracy`/`macro_f1`, and pre-sorted weighted Mann-Whitney rank aggregation for tie-aware `auroc` (`< 1e-12` parity with `sklearn.metrics`).
+- **MLflow Param Budget & Metric Keys:** Raises `MAX_RUN_PARAMS` from `256` to `384` in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py) (`244` live `SamavConfig` + `25` `EvalConfig` + `7` `RunBundle` = `276 <= 384`, `108` params of `R1.3` headroom) and uses `<= 64`-char `SAFE_IDENTIFIER_PATTERN`-compliant metric keys (`gate1.*`, `b.*`, `c.*`).
+- **Sibling Lock & Audit-Last Atomic Swap:** Places `.{candidate_mode}.eval.lock`, staging files, and backup dirs under `eval_dir.parent` so `eval_dir` remains strictly clean for Gate 1's zero-orphan check and DVC (`eval_deap_r1_2`).
+
+Next step: run `/feature design-review P1-S12` or `/feature build P1-S12`.
+
+STATUS: EXIT 0 (236.3s)

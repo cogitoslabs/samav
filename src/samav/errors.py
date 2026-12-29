@@ -67,3 +67,7 @@ class NormalizationError(SamavError):
 
 class TeacherError(SamavError):
     """Raised when multimodal/EEG-only teacher training, loading, or verification fails."""
+
+
+class EvaluationError(SamavError):
+    """Raised when bootstrap CI, concordance audit, or Gate 1 verification fails."""

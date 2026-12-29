@@ -343,10 +343,16 @@ def test_page_09_populated_and_missing_torch_warning(
     at.run()
     assert not at.exception
     assert len(at.metric) == 5
+    assert any("eeg=mock" in c.value for c in at.caption)
+    assert not any("Encoder mismatch" in (w.title or "") for w in at.warning)
     # Verify namespaced teacher_* session keys exist
     assert "teacher_dataset" in at.session_state
     assert "teacher_mode" in at.session_state
     assert "teacher_backend" in at.session_state
+    # Selecting a different encoder warns that the loaded artifact came from mock
+    at.selectbox(key="teacher_eeg_encoder").set_value("reve").run()
+    assert not at.exception
+    assert any("eeg: loaded `mock`, selected `reve`" in w.value for w in at.warning)
     # Trigger torch trainer on lean CPU env without torch installed -> clean warning, no exception
     monkeypatch.setattr("samav.ui.teacher_helpers.load_optional_torch", lambda: None)
     at.selectbox(key="teacher_trainer").set_value("torch").run()

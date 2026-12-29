@@ -96,3 +96,15 @@ stages:
       - data/normalized/deap/eeg/luna
     outs:
       - data/teacher/deap/eeg_only
+  eval_deap_r1_2:
+    cmd: uv run samav eval run deap --candidate-mode multimodal --skip-cloud --skip-dvc
+    deps:
+      - configs/eval/default.yaml
+      - src/samav/eval
+      - data/processed/deap/manifest.parquet
+      - data/splits/deap
+      - data/baselines/deap
+      - data/teacher/deap/multimodal
+      - data/teacher/deap/eeg_only
+    outs:
+      - data/eval/deap/multimodal

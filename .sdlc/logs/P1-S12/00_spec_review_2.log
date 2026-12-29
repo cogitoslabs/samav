@@ -1,0 +1,25 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S12"
+
+--- OUTPUT ---
+Spec review for **P1-S12** is complete:
+
+- **Revised Functional Spec (`v0.4`):** [FS-P1-S12.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S12.md) (original [P1-S12.md](file:///E:/dev/samav/.specs/features/backlog/P1-S12.md) left unchanged)
+- **Spec Review Log (`SPEC-1`–`SPEC-12`):** [P1-S12.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S12.md)
+
+### Gaps Found & Revisions Applied in This Pass (`SPEC-10`–`SPEC-12`, Building on `SPEC-1`–`SPEC-9`)
+1. **`SPEC-10` (`high` — Transitive `sklearn`/`scipy` import hazard):** Live [src/samav/teacher/\_\_init\_\_.py](file:///E:/dev/samav/src/samav/teacher/__init__.py) eagerly imports `samav.teacher.pipeline` $\rightarrow$ `samav.teacher._metrics` $\rightarrow$ `sklearn.metrics` (transitively loading `scipy`), and [src/samav/baselines/trainer.py](file:///E:/dev/samav/src/samav/baselines/trainer.py) (`target_label_from_manifest_row`) imports `sklearn` at top level. `FS-P1-S12.md` (`v0.4`) explicitly forbids `samav.teacher`, `samav.features`, and `samav.baselines.{trainer,pipeline,verifier}` imports in `src/samav/eval/` and `src/samav/cli/eval.py` (enforced via [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py)), validates upstream audits with self-contained pure-Pydantic schemas in `src/samav/eval/schemas.py`, and derives `y_true` (`valence_bin`, `arousal_bin`, `int(quadrant == "HALV")`) directly inside `src/samav/eval/`.
+2. **`SPEC-11` (`med` — Controlled Teacher ablation provenance parity):** Live DEAP [multimodal/teacher_audit.json](file:///E:/dev/samav/data/teacher/deap/multimodal/teacher_audit.json) and [eeg_only/teacher_audit.json](file:///E:/dev/samav/data/teacher/deap/eeg_only/teacher_audit.json) both use `trainer="torch"` and `encoder_name="reve"`. `FS-P1-S12.md` (`v0.4`) now enforces `trainer` equality and shared-modality `modality_provenance` parity (`encoder_name`, `input_parquet_sha256`, `fold_stats_sha256`, `norm_audit_config_hash`) between candidate and reference Teachers (preventing confounded `torch`/`mock` or `reve`/`luna` comparisons) and records `reference_teacher_audit_sha256_by_mode` and `reference_classical_summary_sha256` in `EvalAuditReport`.
+3. **`SPEC-12` (`med` — MLflow `<= 64`-char `SAFE_IDENTIFIER_PATTERN` compliance):** Live [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py#L18-L20) rejects metric keys $> 64$ chars or containing `/`. `FS-P1-S12.md` (`v0.4`) locks compact dot-separated metric keys (`gate1.*` $\le 27$ chars, `b.{protocol}.{checkpoint_type}.{reference_model}.{target}.{delta|ci_low}` $\le 58$ chars, `c.{protocol}.{checkpoint_type}.{target}.{delta|ci_low}` $\le 34$ chars) and `P1-S11`-aligned `SamavError` tracking warning fallback.
+
+### Deferred Human Decisions & Solution Spec Candidate Enhancements
+- **Deferred items (`decision deferred to human`):** **0** (`SPEC-1`'s Option 1A Gate 1 roll-up policy is already approved and locked).
+- **Candidate Solution Spec Enhancements (logged in [P1-S12.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S12.md#L20-L42); [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) untouched):**
+  1. Codify the approved Gate 1/3 statistical protocol (`AUROC` primary bootstrap metric, `("valence", "arousal")` trained-head scope, `("vk", "final")` dual checkpoints, $B=2{,}000$ subject-cluster resampling, and target-mean `Balanced Accuracy` concordance $> 5\text{ pp}$) in §6.1 & §7.
+  2. Document the 3-backend hybrid GPU compute architecture (`local`, Colab CLI / 1-cell Colab Web + `rclone`, SkyPilot AWS Spot) in §2.1 & §5.
+  3. Document post-centering `all_train` EEG z-score standardization and peripheral `min_calibration_windows = 32` calm-window fallback in §3.2.
+  4. Replace `PyTorch Lightning` in §5 with the pure-PyTorch `.safetensors` trainer, 40-char HF commit SHA pins, and `torch`/`scipy`-free CPU CI boundaries.
+  5. Document active-role `teacher_latents.parquet` caching, side-by-side `R1.2`/`R1.3` DVC lineage, and the 10-page **SAMAV Workbench** in §5–§6.
+
+**Final Verdict:** `Ready to proceed` (ready for `/feature load P1-S12` / `/feature design P1-S12`).
+
+STATUS: EXIT 0 (401.4s)

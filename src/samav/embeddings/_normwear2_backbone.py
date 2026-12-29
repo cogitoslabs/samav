@@ -9,7 +9,7 @@ via ``safetensors.torch.load_file`` without ``transformers`` or remote code exec
 from __future__ import annotations
 
 import math
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 import torch
 import torch.nn as nn
@@ -94,7 +94,7 @@ class _SwiGLUMlp(_ModuleBase):
         self.fc3 = nn.Linear(hidden_dim, dim, bias=True)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return self.fc3(F.silu(self.fc1(x)) * self.fc2(x))
+        return cast(torch.Tensor, self.fc3(F.silu(self.fc1(x)) * self.fc2(x)))
 
 
 class _MultiHeadAttention(_ModuleBase):
@@ -118,7 +118,7 @@ class _MultiHeadAttention(_ModuleBase):
         q, k, v = qkv[0], qkv[1], qkv[2]
         out = F.scaled_dot_product_attention(q, k, v, is_causal=self.use_causal)
         out = out.transpose(1, 2).reshape(batch_size, seq_len, channels)
-        return self.proj(out)
+        return cast(torch.Tensor, self.proj(out))
 
 
 class _TransformerBlock(_ModuleBase):
@@ -189,13 +189,13 @@ class _NormWear2EncoderLayer(_ModuleBase):
             batch_size = bn // nvar
             fused = x.view(batch_size, nvar, n_patches, dim).permute(0, 2, 1, 3)
             fused = fused.reshape(batch_size * n_patches, nvar, dim)
-            fused = self.cls_fusion(fused)
+            fused = cast(torch.Tensor, self.cls_fusion(fused))
             return (
                 fused.view(batch_size, n_patches, nvar, dim)
                 .permute(0, 2, 1, 3)
                 .reshape(bn, n_patches, dim)
             )
-        return self.cls_fusion(x)
+        return cast(torch.Tensor, self.cls_fusion(x))
 
 
 class NormWear2Backbone(_ModuleBase):
@@ -248,7 +248,7 @@ class NormWear2Backbone(_ModuleBase):
                     token_level_fuse=token_level_fuse,
                 )
             )
-        self.encoder_blocks = nn.ModuleList(layers)
+        self.encoder_blocks = nn.ModuleList(cast(list[nn.Module], layers))
 
     def forward_features(self, x: torch.Tensor) -> torch.Tensor:
         """Encode (B, nvar, L) into patch-level features (B, nvar, P, embed_dim)."""
@@ -276,7 +276,7 @@ class NormWear2Backbone(_ModuleBase):
             tokens = layer(tokens, nvar)
         if self.cls_token is not None:
             tokens = tokens[:, 1:, :]
-        return tokens.view(batch_size, nvar, n_patches, self.embed_dim)
+        return cast(torch.Tensor, tokens.view(batch_size, nvar, n_patches, self.embed_dim))
 
 
 def build_normwear2_backbone(cfg: EmbeddingsConfig) -> NormWear2Backbone:

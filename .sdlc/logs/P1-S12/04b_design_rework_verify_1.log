@@ -1,0 +1,19 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S12"
+
+--- OUTPUT ---
+I closed all 8 design-review items for P1-S12 in [P1-S12.md](file:///E:/dev/samav/.sdlc/design_review/P1-S12.md): 8 closed, 0 open.
+
+The TS is untracked, so there was no `git diff` to inspect. I checked [TS-P1-S12.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S12.md) and the FS directly against each finding with grep spot-checks, rather than reading every section in full.
+
+- **D-1:** The `< 1 s` runtime claims are gone from the TS and UI text. The default config is now budgeted at roughly 10–40 s. The TS also specifies reuse of the per-slice sort and tie groups, and a cheap cache hit that skips the Gate 4 recompute.
+- **D-2:** The AUROC section is now a single algorithm with `cum_prev` and `sum_pos_ranks` steps, a config-driven `bootstrap_chunk_size`, and two worked tie examples as test vectors. The scratch phrases ("Wait:", "Even better") no longer appear.
+- **D-3:** There is now one `audit_is_concordant` quarantine rule. `_io.py` passes only the manifest path and never mentions the name. `01_deap_inspector.py` is on the allow-list.
+- **D-4:** The TS records the synthetic CI counts (N=640, 4 subjects, 428 concordant and 212 discordant). Diagnostic-only slices below the valid-replicate ratio now warn instead of aborting the run.
+- **D-5:** The DVC stage now has explicit `deps`, and the `cmd` is spelled out.
+- **D-6:** A new `configs/eval/full_multimodal.yaml` preset sets `reference_teacher_modes: [eeg_only, multimodal]`, and the TS defines the teacher mode-to-directory mapping.
+- **D-7:** The `role` wording is fixed, and the TS states the `fold_id` int32-to-int64 cast.
+- **D-8:** The unused `EvalTeacherMode` alias is dropped, and both specs now say 26 flat fields.
+
+Verdict: **Design verified — ready for build**. The next action would be `/feature build P1-S12`.
+
+STATUS: EXIT 0 (47.0s)

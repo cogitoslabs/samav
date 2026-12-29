@@ -1,0 +1,16 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S12"
+
+--- OUTPUT ---
+I reviewed the P1-S12 technical spec and wrote the findings to [P1-S12.md](file:///E:/dev/samav/.sdlc/design_review/P1-S12.md). **The verdict is Needs changes.** There are 4 medium and 4 low issues, and I didn't change the specs.
+
+I checked the spec against live code and artifacts. The upstream contracts hold: OOF schemas, lock/JSON/DVC helper signatures, import isolation and the `MAX_RUN_PARAMS` arithmetic. The `108` and `90` row counts also check out.
+
+The medium issues:
+- **D-1, runtime claim:** The spec says the bootstrap runs in under 1 s, and I benchmarked it at 25–40 s. The weighted AUROC pass takes about 0.56 s at the default settings, and the default config needs 45–72 passes. The spec also reruns the engine in staged verification, on a cache hit and in the verifier, which multiplies the cost.
+- **D-2, AUROC algorithm:** The core algorithm in the spec contains "Wait:" and "Even better" scratch text and offers two alternatives, so a builder can't tell which is intended.
+- **D-3, `audit_is_concordant` boundary:** The rule contradicts itself. The technical spec allows `_io.py` and all of `ui/`, then says it must live only in `concordance.py`. The functional spec allows only Page 1 of the UI.
+- **D-4, synthetic CI path:** The synthetic dataset has about 4 subjects, and the spec has hard `EvaluationError` failures for small or single-class slices. I couldn't check this because `data/synthetic/` doesn't exist locally. Any degenerate slice, even a diagnostic-only one, would abort the whole CI run.
+
+The low issues cover missing DVC stage `deps`, the `full_multimodal` default reference modes, wording about a `role` column the OOF files don't have, and unused type aliases.
+
+STATUS: EXIT 0 (205.0s)

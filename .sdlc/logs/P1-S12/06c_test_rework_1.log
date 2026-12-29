@@ -1,0 +1,24 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test-rework P1-S12"
+
+--- OUTPUT ---
+I reviewed [P1-S12.md](file:///E:/dev/samav/.sdlc/test_results/P1-S12.md): rows **T-1–T-16** pass, and the only failing row is **T-17**, which is an environment issue outside `P1-S12` code. I did not modify `.venv` yet since removing/reinstalling packages requires your confirmation.
+
+### Findings for T-17
+1. **Broken `torch` namespace directory in `.venv`:**
+   - `E:\dev\samav\.venv\Lib\site-packages\torch` has no `__init__.py` or `torch-*.dist-info` (last modified `12/28/2026 9:54:49 PM`), so Python imports it as a bare namespace module:
+     `<module 'torch' (namespace) from ['E:\\dev\\samav\\.venv\\Lib\\site-packages\\torch']>`
+   - That causes all 42 upstream failures/errors in `uv run pytest` (`AttributeError: module 'torch' has no attribute 'cuda'` in `samav.compute.runtime.probe_hardware_telemetry()` and `AttributeError: module 'torch' has no attribute 'Tensor'` in `scipy._lib._array_api` / `neurokit2`).
+2. **Dry-run comparison against [pyproject.toml](file:///E:/dev/samav/pyproject.toml):**
+   - `uv sync --dry-run --frozen --extra gpu --group ui --group biosignal --group mlops` -> installs only `+ torch==2.16.0` (the other 24 `--extra gpu` packages such as `braindecode==2.1.0`, `pytorch-lightning==2.6.6`, `torchaudio==2.11.1`, `torchmetrics==1.9.0`, `torchinfo==1.8.0`, and `safetensors==0.8.0` are already installed).
+   - `uv sync --dry-run --frozen --group ui --group biosignal --group mlops` -> uninstalls those 24 GPU-extra packages.
+3. **Missing repo-local synthetic teacher artifact:**
+   - `E:\dev\samav\data\synthetic\teacher\deap\multimodal\` is empty (`teacher_audit.json` is missing), while `data/synthetic/{processed,splits,baselines}/deap/` and `data/synthetic/embeddings/deap/{eeg,ppg}/mock/` are present.
+
+### How would you like to proceed?
+1. **(Recommended)** Remove the broken `.venv\Lib\site-packages\torch` directory and run `uv sync --frozen --extra gpu --group ui --group biosignal --group mlops` to restore `torch==2.16.0`.
+2. Remove the broken `.venv\Lib\site-packages\torch` directory and run `uv sync --frozen --group ui --group biosignal --group mlops` (stripping the 24 GPU-extra packages).
+3. Leave `.venv` untouched for now.
+
+Once you confirm option 1 or 2, I will repair `.venv`, run the synthetic CLI smoke chain (`samav norm run` / `samav teacher train --mode all --trainer mock` -> `samav eval run/verify --synthetic -o eval=fast_ci`), and re-run `uv run ruff check . && uv run mypy && uv run pytest`.
+
+STATUS: EXIT 0 (55.3s)

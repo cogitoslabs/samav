@@ -55,6 +55,20 @@ TeacherTrainerName = Literal["torch", "mock"]
 CheckpointType = Literal["vk", "final"]
 TeacherModelName = Literal["multimodal_teacher", "eeg_only_teacher"]
 TeacherLatentRole = Literal["train", "val", "test"]
+EvalMetricName = Literal["auroc", "balanced_accuracy", "macro_f1"]
+ConcordanceMetricName = Literal["balanced_accuracy", "accuracy"]
+ConcordanceAggregationMode = Literal["target_mean", "per_slice"]
+EvalCandidateMode = Literal["multimodal", "full_multimodal"]
+EvalReferenceTeacherMode = Literal["eeg_only", "multimodal"]
+EvalCheckpointType = Literal["vk", "final", "none"]
+EvalModelName = Literal[
+    "multimodal_teacher",
+    "full_multimodal_teacher",
+    "eeg_only_teacher",
+    "multimodal_classical",
+    "eeg_classical",
+    "peripheral_classical",
+]
 
 HF_COMMIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
 HF_REPO_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
@@ -1289,6 +1303,122 @@ class TeacherConfig(BaseModel):
         return self
 
 
+class EvalConfig(BaseModel):
+    """Paired subject-level bootstrap CI, DEAP concordance audit, and Gate 1 policy config."""
+
+    model_config = ConfigDict(
+        strict=True,
+        extra="forbid",
+        frozen=True,
+        validate_default=True,
+    )
+
+    n_bootstrap: int = Field(ge=100, le=50_000)
+    bootstrap_chunk_size: int = Field(ge=16, le=4096)
+    ci_level: float = Field(gt=0.5, lt=1.0, allow_inf_nan=False)
+    min_valid_replicate_ratio: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    primary_metric: EvalMetricName
+    reported_metrics: Annotated[
+        tuple[EvalMetricName, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    bootstrap_gating_targets: Annotated[
+        tuple[BaselineTarget, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    gating_checkpoints: Annotated[
+        tuple[CheckpointType, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    concordance_enabled: bool
+    concordance_min_delta: float = Field(ge=0.0, lt=1.0, allow_inf_nan=False)
+    concordance_metric: ConcordanceMetricName
+    concordance_reported_metrics: Annotated[
+        tuple[ConcordanceMetricName, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    concordance_gating_targets: Annotated[
+        tuple[BaselineTarget, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    concordance_aggregation: ConcordanceAggregationMode
+    concordance_require_ci_low_positive: bool
+    concordance_include_references: bool
+    candidate_mode: EvalCandidateMode
+    reference_teacher_modes: Annotated[
+        tuple[EvalReferenceTeacherMode, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ]
+    reference_classical_model: BaselineModelName
+    eval_subdir: str
+    synthetic_eval_subdir: str
+    mlflow_experiment_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    metric_verify_atol: float = Field(gt=0.0, le=1e-4, allow_inf_nan=False)
+    max_parquet_bytes: int = Field(ge=1024)
+    max_audit_json_bytes: int = Field(ge=1024)
+    ui_cache_entries: int = Field(ge=1, le=256)
+
+    @property
+    def candidate_model_name(self) -> EvalModelName:
+        """Return canonical OOF model_name for the configured candidate teacher mode."""
+        return (
+            "multimodal_teacher"
+            if self.candidate_mode == "multimodal"
+            else "full_multimodal_teacher"
+        )
+
+    @model_validator(mode="after")
+    def _validate_invariants(self) -> "EvalConfig":
+        """Enforce unique non-empty tuples, gating membership, mode disjointness, and safe paths."""
+        tuple_fields: tuple[tuple[str, tuple[object, ...]], ...] = (
+            ("reported_metrics", self.reported_metrics),
+            ("bootstrap_gating_targets", self.bootstrap_gating_targets),
+            ("gating_checkpoints", self.gating_checkpoints),
+            ("concordance_reported_metrics", self.concordance_reported_metrics),
+            ("concordance_gating_targets", self.concordance_gating_targets),
+            ("reference_teacher_modes", self.reference_teacher_modes),
+        )
+        for field_name, items in tuple_fields:
+            if not items:
+                msg = f"{field_name} must be non-empty"
+                raise ValueError(msg)
+            if len(set(items)) != len(items):
+                msg = f"{field_name} must contain unique values, got {items!r}"
+                raise ValueError(msg)
+
+        if self.primary_metric not in self.reported_metrics:
+            msg = (
+                f"primary_metric {self.primary_metric!r} must be in "
+                f"reported_metrics {self.reported_metrics!r}"
+            )
+            raise ValueError(msg)
+        if self.concordance_metric not in self.concordance_reported_metrics:
+            msg = (
+                f"concordance_metric {self.concordance_metric!r} must be in "
+                f"concordance_reported_metrics {self.concordance_reported_metrics!r}"
+            )
+            raise ValueError(msg)
+        if self.candidate_mode in self.reference_teacher_modes:
+            msg = (
+                f"candidate_mode {self.candidate_mode!r} must not appear in "
+                f"reference_teacher_modes {self.reference_teacher_modes!r}"
+            )
+            raise ValueError(msg)
+
+        eval_norm = _validate_safe_rel_posix_path(
+            self.eval_subdir,
+            field_name="eval_subdir",
+        )
+        synth_norm = _validate_safe_rel_posix_path(
+            self.synthetic_eval_subdir,
+            field_name="synthetic_eval_subdir",
+        )
+        if eval_norm == synth_norm:
+            msg = "synthetic_eval_subdir must differ from eval_subdir"
+            raise ValueError(msg)
+        return self
+
+
 class SamavConfig(BaseModel):
     """Root validated runtime configuration for SAMAV."""
 
@@ -1314,3 +1444,4 @@ class SamavConfig(BaseModel):
     embeddings: EmbeddingsConfig | None = None
     normalization: NormalizationConfig | None = None
     teacher: TeacherConfig | None = None
+    eval: EvalConfig | None = None

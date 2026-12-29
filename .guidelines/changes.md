@@ -13,3 +13,4 @@
 | P1-S09 | Frozen PPG Foundation Embedding Caching | Completed | 2026-12-25 |
 | P1-S10 | Per-Subject Baseline Normalization | Completed | 2026-12-26 |
 | P1-S11 | Multimodal Teacher Training & Dual Checkpoints | Completed | 2026-12-28 |
+| P1-S12 | Paired Subject-Level Bootstrap CI & DEAP Concordance Audit | Build in Progress | 2026-12-29 |
