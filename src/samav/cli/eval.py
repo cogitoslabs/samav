@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal, cast
 
 import typer
 from rich.console import Console
@@ -17,10 +17,24 @@ from samav.config.loader import (
 )
 from samav.config.schema import SAFE_IDENTIFIER_PATTERN, EvalCandidateMode, SamavConfig
 from samav.errors import EvaluationError, SamavError
-from samav.eval._io import build_eval_config_overrides
+from samav.eval._io import (
+    build_eval_config_overrides,
+    read_bounded_eval_parquet,
+    resolve_eval_context,
+)
 from samav.eval.pipeline import EvalPipelineRequest, plan_eval_dry_run, run_eval_pipeline
-from samav.eval.schemas import EvalAuditReport, EvalDryRunPlan, EvalVerificationResult
+from samav.eval.schemas import (
+    BOOTSTRAP_FILENAME,
+    CONCORDANCE_FILENAME,
+    EVAL_PROTOCOLS,
+    TEACHER_MODE_TO_MODEL_NAME,
+    EvalAuditReport,
+    EvalDryRunPlan,
+    EvalVerificationResult,
+)
 from samav.eval.verifier import verify_eval
+
+_TEACHER_AUDIT_FILENAME: Final[str] = "teacher_audit.json"
 
 eval_app = typer.Typer(
     help="Gate 1 paired subject-level bootstrap CI & DEAP concordance evaluation.",
@@ -124,43 +138,314 @@ def _render_dry_run_plan(plan: EvalDryRunPlan) -> None:
     _console.print(table)
 
 
-def _render_eval_report(report: EvalAuditReport) -> None:
-    overall_style = "bold green" if report.gate1_overall_passed else "bold red"
-    boot_style = "bold green" if report.gate1_bootstrap_passed else "bold red"
-    conc_style = "bold green" if report.gate1_concordance_passed else "bold red"
-    table = Table(title=f"Gate 1 Evaluation Scorecard ({report.dataset} / {report.candidate_mode})")
-    table.add_column("Check", style="cyan")
-    table.add_column("Status")
-    table.add_column("Details")
-    table.add_row(
-        "Overall Gate 1",
-        f"[{overall_style}]{'PASS' if report.gate1_overall_passed else 'FAIL'}[/{overall_style}]",
-        f"verify_passed={report.passed}, cache_hit={report.cache_hit}, dvc={report.dvc_status}",
+def _short_ref_label(model_name: str) -> str:
+    if model_name.endswith("_classical"):
+        return "vs classical"
+    if model_name.endswith("_teacher"):
+        return f"vs {model_name.removesuffix('_teacher')}"
+    return f"vs {model_name}"
+
+
+def _fmt_signed_3(val: float) -> str:
+    text = f"{val:+.3f}"
+    return text.replace("+0.", "+.").replace("-0.", "-.")
+
+
+def _load_encoder_summary(teacher_dir: Path, *, max_bytes: int) -> str | None:
+    audit_path = teacher_dir / _TEACHER_AUDIT_FILENAME
+    if not audit_path.is_file() or audit_path.is_symlink():
+        return None
+    try:
+        if audit_path.stat().st_size > max_bytes:
+            return None
+        payload = json.loads(audit_path.read_text(encoding="utf-8"))
+        if not isinstance(payload, dict):
+            return None
+        provenance = payload.get("modality_provenance")
+        if not isinstance(provenance, dict):
+            return None
+        parts: list[str] = []
+        for mod in sorted(provenance):
+            entry = provenance[mod]
+            if isinstance(entry, dict) and isinstance(entry.get("encoder_name"), str):
+                parts.append(f"{mod}={entry['encoder_name']}")
+        return ", ".join(parts) if parts else None
+    except (OSError, ValueError):
+        return None
+
+
+def _load_eval_rows(path: Path, *, max_bytes: int) -> list[dict[str, Any]] | None:
+    if not path.is_file() or path.is_symlink():
+        return None
+    try:
+        table = read_bounded_eval_parquet(path, max_bytes=max_bytes, label=path.name)
+        return cast(list[dict[str, Any]], table.to_pylist())
+    except (EvaluationError, OSError, ValueError):
+        return None
+
+
+def _render_bootstrap_matrix(
+    report: EvalAuditReport,
+    boot_rows: list[dict[str, Any]],
+) -> None:
+    ref_models = [
+        *[TEACHER_MODE_TO_MODEL_NAME[m] for m in report.reference_teacher_modes],
+        report.reference_classical_model,
+    ]
+    gating_ckpts = list(report.gating_checkpoints)
+    gating_targets = list(report.bootstrap_gating_targets)
+    index: dict[tuple[str, str, str, str], dict[str, Any]] = {
+        (
+            str(r["protocol"]),
+            str(r["checkpoint_type"]),
+            str(r["target"]),
+            str(r["reference_model"]),
+        ): r
+        for r in boot_rows
+        if str(r["metric"]) == report.primary_metric
+    }
+    protocols = [p for p in EVAL_PROTOCOLS if any(k[0] == p for k in index)]
+
+    table = Table(
+        title=(f"Bootstrap Lift — {report.primary_metric.upper()} (pass requires 95% CI low > 0)")
     )
-    s = report.gate1_summary
-    table.add_row(
-        f"Bootstrap Lift ({report.primary_metric}, ci_low > 0)",
-        f"[{boot_style}]{'PASS' if report.gate1_bootstrap_passed else 'FAIL'}[/{boot_style}]",
-        f"{s.bootstrap_checks_passed}/{s.bootstrap_checks_total} "
-        f"(min ci_low={s.min_bootstrap_ci_low:+.4f})",
-    )
-    table.add_row(
-        f"DEAP Concordance ({report.concordance_metric} > {report.concordance_min_delta:.2f})",
-        f"[{conc_style}]{'PASS' if report.gate1_concordance_passed else 'FAIL'}[/{conc_style}]",
-        f"{s.concordance_checks_passed}/{s.concordance_checks_total} "
-        f"(min delta={s.min_concordance_delta:+.4f}, agg={report.concordance_aggregation})",
-    )
-    table.add_row(
-        "Rows (Bootstrap / Concordance)",
-        f"{report.bootstrap_row_count} / {report.concordance_row_count}",
-        f"B={report.n_bootstrap}, elapsed={report.elapsed_sec:.2f}s, "
-        f"mlflow={report.mlflow_run_id or '-'}",
-    )
+    table.add_column("Protocol", style="cyan")
+    table.add_column("Ckpt", style="magenta")
+    table.add_column("Target", style="green")
+    table.add_column("Cand", justify="right")
+    for ref in ref_models:
+        table.add_column(_short_ref_label(ref), justify="right")
+
+    sig_worse_count = 0
+    sig_worse_protos: list[str] = []
+    closest_row: dict[str, Any] | None = None
+    gating_total = 0
+
+    for proto in protocols:
+        for ckpt in gating_ckpts:
+            for target in gating_targets:
+                cand_val: float | None = None
+                cells: list[str] = []
+                for ref in ref_models:
+                    row = index.get((proto, ckpt, target, ref))
+                    if row is None:
+                        cells.append("-")
+                        continue
+                    gating_total += 1
+                    cand_val = float(row["candidate_score"])
+                    delta = float(row["delta_obs"])
+                    ci_lo = float(row["ci_low"])
+                    ci_hi = float(row["ci_high"])
+                    if bool(row["passed"]):
+                        tag = "[bold green]OK[/bold green]"
+                    elif ci_hi < 0.0:
+                        tag = "[bold red]X[/bold red]"
+                        sig_worse_count += 1
+                        if proto not in sig_worse_protos:
+                            sig_worse_protos.append(proto)
+                    else:
+                        tag = "[yellow]~[/yellow]"
+                    cells.append(
+                        f"{_fmt_signed_3(delta)} [{_fmt_signed_3(ci_lo)},{_fmt_signed_3(ci_hi)}] "
+                        f"{tag}"
+                    )
+                    if not bool(row["passed"]) and (
+                        closest_row is None
+                        or (ci_lo, -float(row["p_value_one_sided"]))
+                        > (
+                            float(closest_row["ci_low"]),
+                            -float(closest_row["p_value_one_sided"]),
+                        )
+                    ):
+                        closest_row = row
+                cand_str = f"{cand_val:.3f}" if cand_val is not None else "-"
+                table.add_row(proto, ckpt, target, cand_str, *cells)
+
     _console.print(table)
-    for slice_name in report.gate1_summary.failed_bootstrap_slices:
-        _console.print(f"[red]BOOT FAIL:[/red] {slice_name}")
-    for slice_name in report.gate1_summary.failed_concordance_slices:
-        _console.print(f"[red]CONC FAIL:[/red] {slice_name}")
+    _console.print(
+        "  Legend: [bold green]OK[/bold green] pass (ci_low > 0)   "
+        "[yellow]~[/yellow] inconclusive (CI spans 0)   "
+        "[bold red]X[/bold red] sig. worse (ci_high < 0)"
+    )
+    notes: list[str] = []
+    if closest_row is not None:
+        notes.append(
+            f"Closest: {closest_row['protocol']}/{closest_row['checkpoint_type']} "
+            f"{closest_row['target']} {_short_ref_label(str(closest_row['reference_model']))} "
+            f"({float(closest_row['delta_obs']):+.4f}, "
+            f"CI [{float(closest_row['ci_low']):+.4f}, {float(closest_row['ci_high']):+.4f}], "
+            f"p={float(closest_row['p_value_one_sided']):.3f})"
+        )
+    if sig_worse_count:
+        notes.append(
+            f"Sig. worse: {sig_worse_count}/{gating_total} ({', '.join(sig_worse_protos)})"
+        )
+    diag_scores = [
+        float(r["candidate_score"])
+        for r in boot_rows
+        if str(r["metric"]) == report.primary_metric
+        and str(r["target"]) not in gating_targets
+        and str(r["checkpoint_type"]) in gating_ckpts
+    ]
+    if diag_scores:
+        notes.append(f"Diagnostic (non-gating): {min(diag_scores):.3f}-{max(diag_scores):.3f}")
+    if notes:
+        _console.print("  " + " | ".join(notes))
+
+
+def _render_concordance_matrix(
+    report: EvalAuditReport,
+    conc_rows: list[dict[str, Any]],
+) -> None:
+    gating_ckpts = list(report.gating_checkpoints)
+    gating_targets = list(report.concordance_gating_targets)
+    index: dict[tuple[str, str, str], dict[str, Any]] = {
+        (str(r["protocol"]), str(r["checkpoint_type"]), str(r["target"])): r
+        for r in conc_rows
+        if str(r["metric"]) == report.concordance_metric
+        and str(r["model_name"]) == report.candidate_model
+    }
+    protocols = [p for p in EVAL_PROTOCOLS if any(k[0] == p for k in index)]
+    bar = report.concordance_min_delta
+    agg_label = "Mean Δ" if report.concordance_aggregation == "target_mean" else "Min Δ"
+
+    table = Table(
+        title=(
+            f"DEAP Concordance — {report.concordance_metric} "
+            f"(pass requires {report.concordance_aggregation} Δ > {bar:+.3f})"
+        )
+    )
+    table.add_column("Protocol", style="cyan")
+    table.add_column("Ckpt", style="magenta")
+    for target in gating_targets:
+        table.add_column(f"{target} Δ", justify="right")
+    table.add_column(agg_label, justify="right")
+    table.add_column("vs Bar", justify="right")
+    table.add_column("Status", justify="center")
+
+    positive_rows = 0
+    total_rows = 0
+    closest_label: str | None = None
+    closest_gap = float("-inf")
+    closest_val = 0.0
+
+    for proto in protocols:
+        for ckpt in gating_ckpts:
+            deltas: list[float] = []
+            ci_lows: list[float] = []
+            target_cells: list[str] = []
+            for target in gating_targets:
+                row = index.get((proto, ckpt, target))
+                if row is None:
+                    target_cells.append("-")
+                    continue
+                d_val = float(row["delta_concordance"])
+                c_lo = float(row["ci_low"])
+                deltas.append(d_val)
+                ci_lows.append(c_lo)
+                mark = "*" if d_val > bar else ""
+                target_cells.append(f"{_fmt_signed_3(d_val)}{mark}")
+            if not deltas:
+                continue
+            total_rows += 1
+            agg_val = (
+                sum(deltas) / len(deltas)
+                if report.concordance_aggregation == "target_mean"
+                else min(deltas)
+            )
+            if agg_val > 0.0:
+                positive_rows += 1
+            gap = agg_val - bar
+            if report.concordance_require_ci_low_positive:
+                row_passed = agg_val > bar and all(c > 0.0 for c in ci_lows)
+            else:
+                row_passed = agg_val > bar
+            if not row_passed and gap > closest_gap:
+                closest_gap = gap
+                closest_label = f"{proto}/{ckpt}"
+                closest_val = agg_val
+            status_str = "[bold green]PASS[/bold green]" if row_passed else "[yellow]MISS[/yellow]"
+            table.add_row(
+                proto,
+                ckpt,
+                *target_cells,
+                f"{agg_val:+.4f}",
+                f"{gap:+.4f}",
+                status_str,
+            )
+
+    _console.print(table)
+    summary_parts = [f"Positive gaps: {positive_rows}/{total_rows} (* > bar)"]
+    if closest_label is not None:
+        summary_parts.append(
+            f"Closest: {closest_label} ({closest_val:+.4f}, gap {closest_gap:+.4f})"
+        )
+    _console.print("  " + " | ".join(summary_parts))
+
+
+def _render_eval_report(
+    report: EvalAuditReport,
+    *,
+    eval_dir: Path | None = None,
+    candidate_teacher_dir: Path | None = None,
+    max_parquet_bytes: int = 268_435_456,
+    max_audit_json_bytes: int = 4_194_304,
+) -> None:
+    verify_style = "bold green" if report.passed else "bold red"
+    gate_style = "bold green" if report.gate1_overall_passed else "bold red"
+    s = report.gate1_summary
+
+    encoders_str = (
+        _load_encoder_summary(candidate_teacher_dir, max_bytes=max_audit_json_bytes)
+        if candidate_teacher_dir is not None
+        else None
+    )
+    meta_parts = [
+        f"{report.n_subjects} subj, {report.n_windows} win",
+        f"B={report.n_bootstrap}",
+    ]
+    if encoders_str:
+        meta_parts.insert(0, encoders_str)
+
+    _console.print(
+        f"[bold]Gate 1 Evaluation — {report.dataset} / {report.candidate_mode}[/bold] "
+        f"({' | '.join(meta_parts)})"
+    )
+    _console.print(
+        f"  Integrity Verification : [{verify_style}]"
+        f"{'PASS' if report.passed else 'FAIL'}[/{verify_style}]  "
+        f"({len(report.errors)} errors, {len(report.warnings)} warnings, "
+        f"cache_hit={report.cache_hit}, dvc={report.dvc_status}, "
+        f"{report.elapsed_sec:.2f}s, mlflow={report.mlflow_run_id or '-'})"
+    )
+    _console.print(
+        f"  Statistical Gate 1     : [{gate_style}]"
+        f"{'PASS' if report.gate1_overall_passed else 'FAIL'}[/{gate_style}]  "
+        f"(Bootstrap {s.bootstrap_checks_passed}/{s.bootstrap_checks_total} | "
+        f"Concordance {s.concordance_checks_passed}/{s.concordance_checks_total})"
+    )
+
+    boot_rows = (
+        _load_eval_rows(eval_dir / BOOTSTRAP_FILENAME, max_bytes=max_parquet_bytes)
+        if eval_dir is not None
+        else None
+    )
+    conc_rows = (
+        _load_eval_rows(eval_dir / CONCORDANCE_FILENAME, max_bytes=max_parquet_bytes)
+        if (eval_dir is not None and report.concordance_enabled)
+        else None
+    )
+
+    if boot_rows is not None:
+        _render_bootstrap_matrix(report, boot_rows)
+        if report.concordance_enabled and conc_rows is not None:
+            _render_concordance_matrix(report, conc_rows)
+    else:
+        for slice_name in s.failed_bootstrap_slices:
+            _console.print(f"[red]BOOT FAIL:[/red] {slice_name}")
+        for slice_name in s.failed_concordance_slices:
+            _console.print(f"[red]CONC FAIL:[/red] {slice_name}")
+
     for warn in report.warnings:
         _console.print(f"[yellow]WARN:[/yellow] {warn}")
     for err in report.errors:
@@ -261,7 +546,27 @@ def eval_run_cmd(
     if output_format == "json":
         typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
     else:
-        _render_eval_report(report)
+        ctx = resolve_eval_context(
+            config=cfg,
+            dataset=dataset,
+            synthetic=synthetic,
+            data_dir=data_dir,
+            processed_dir=processed_dir,
+            splits_dir=splits_dir,
+            baselines_dir=baselines_dir,
+            teacher_root=teacher_root,
+            eval_dir=eval_dir,
+        )
+        eval_cfg = cfg.eval
+        _render_eval_report(
+            report,
+            eval_dir=ctx.eval_dir,
+            candidate_teacher_dir=ctx.candidate_teacher_dir,
+            max_parquet_bytes=eval_cfg.max_parquet_bytes if eval_cfg is not None else 268_435_456,
+            max_audit_json_bytes=eval_cfg.max_audit_json_bytes
+            if eval_cfg is not None
+            else 4_194_304,
+        )
 
     if not report.passed or (fail_on_gate and not report.gate1_overall_passed):
         raise typer.Exit(code=1)

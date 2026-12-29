@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S12"
+
+--- OUTPUT ---
+Verified all 6 `accepted` documentation review items in [P1-S12.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S12.md) against [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md) (commit `3f981f1`, as `git diff docs/Doc-P1-S12.md` is clean) and live code/configs, and closed them while keeping all table columns and `DOC-*` IDs intact:
+
+- **DOC-1 (`closed`):** Updated `09_teacher_training.py` and `test_ui_teacher.py` summaries in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md#L359) to match the `st.caption`, `"Encoder mismatch"` `st.warning`, and assertions in `git diff 8af1f84..HEAD`.
+- **DOC-2 (`closed`):** Updated orphan-file remediation in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md#L267) to require manual removal (`_promote_with_rollback` in [pipeline.py](file:///E:/dev/samav/src/samav/eval/pipeline.py#L273-L325) only swaps the 3 known files; `_check_orphan_files` in [verifier.py](file:///E:/dev/samav/src/samav/eval/verifier.py#L152-L168) runs only when `is_live=True`).
+- **DOC-3 (`closed`):** Expanded the environment variable table in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md#L328-L342) and noted `SAMAV_SKIP_CLOUD` enforcement in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py#L341-L344), matching [config.yaml](file:///E:/dev/samav/configs/config.yaml), [local.yaml](file:///E:/dev/samav/configs/paths/local.yaml), [mlflow.yaml](file:///E:/dev/samav/configs/tracking/mlflow.yaml), and [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py#L67-L77).
+- **DOC-4 (`closed`):** Distinguished `P1-S11`'s 7 `RunBundle` params ([test_teacher_pipeline.py](file:///E:/dev/samav/tests/test_teacher_pipeline.py#L131-L145)) from `P1-S12`'s 7 `eval_*` params ([pipeline.py](file:///E:/dev/samav/src/samav/eval/pipeline.py#L165-L173)) in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md#L281).
+- **DOC-5 (`closed`):** Added `Refusing symlinked audit file: <path>` ([eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py#L155-L156)) at [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md#L268) and listed `docs/Doc-P1-S12.md` and `.guidelines/changes.md` at [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md#L361).
+- **DOC-6 (`closed`):** Noted in [Doc-P1-S12.md](file:///E:/dev/samav/docs/Doc-P1-S12.md#L181-L192) that `eval_deap_r1_2` in [dvc.yaml](file:///E:/dev/samav/dvc.yaml#L100-L110) is not yet in [dvc.lock](file:///E:/dev/samav/dvc.lock) (ends at `normalize_deap`), so `uv run dvc repro eval_deap_r1_2` must run before `uv run dvc push`.
+
+**Counts:** `6` closed, `0` open
+
+Docs verified — ready to complete
+
+STATUS: EXIT 0 (92.2s)
