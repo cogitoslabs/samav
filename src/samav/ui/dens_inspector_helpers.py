@@ -16,18 +16,10 @@ from samav.config.schema import DatasetConfig
 from samav.data.schemas import DatasetAuditReport, ProvenanceManifest
 from samav.data.verifier import MANIFEST_ARROW_SCHEMA
 from samav.errors import DataIngestionError
+from samav.ui._stat_token import StatToken as StatToken
+from samav.ui._stat_token import stat_token as stat_token
 
 DENS_WAVEFORM_CHANNELS: Final[tuple[str, ...]] = ("Fp1", "Fp2", "Cz", "ECG")
-StatToken = tuple[str, bool, int | None, int | None]
-
-
-def stat_token(label: str, path: Path) -> StatToken:
-    """Return lstat()-based cache invalidation token without following symlinks."""
-    try:
-        st_res = path.lstat()
-    except OSError:
-        return (label, False, None, None)
-    return (label, path.is_symlink(), st_res.st_mtime_ns, st_res.st_size)
 
 
 _LOOPBACK_HOSTS: Final[frozenset[str]] = frozenset({"127.0.0.1", "localhost", "::1"})
@@ -78,9 +70,14 @@ def dens_cache_tokens(processed_dir: Path, raw_dir: Path) -> tuple[StatToken, ..
 def validate_workspace_bids_dir(raw_path: str, *, allowed_roots: tuple[Path, ...]) -> Path:
     """Validate a workspace-confined non-symlink local BIDS directory path."""
     raw = Path(raw_path).expanduser()
-    if raw.is_symlink():
-        msg = f"Refusing symlink BIDS directory: {raw}"
-        raise DataIngestionError(msg)
+    current = raw
+    while True:
+        if current.is_symlink():
+            msg = f"Refusing symlink BIDS directory: {current}"
+            raise DataIngestionError(msg)
+        if current.parent == current:
+            break
+        current = current.parent
     candidate = raw.resolve()
     for root in allowed_roots:
         if candidate.is_relative_to(root.resolve()):
@@ -135,6 +132,12 @@ def load_dens_audit_and_provenance(
         )
     if prov_path.is_file():
         try:
+            if prov_path.stat().st_size > max_audit_bytes:
+                return DensArtifactBundle(
+                    status="corrupt",
+                    audit_report=report,
+                    error_message=f"provenance.json exceeds max size ({max_audit_bytes} bytes).",
+                )
             provenance = ProvenanceManifest.model_validate_json(
                 prov_path.read_text(encoding="utf-8")
             )
@@ -158,10 +161,17 @@ def compute_deap_parity_summary(
     schema_ok = False
     if manifest_path.is_file() and not manifest_path.is_symlink():
         try:
-            table = pq.read_table(manifest_path)
-            schema_ok = table.schema.equals(MANIFEST_ARROW_SCHEMA, check_metadata=False)
-            if not schema_ok:
-                details.append("manifest.parquet schema differs from MANIFEST_ARROW_SCHEMA")
+            manifest_size = manifest_path.stat().st_size
+            if manifest_size > dens_cfg.max_manifest_bytes:
+                details.append(
+                    f"manifest.parquet size ({manifest_size} bytes) exceeds cap "
+                    f"({dens_cfg.max_manifest_bytes} bytes)"
+                )
+            else:
+                table = pq.read_table(manifest_path)
+                schema_ok = table.schema.equals(MANIFEST_ARROW_SCHEMA, check_metadata=False)
+                if not schema_ok:
+                    details.append("manifest.parquet schema differs from MANIFEST_ARROW_SCHEMA")
         except OSError as exc:
             details.append(f"Failed reading manifest.parquet: {exc}")
     else:
@@ -174,43 +184,72 @@ def compute_deap_parity_summary(
     n_eeg = 0
     n_cardiac = 0
     n_eda = 0
+    all_npz_ok = False
 
     signals_dir = processed_dir / "signals"
-    sample_npz = (
-        sorted(p for p in signals_dir.glob("s*.npz") if not p.is_symlink())
+    all_npz_entries = (
+        sorted(signals_dir.glob("s*.npz"))
         if signals_dir.is_dir() and not signals_dir.is_symlink()
         else []
     )
-    if sample_npz:
-        try:
-            with np.load(sample_npz[0], allow_pickle=False) as archive:
-                ch_names = tuple(str(x) for x in archive["channel_names"].tolist())
-                ch_mods = tuple(str(x) for x in archive["channel_modalities"].tolist())
-                sample_rate_hz = int(archive["sample_rate_hz"])
-                baseline_end = int(archive["baseline_end_sample"])
-            actual_eeg = tuple(n for n, m in zip(ch_names, ch_mods, strict=True) if m == "eeg")
-            eeg_names_match = actual_eeg == expected_eeg
-            n_eeg = len(actual_eeg)
-            n_cardiac = sum(1 for m in ch_mods if m == "ppg")
-            n_eda = sum(1 for m in ch_mods if m == "eda")
-            if not eeg_names_match:
-                details.append("EEG channel sequence does not match DEAP 32-ch 10-20 order")
-            if sample_rate_hz != deap_cfg.sample_rate_hz:
-                details.append(
-                    f"sample_rate_hz ({sample_rate_hz}) != DEAP ({deap_cfg.sample_rate_hz})"
-                )
-            exp_base = deap_cfg.baseline_sec * deap_cfg.sample_rate_hz
-            if baseline_end != exp_base:
-                details.append(f"baseline_end_sample ({baseline_end}) != DEAP ({exp_base})")
-            if n_eda != 0:
-                details.append(f"Unexpected EDA channel count for DENS: {n_eda}")
-        except (OSError, ValueError, KeyError) as exc:
-            details.append(f"Failed inspecting {sample_npz[0].name}: {exc}")
-    else:
+    if not all_npz_entries:
         details.append("No signals/s*.npz files found for parity check")
+    else:
+        exp_base = deap_cfg.baseline_sec * deap_cfg.sample_rate_hz
+        all_npz_ok = True
+        for idx, npz_path in enumerate(all_npz_entries):
+            if npz_path.is_symlink():
+                details.append(f"Refusing symlink signal archive: {npz_path.name}")
+                all_npz_ok = False
+                continue
+            try:
+                with np.load(npz_path, allow_pickle=False) as archive:
+                    ch_names = tuple(str(x) for x in archive["channel_names"].tolist())
+                    ch_mods = tuple(str(x) for x in archive["channel_modalities"].tolist())
+                    cur_sr = int(archive["sample_rate_hz"])
+                    cur_base = int(archive["baseline_end_sample"])
+                actual_eeg = tuple(n for n, m in zip(ch_names, ch_mods, strict=True) if m == "eeg")
+                cur_eeg_match = actual_eeg == expected_eeg
+                cur_cardiac = sum(1 for m in ch_mods if m == "ppg")
+                cur_eda = sum(1 for m in ch_mods if m == "eda")
+                if idx == 0:
+                    sample_rate_hz = cur_sr
+                    baseline_end = cur_base
+                    eeg_names_match = cur_eeg_match
+                    n_eeg = len(actual_eeg)
+                    n_cardiac = cur_cardiac
+                    n_eda = cur_eda
+                if not cur_eeg_match:
+                    details.append(
+                        f"{npz_path.name}: EEG channel sequence does not match DEAP 32-ch order"
+                    )
+                    all_npz_ok = False
+                if cur_sr != deap_cfg.sample_rate_hz:
+                    details.append(
+                        f"{npz_path.name}: sample_rate_hz ({cur_sr}) "
+                        f"!= DEAP ({deap_cfg.sample_rate_hz})"
+                    )
+                    all_npz_ok = False
+                if cur_base != exp_base:
+                    details.append(
+                        f"{npz_path.name}: baseline_end_sample ({cur_base}) != DEAP ({exp_base})"
+                    )
+                    all_npz_ok = False
+                if cur_cardiac != 1:
+                    details.append(
+                        f"{npz_path.name}: unexpected cardiac channel count: {cur_cardiac}"
+                    )
+                    all_npz_ok = False
+                if cur_eda != 0:
+                    details.append(f"{npz_path.name}: unexpected EDA channel count: {cur_eda}")
+                    all_npz_ok = False
+            except (OSError, ValueError, KeyError) as exc:
+                details.append(f"Failed inspecting {npz_path.name}: {exc}")
+                all_npz_ok = False
 
     passed = (
         schema_ok
+        and all_npz_ok
         and eeg_names_match
         and sample_rate_hz == deap_cfg.sample_rate_hz
         and baseline_end == deap_cfg.baseline_sec * deap_cfg.sample_rate_hz

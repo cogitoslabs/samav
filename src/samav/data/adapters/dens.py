@@ -5,14 +5,14 @@ import json
 import math
 import os
 import re
+import tempfile
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Final
-from urllib.parse import urlparse
+from typing import Any, BinaryIO, Final, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -37,7 +37,28 @@ from samav.errors import CloudInfraError, DataIngestionError
 
 OPENNEURO_GRAPHQL_URL: Final[str] = "https://openneuro.org/crn/graphql"
 _STREAM_CHUNK_BYTES: Final[int] = 1024 * 1024
+_MAX_GRAPHQL_RESPONSE_BYTES: Final[int] = 16 * 1024 * 1024
 _SYNTHETIC_SET_FORMAT: Final[str] = "samav_synthetic_fdt_v1"
+_FloatT = TypeVar("_FloatT", np.float32, np.float64)
+
+
+def write_json_atomic(path: Path, payload: Mapping[str, Any]) -> None:
+    """Write JSON payload atomically via same-directory temp file and os.replace."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        dir=path.parent,
+        prefix=f".{path.name}.",
+        suffix=".tmp",
+    )
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+        os.replace(tmp_path, path)
+    except Exception:
+        if tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
+        raise
 _EGI_129_NAMES: Final[tuple[str, ...]] = tuple(f"E{idx}" for idx in range(1, 130))
 _BIDS_SUB_REGEX: Final[re.Pattern[str]] = re.compile(r"^sub-[A-Za-z0-9]+$")
 _MAX_TREE_DEPTH: Final[int] = 8
@@ -242,6 +263,9 @@ def _parse_beh_tsv(
                     if not (lo <= rval <= hi):
                         msg = f"{rname}={rval} outside [{lo}, {hi}] in {ctx}"
                         raise DataIngestionError(msg)
+                if stem in ratings_by_stem:
+                    msg = f"Duplicate stimulus stem {stem!r} in {ctx}"
+                    raise DataIngestionError(msg)
                 ratings_by_stem[stem] = (valence, arousal, dominance, liking)
     except DataIngestionError:
         raise
@@ -405,11 +429,18 @@ def _validate_subject_trial_count(
         raise DataIngestionError(msg)
 
 
-def _read_synthetic_set_header(set_path: Path) -> dict[str, Any] | None:
+def _read_synthetic_set_header(
+    set_path: Path,
+    *,
+    max_file_bytes: int | None = None,
+) -> dict[str, Any] | None:
     """Return parsed JSON header if set_path is a SAMAV pure-NumPy synthetic .set sidecar."""
     try:
-        head = set_path.read_text(encoding="utf-8", errors="ignore")[:8192]
+        with set_path.open("r", encoding="utf-8", errors="ignore") as handle:
+            head = handle.read(8192)
         if _SYNTHETIC_SET_FORMAT not in head:
+            return None
+        if max_file_bytes is not None and set_path.stat().st_size > max_file_bytes:
             return None
         payload = json.loads(set_path.read_text(encoding="utf-8"))
         if isinstance(payload, dict) and payload.get("format") == _SYNTHETIC_SET_FORMAT:
@@ -425,7 +456,7 @@ def _probe_recording_num_samples(
     dataset_cfg: DatasetConfig,
 ) -> int:
     """Determine raw sample count without loading full .fdt signal buffer into memory."""
-    synth_header = _read_synthetic_set_header(set_path)
+    synth_header = _read_synthetic_set_header(set_path, max_file_bytes=dataset_cfg.max_raw_file_bytes)
     if synth_header is not None:
         datfile = str(synth_header.get("datfile", ""))
         _validate_set_datfile_reference(
@@ -490,10 +521,19 @@ def _load_real_eeglab_recording(
     # Drop unused auxiliary channels (EMG, EMG_2, etc.) before reading .fdt into RAM.
     raw.pick(list(required_channels))
     raw.load_data()
-    data = np.asarray(raw.get_data(), dtype=np.float64) * 1e6
     ch_names = tuple(str(name) for name in raw.ch_names)
+    data = raw.get_data()
     del raw
+    data = data.astype(np.float64, copy=False)
+    np.multiply(data, 1e6, out=data)
     return data, ch_names
+
+
+def _require_positive_strict_int(value: Any, *, field_name: str, context: Path) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+        msg = f"Invalid {field_name} in synthetic .set header: {context}"
+        raise DataIngestionError(msg)
+    return value
 
 
 def _load_synthetic_fdt_recording(
@@ -504,16 +544,36 @@ def _load_synthetic_fdt_recording(
     expected_sfreq: float,
 ) -> tuple[NDArray[np.float32], tuple[str, ...]]:
     """Pure-NumPy loader for SAMAV synthetic .set/.fdt recordings (already in float32 uV)."""
-    datfile = str(header.get("datfile", ""))
+    datfile = header.get("datfile", "")
+    if not isinstance(datfile, str):
+        msg = f"Invalid datfile in synthetic .set header: {set_path}"
+        raise DataIngestionError(msg)
     fdt_path = _validate_set_datfile_reference(set_path, datfile, max_file_bytes=max_file_bytes)
-    srate = float(header.get("srate", 0.0))
+    raw_srate = header.get("srate")
+    if (
+        isinstance(raw_srate, bool)
+        or not isinstance(raw_srate, (int, float))
+        or not math.isfinite(float(raw_srate))
+    ):
+        msg = f"Invalid srate in synthetic .set header: {set_path}"
+        raise DataIngestionError(msg)
+    srate = float(raw_srate)
     if abs(srate - expected_sfreq) > 1e-3:
         msg = f"{set_path} sampling rate {srate} Hz != expected {expected_sfreq} Hz"
         raise DataIngestionError(msg)
-    nbchan = int(header["nbchan"])
-    pnts = int(header["pnts"])
-    chanlocs = header.get("chanlocs", [])
-    ch_names = tuple(str(item["labels"]) for item in chanlocs)
+    nbchan = _require_positive_strict_int(header.get("nbchan"), field_name="nbchan", context=set_path)
+    pnts = _require_positive_strict_int(header.get("pnts"), field_name="pnts", context=set_path)
+    chanlocs = header.get("chanlocs")
+    if not isinstance(chanlocs, list):
+        msg = f"Invalid chanlocs in synthetic .set header: {set_path}"
+        raise DataIngestionError(msg)
+    parsed_names: list[str] = []
+    for item in chanlocs:
+        if not isinstance(item, dict) or not isinstance(item.get("labels"), str) or not item["labels"]:
+            msg = f"Malformed chanlocs entry in synthetic .set header: {set_path}"
+            raise DataIngestionError(msg)
+        parsed_names.append(item["labels"])
+    ch_names = tuple(parsed_names)
     if len(ch_names) != nbchan:
         msg = f"{set_path} chanlocs length ({len(ch_names)}) != nbchan ({nbchan})"
         raise DataIngestionError(msg)
@@ -523,6 +583,37 @@ def _load_synthetic_fdt_recording(
         msg = f"{fdt_path} size ({raw_arr.size}) != nbchan*pnts ({nbchan * pnts})"
         raise DataIngestionError(msg)
     return np.asarray(raw_arr.reshape((nbchan, pnts)), dtype=np.float32), ch_names
+
+
+def _extract_car_target_channels(
+    data: NDArray[_FloatT],
+    ch_names: tuple[str, ...],
+    *,
+    set_path: Path,
+    required_channels: tuple[str, ...],
+    target_raw_names: tuple[str, ...],
+    apply_eeg_car: bool,
+    dtype: type[_FloatT],
+) -> NDArray[_FloatT]:
+    """Validate channels, optionally apply in-place E1..E129 CAR, and extract target order."""
+    name_to_idx = {name: idx for idx, name in enumerate(ch_names)}
+    missing = [ch for ch in required_channels if ch not in name_to_idx]
+    if missing:
+        msg = f"{set_path} missing required channels: {missing[:10]}"
+        raise DataIngestionError(msg)
+    egi_indices = [name_to_idx[name] for name in _EGI_129_NAMES]
+    target_indices = [name_to_idx[name] for name in target_raw_names]
+    if apply_eeg_car:
+        n_egi = len(_EGI_129_NAMES)
+        if egi_indices == list(range(n_egi)):
+            eeg_129 = data[:n_egi, :]
+            eeg_129 -= np.mean(eeg_129, axis=0, keepdims=True, dtype=dtype)
+        else:
+            eeg_copy = data[egi_indices, :]
+            eeg_copy -= np.mean(eeg_copy, axis=0, keepdims=True, dtype=dtype)
+            data[egi_indices, :] = eeg_copy
+            del eeg_copy
+    return np.ascontiguousarray(data[target_indices, :], dtype=dtype)
 
 
 def _condition_and_resample_real(
@@ -623,7 +714,16 @@ def _graphql_list_files(
     )
     try:
         with opener.open(req, timeout=timeout_seconds) as resp:
-            payload = json.loads(resp.read().decode("utf-8"))
+            raw_bytes = resp.read(_MAX_GRAPHQL_RESPONSE_BYTES + 1)
+            if len(raw_bytes) > _MAX_GRAPHQL_RESPONSE_BYTES:
+                msg = (
+                    f"OpenNeuro GraphQL response for {dataset_id}@{tag} exceeded "
+                    f"{_MAX_GRAPHQL_RESPONSE_BYTES} bytes"
+                )
+                raise DataIngestionError(msg)
+            payload = json.loads(raw_bytes.decode("utf-8"))
+    except DataIngestionError:
+        raise
     except (urllib.error.URLError, OSError, json.JSONDecodeError, ValueError) as exc:
         msg = (
             f"OpenNeuro GraphQL query failed for {dataset_id}@{tag}: {exc}. "
@@ -660,12 +760,16 @@ def fetch_openneuro_snapshot(
         msg = "DatasetConfig.openneuro_dataset_id is required for --fetch-openneuro"
         raise DataIngestionError(msg)
 
-    _validate_https_download_url(OPENNEURO_GRAPHQL_URL, dataset_cfg.allowed_download_hosts)
+    _validate_https_download_url(
+        OPENNEURO_GRAPHQL_URL,
+        dataset_cfg.allowed_download_hosts,
+        label="DENS",
+    )
     active_opener = (
         opener
         if opener is not None
         else urllib.request.build_opener(
-            _AllowlistedRedirectHandler(dataset_cfg.allowed_download_hosts)
+            _AllowlistedRedirectHandler(dataset_cfg.allowed_download_hosts, label="DENS")
         )
     )
 
@@ -684,6 +788,7 @@ def fetch_openneuro_snapshot(
     excluded_set = set(dataset_cfg.excluded_subjects)
     queue: list[tuple[str | None, PurePosixPath, int]] = [(None, PurePosixPath(""), 0)]
     planned_files: list[tuple[str, int, str]] = []
+    seen_rel_paths: set[str] = set()
     total_bytes = 0
 
     while queue:
@@ -719,13 +824,28 @@ def fetch_openneuro_snapshot(
                 queue.append((child_tree, entry_rel, depth + 1))
                 continue
 
-            size_val = int(entry.get("size") or 0)
+            raw_size = entry.get("size")
+            if raw_size is None:
+                size_val = 0
+            elif isinstance(raw_size, bool) or not isinstance(raw_size, int) or raw_size < 0:
+                msg = (
+                    f"Invalid file size {raw_size!r} returned for OpenNeuro file "
+                    f"{entry_rel.as_posix()}"
+                )
+                raise DataIngestionError(msg)
+            else:
+                size_val = raw_size
             if size_val > dataset_cfg.max_raw_file_bytes:
                 msg = (
                     f"OpenNeuro file {entry_rel.as_posix()} size ({size_val}) exceeds "
                     f"max_raw_file_bytes ({dataset_cfg.max_raw_file_bytes})"
                 )
                 raise DataIngestionError(msg)
+            rel_posix = entry_rel.as_posix()
+            if rel_posix in seen_rel_paths:
+                msg = f"Duplicate OpenNeuro file entry returned for {rel_posix}"
+                raise DataIngestionError(msg)
+            seen_rel_paths.add(rel_posix)
             total_bytes += size_val
             if total_bytes > dataset_cfg.max_raw_total_bytes:
                 msg = (
@@ -736,13 +856,14 @@ def fetch_openneuro_snapshot(
 
             urls = entry.get("urls") or []
             if not isinstance(urls, list) or not urls:
-                msg = f"No download URL returned for OpenNeuro file {entry_rel.as_posix()}"
+                msg = f"No download URL returned for OpenNeuro file {rel_posix}"
                 raise DataIngestionError(msg)
             download_url = _validate_https_download_url(
                 str(urls[0]),
                 dataset_cfg.allowed_download_hosts,
+                label="DENS",
             )
-            planned_files.append((entry_rel.as_posix(), size_val, download_url))
+            planned_files.append((rel_posix, size_val, download_url))
             if len(planned_files) > dataset_cfg.max_raw_files:
                 msg = (
                     f"OpenNeuro file count exceeded max_raw_files ({dataset_cfg.max_raw_files})"
@@ -825,6 +946,7 @@ class DensAdapter:
         expected_synthetic_subjects: int | None = None,
     ) -> None:
         self._raw_dir = raw_dir
+        self._source_dir = raw_dir
         self._cfg = dataset_cfg
         self._source_type = source_type
         self._storage_port = storage_port
@@ -842,6 +964,11 @@ class DensAdapter:
     def runtime_dropped_trials(self) -> tuple[DroppedTrialRecord, ...]:
         """Return any additional trials dropped during 128 Hz bounds re-check."""
         return tuple(self._runtime_dropped_trials)
+
+    @property
+    def aligned_trial_count(self) -> int:
+        """Return total number of aligned valid trials indexed by onboard()."""
+        return sum(len(alignment.trials) for alignment in self._alignment_by_sid.values())
 
     def channel_metadata(self) -> ChannelMetadata:
         """Return ordered canonical DENS channel metadata (32 EEG + 1 ECG as 'ppg')."""
@@ -922,16 +1049,14 @@ class DensAdapter:
                 )
                 raise DataIngestionError(msg)
 
-            _assert_confined_non_symlink(set_path, root_dir, label=set_path.name)
-            _assert_confined_non_symlink(fdt_path, root_dir, label=fdt_path.name)
-            _assert_confined_non_symlink(events_path, root_dir, label=events_path.name)
-            _assert_confined_non_symlink(beh_path, root_dir, label=beh_path.name)
-            if fdt_path.stat().st_size > self._cfg.max_raw_file_bytes:
-                msg = (
-                    f"Raw .fdt file {fdt_path} exceeds max_raw_file_bytes "
-                    f"({self._cfg.max_raw_file_bytes})"
-                )
-                raise DataIngestionError(msg)
+            for fpath in (set_path, fdt_path, events_path, beh_path):
+                _assert_confined_non_symlink(fpath, root_dir, label=fpath.name)
+                if fpath.stat().st_size > self._cfg.max_raw_file_bytes:
+                    msg = (
+                        f"Raw BIDS file {fpath} exceeds max_raw_file_bytes "
+                        f"({self._cfg.max_raw_file_bytes})"
+                    )
+                    raise DataIngestionError(msg)
 
             retained.append(
                 _SubjectPaths(
@@ -953,7 +1078,11 @@ class DensAdapter:
             if not self._cfg.openneuro_dataset_id:
                 msg = "DatasetConfig.openneuro_dataset_id is required for --fetch-openneuro"
                 raise DataIngestionError(msg)
-            _validate_https_download_url(OPENNEURO_GRAPHQL_URL, self._cfg.allowed_download_hosts)
+            _validate_https_download_url(
+                OPENNEURO_GRAPHQL_URL,
+                self._cfg.allowed_download_hosts,
+                label="DENS",
+            )
             expected_count = self._cfg.expected_subjects
             source_label = f"{self._cfg.openneuro_dataset_id}@{self._cfg.version}"
         else:
@@ -1004,19 +1133,22 @@ class DensAdapter:
             if not source_path.is_dir() or source_path.is_symlink():
                 msg = f"Invalid DENS local BIDS directory: {source_path}"
                 raise DataIngestionError(msg)
-            self._raw_dir = source_path
+            self._source_dir = source_path
             source_label = source_path.name
         elif self._source_type == "openneuro":
+            self._source_dir = self._raw_dir
             fetch_openneuro_snapshot(self._raw_dir, self._cfg, opener=self._opener)
             source_label = f"{self._cfg.openneuro_dataset_id}@{self._cfg.version}"
         else:
+            self._source_dir = self._raw_dir
             source_label = self._raw_dir.name
 
-        retained_paths, excluded_subjects = self._discover_bids_subjects(self._raw_dir)
-        self._validate_retained_subject_count(len(retained_paths), str(self._raw_dir))
+        retained_paths, excluded_subjects = self._discover_bids_subjects(self._source_dir)
+        self._validate_retained_subject_count(len(retained_paths), str(self._source_dir))
 
         self._subject_paths_by_sid.clear()
         self._alignment_by_sid.clear()
+        self._runtime_dropped_trials.clear()
         all_dropped: list[DroppedTrialRecord] = []
         subject_id_map: dict[str, str] = {}
         unique_stems: set[str] = set()
@@ -1024,10 +1156,17 @@ class DensAdapter:
         total_bytes = 0
 
         for meta_name in sorted(_ROOT_METADATA_FILES):
-            meta_file = self._raw_dir / meta_name
+            meta_file = self._source_dir / meta_name
             if meta_file.is_file() and not meta_file.is_symlink():
+                meta_size = meta_file.stat().st_size
+                if meta_size > self._cfg.max_raw_file_bytes:
+                    msg = (
+                        f"Root metadata file {meta_file} ({meta_size} bytes) exceeds "
+                        f"max_raw_file_bytes ({self._cfg.max_raw_file_bytes})"
+                    )
+                    raise DataIngestionError(msg)
                 raw_files_to_hash.append(meta_file)
-                total_bytes += meta_file.stat().st_size
+                total_bytes += meta_size
 
         for idx, sp in enumerate(retained_paths, start=1):
             canonical_sid = f"s{idx:02d}"
@@ -1069,7 +1208,7 @@ class DensAdapter:
 
         files_map: dict[str, str] = {}
         if not dry_run:
-            root_resolved = self._raw_dir.resolve()
+            root_resolved = self._source_dir.resolve()
             for fpath in sorted(raw_files_to_hash):
                 rel = fpath.resolve().relative_to(root_resolved).as_posix()
                 files_map[rel] = compute_sha256(fpath)
@@ -1096,10 +1235,7 @@ class DensAdapter:
 
         provenance_path = self._raw_dir / "provenance.json"
         if not dry_run:
-            provenance_path.write_text(
-                json.dumps(manifest.model_dump(mode="json"), indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
+            write_json_atomic(provenance_path, manifest.model_dump(mode="json"))
         if s3_uri is not None and not dry_run:
             self._sync_to_s3(s3_uri, manifest, provenance_path)
         return manifest
@@ -1115,11 +1251,13 @@ class DensAdapter:
             raise DataIngestionError(msg)
 
         bucket, prefix = _parse_s3_uri(s3_uri)
-        files_to_sync = dict(manifest.files)
-        files_to_sync["provenance.json"] = compute_sha256(provenance_path)
+        files_to_sync: list[tuple[str, str, Path]] = [
+            (rel_posix, local_sha, self._source_dir / rel_posix)
+            for rel_posix, local_sha in sorted(manifest.files.items())
+        ]
+        files_to_sync.append(("provenance.json", compute_sha256(provenance_path), provenance_path))
 
-        for rel_posix, local_sha in sorted(files_to_sync.items()):
-            local_file = self._raw_dir / rel_posix
+        for rel_posix, local_sha, local_file in sorted(files_to_sync, key=lambda item: item[0]):
             key = f"{prefix}/{rel_posix}" if prefix else rel_posix
             try:
                 remote_sha = self._storage_port.head_object_sha256(
@@ -1157,7 +1295,10 @@ class DensAdapter:
         target_raw_names = tuple(ch.raw_name or ch.name for ch in self._cfg.channels)
         required_channels = tuple(dict.fromkeys([*_EGI_129_NAMES, *target_raw_names]))
 
-        synth_header = _read_synthetic_set_header(sp.set_path)
+        synth_header = _read_synthetic_set_header(
+            sp.set_path,
+            max_file_bytes=self._cfg.max_raw_file_bytes,
+        )
         if self._source_type == "synthetic" or synth_header is not None:
             if synth_header is None:
                 msg = f"Synthetic DENS run expects synthetic .set sidecar: {sp.set_path}"
@@ -1168,24 +1309,15 @@ class DensAdapter:
                 max_file_bytes=self._cfg.max_raw_file_bytes,
                 expected_sfreq=float(raw_sr),
             )
-            name_to_idx = {name: idx for idx, name in enumerate(ch_names)}
-            missing = [ch for ch in required_channels if ch not in name_to_idx]
-            if missing:
-                msg = f"{sp.set_path} missing required channels: {missing[:10]}"
-                raise DataIngestionError(msg)
-            egi_indices = [name_to_idx[name] for name in _EGI_129_NAMES]
-            target_indices = [name_to_idx[name] for name in target_raw_names]
-            is_contiguous_egi = egi_indices == list(range(len(_EGI_129_NAMES)))
-            if self._cfg.apply_eeg_car:
-                if is_contiguous_egi:
-                    eeg_129_f32 = data_f32[: len(_EGI_129_NAMES), :]
-                    eeg_129_f32 -= np.mean(eeg_129_f32, axis=0, keepdims=True, dtype=np.float32)
-                else:
-                    eeg_copy_f32 = data_f32[egi_indices, :]
-                    eeg_copy_f32 -= np.mean(eeg_copy_f32, axis=0, keepdims=True, dtype=np.float32)
-                    data_f32[egi_indices, :] = eeg_copy_f32
-                    del eeg_copy_f32
-            selected_f32 = np.ascontiguousarray(data_f32[target_indices, :], dtype=np.float32)
+            selected_f32 = _extract_car_target_channels(
+                data_f32,
+                ch_names,
+                set_path=sp.set_path,
+                required_channels=required_channels,
+                target_raw_names=target_raw_names,
+                apply_eeg_car=self._cfg.apply_eeg_car,
+                dtype=np.float32,
+            )
             del data_f32
             resampled = _condition_and_resample_synthetic(
                 selected_f32,
@@ -1199,24 +1331,15 @@ class DensAdapter:
                 required_channels=required_channels,
                 expected_sfreq=float(raw_sr),
             )
-            name_to_idx = {name: idx for idx, name in enumerate(ch_names)}
-            missing = [ch for ch in required_channels if ch not in name_to_idx]
-            if missing:
-                msg = f"{sp.set_path} missing required channels: {missing[:10]}"
-                raise DataIngestionError(msg)
-            egi_indices = [name_to_idx[name] for name in _EGI_129_NAMES]
-            target_indices = [name_to_idx[name] for name in target_raw_names]
-            is_contiguous_egi = egi_indices == list(range(len(_EGI_129_NAMES)))
-            if self._cfg.apply_eeg_car:
-                if is_contiguous_egi:
-                    eeg_129_f64 = data_f64[: len(_EGI_129_NAMES), :]
-                    eeg_129_f64 -= np.mean(eeg_129_f64, axis=0, keepdims=True)
-                else:
-                    eeg_copy_f64 = data_f64[egi_indices, :]
-                    eeg_copy_f64 -= np.mean(eeg_copy_f64, axis=0, keepdims=True)
-                    data_f64[egi_indices, :] = eeg_copy_f64
-                    del eeg_copy_f64
-            selected_f64 = np.ascontiguousarray(data_f64[target_indices, :], dtype=np.float64)
+            selected_f64 = _extract_car_target_channels(
+                data_f64,
+                ch_names,
+                set_path=sp.set_path,
+                required_channels=required_channels,
+                target_raw_names=target_raw_names,
+                apply_eeg_car=self._cfg.apply_eeg_car,
+                dtype=np.float64,
+            )
             del data_f64
             resampled = _condition_and_resample_real(
                 selected_f64,
@@ -1229,8 +1352,9 @@ class DensAdapter:
         n_out = int(resampled.shape[-1])
         baseline_samples = self._cfg.baseline_sec * out_sr
         trial_samples = self._cfg.trial_sec * out_sr
-        base_128 = round(alignment.baseline_start_sample * out_sr / raw_sr)
         scale = float(out_sr) / float(raw_sr)
+        base_128 = round(alignment.baseline_start_sample * scale)
+        bend_128 = round(alignment.baseline_end_sample * scale)
 
         valid_trials: list[tuple[int, DensAlignedTrial]] = []
         for trial in alignment.trials:
@@ -1248,11 +1372,12 @@ class DensAdapter:
             valid_trials.append((stm_128, trial))
 
         _validate_subject_trial_count(len(valid_trials), sp.bids_subject_id, self._cfg)
-        if base_128 < 0 or base_128 + len(valid_trials) * baseline_samples > n_out:
+        baseline_limit = min(n_out, bend_128)
+        if base_128 < 0 or base_128 + len(valid_trials) * baseline_samples > baseline_limit:
             msg = (
                 f"Resampled resting baseline out of bounds for {sp.bids_subject_id}: "
-                f"base_128={base_128}, need {len(valid_trials) * baseline_samples} samples, "
-                f"n_out={n_out}"
+                f"base_128={base_128}, bend_128={bend_128}, "
+                f"need {len(valid_trials) * baseline_samples} samples, n_out={n_out}"
             )
             raise DataIngestionError(msg)
 

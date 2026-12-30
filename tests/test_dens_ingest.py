@@ -3,7 +3,6 @@
 import hashlib
 import io
 import json
-import os
 import urllib.request
 from collections.abc import Mapping
 from pathlib import Path
@@ -27,7 +26,7 @@ from samav.data.adapters.dens import (
 )
 from samav.data.adapters.dens_synthetic import generate_synthetic_dens_raw
 from samav.data.pipeline import DensPipelineRequest, run_dens_pipeline
-from samav.data.schemas import ProvenanceManifest
+from samav.data.schemas import DroppedTrialRecord, ProvenanceManifest
 from samav.errors import DataIngestionError
 from samav.tracking.mlflow_client import MAX_RUN_PARAMS, TrackedRunRecord, _flatten_mapping
 from samav.utils.provenance import hash_config
@@ -293,17 +292,22 @@ def test_dry_run_plan_does_not_mutate_processed_dir(tmp_path: Path) -> None:
     assert result.audit_report is None
     assert result.dry_run_plan is not None
     assert result.dry_run_plan.expected_subjects == 4
+    assert result.dry_run_plan.expected_total_trials == 42
+    assert result.dry_run_plan.expected_windows == 168
     assert result.dry_run_plan.apply_eeg_car is True
     assert not (proc_dir / "manifest.parquet").exists()
     assert not (proc_dir / "audit_report.json").exists()
 
 
 @mock_aws
-def test_dens_moto_sse_kms_idempotent_s3_sync(tmp_path: Path) -> None:
+def test_dens_moto_sse_kms_idempotent_s3_sync(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify idempotent SSE-KMS upload of raw DENS BIDS files + provenance.json."""
     region = "us-east-1"
     bucket = "samav-raw-dens-test"
-    os.environ["AWS_DEFAULT_REGION"] = region
+    monkeypatch.setenv("AWS_DEFAULT_REGION", region)
     s3 = boto3.client("s3", region_name=region)
     s3.create_bucket(Bucket=bucket)
     kms = boto3.client("kms", region_name=region)
@@ -546,11 +550,14 @@ def test_resampled_128hz_boundary_drops_truncated_trial(
 
 
 @mock_aws
-def test_pipeline_audit_counts_and_mlflow_provenance_artifact(tmp_path: Path) -> None:
+def test_pipeline_audit_counts_and_mlflow_provenance_artifact(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Verify run_dens_pipeline logs excluded counts, tags, density metrics & provenance.json."""
     region = "us-east-1"
     bucket = "samav-raw-dens-mlflow-test"
-    os.environ["AWS_DEFAULT_REGION"] = region
+    monkeypatch.setenv("AWS_DEFAULT_REGION", region)
     s3 = boto3.client("s3", region_name=region)
     s3.create_bucket(Bucket=bucket)
     kms = boto3.client("kms", region_name=region)
@@ -577,9 +584,11 @@ def test_pipeline_audit_counts_and_mlflow_provenance_artifact(tmp_path: Path) ->
     local_samav_cfg = samav_cfg.model_copy(update={"dataset": local_ds_cfg})
     tracker = _FakeTrackingBackend()
 
+    managed_raw = tmp_path / "managed_raw"
     result = run_dens_pipeline(
         DensPipelineRequest(
             config=local_samav_cfg,
+            raw_dir=managed_raw,
             source_path=raw_dir,
             processed_dir=proc_dir,
             skip_cloud=False,
@@ -591,6 +600,9 @@ def test_pipeline_audit_counts_and_mlflow_provenance_artifact(tmp_path: Path) ->
         storage_port=AwsObjectStorageAdapter(),
         tracking_backend=tracker,
     )
+    # Source BIDS directory must not be mutated with provenance.json.
+    assert not (raw_dir / "provenance.json").exists()
+    assert (managed_raw / "provenance.json").is_file()
     assert result.audit_report is not None
     assert result.audit_report.passed, result.audit_report.errors
     assert result.audit_report.excluded_subjects_count == 2
@@ -652,3 +664,145 @@ def test_mlflow_param_budget_and_deap_hash_stability() -> None:
         default=lambda p: p.as_posix() if isinstance(p, Path) else str(p),
     ).encode("utf-8")
     assert hash_config(deap_cfg) == hashlib.sha256(baseline_payload).hexdigest()
+
+
+def test_openneuro_rejects_bad_sizes_duplicates_and_oversized_graphql(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reject negative/bool/string sizes, duplicate rel_posix, and oversized GraphQL payloads."""
+    _, dens_cfg = _load_dens_config()
+
+    for bad_size in (-1, True, "12"):
+
+        def _bad_size_handler(
+            req: urllib.request.Request, _sz: Any = bad_size
+        ) -> _FakeHttpResponse:
+            assert req.full_url == OPENNEURO_GRAPHQL_URL
+            body = {
+                "data": {
+                    "snapshot": {
+                        "files": [
+                            {
+                                "id": "f1",
+                                "filename": "README",
+                                "size": _sz,
+                                "directory": False,
+                                "urls": ["https://s3.amazonaws.com/openneuro.org/README"],
+                            }
+                        ]
+                    }
+                }
+            }
+            return _FakeHttpResponse(json.dumps(body).encode("utf-8"))
+
+        with pytest.raises(DataIngestionError, match="Invalid file size"):
+            fetch_openneuro_snapshot(
+                tmp_path / "bad_size", dens_cfg, opener=_FakeOpener(_bad_size_handler)
+            )
+
+    def _dup_handler(_req: urllib.request.Request) -> _FakeHttpResponse:
+        entry = {
+            "id": "f1",
+            "filename": "README",
+            "size": 4,
+            "directory": False,
+            "urls": ["https://s3.amazonaws.com/openneuro.org/README"],
+        }
+        return _FakeHttpResponse(
+            json.dumps({"data": {"snapshot": {"files": [entry, entry]}}}).encode("utf-8")
+        )
+
+    with pytest.raises(DataIngestionError, match="Duplicate OpenNeuro file entry"):
+        fetch_openneuro_snapshot(tmp_path / "dup", dens_cfg, opener=_FakeOpener(_dup_handler))
+
+    def _bad_scheme_handler(_req: urllib.request.Request) -> _FakeHttpResponse:
+        body = {
+            "data": {
+                "snapshot": {
+                    "files": [
+                        {
+                            "id": "f1",
+                            "filename": "README",
+                            "size": 4,
+                            "directory": False,
+                            "urls": ["http://s3.amazonaws.com/openneuro.org/README"],
+                        }
+                    ]
+                }
+            }
+        }
+        return _FakeHttpResponse(json.dumps(body).encode("utf-8"))
+
+    with pytest.raises(DataIngestionError, match="DENS download URL must use https://"):
+        fetch_openneuro_snapshot(
+            tmp_path / "bad_scheme", dens_cfg, opener=_FakeOpener(_bad_scheme_handler)
+        )
+
+    monkeypatch.setattr(dens_mod, "_MAX_GRAPHQL_RESPONSE_BYTES", 32)
+    with pytest.raises(DataIngestionError, match="exceeded 32 bytes"):
+        fetch_openneuro_snapshot(tmp_path / "big_gql", dens_cfg, opener=_FakeOpener(_dup_handler))
+
+
+def test_duplicate_beh_stem_and_malformed_synthetic_set_rejected(tmp_path: Path) -> None:
+    """Reject duplicate _beh.tsv stems and bool/malformed synthetic .set header fields."""
+    _, dens_cfg = _load_dens_config()
+    raw_dir = tmp_path / "raw"
+    generate_synthetic_dens_raw(raw_dir, dens_cfg, num_subjects=4, seed=42)
+    subj_dir = raw_dir / "sub-syn001"
+    beh_path = subj_dir / "beh" / "sub-syn001_task-Emotion_beh.tsv"
+    events_path = subj_dir / "eeg" / "sub-syn001_task-emotion_events.tsv"
+    beh_lines = beh_path.read_text(encoding="utf-8").strip().splitlines()
+    beh_lines.append(beh_lines[1])
+    beh_path.write_text("\n".join(beh_lines) + "\n", encoding="utf-8")
+    with pytest.raises(DataIngestionError, match="Duplicate stimulus stem"):
+        parse_dens_subject_trials(
+            bids_subject_id="sub-syn001",
+            events_path=events_path,
+            beh_path=beh_path,
+            total_samples=250_000,
+            dataset_cfg=dens_cfg,
+        )
+
+    set_path = subj_dir / "eeg" / "sub-syn001_task-Emotion_eeg.set"
+    header = json.loads(set_path.read_text(encoding="utf-8"))
+    header["nbchan"] = True
+    with pytest.raises(DataIngestionError, match="Invalid nbchan"):
+        dens_mod._load_synthetic_fdt_recording(
+            set_path,
+            header,
+            max_file_bytes=dens_cfg.max_raw_file_bytes,
+            expected_sfreq=250.0,
+        )
+
+
+def test_onboard_clears_runtime_dropped_trials_and_enforces_bend_bound(tmp_path: Path) -> None:
+    """Adapter rerun clears stale runtime_dropped_trials and load_subject enforces bend_128."""
+    _, dens_cfg = _load_dens_config()
+    raw_dir = tmp_path / "raw"
+    generate_synthetic_dens_raw(raw_dir, dens_cfg, num_subjects=4, seed=42)
+    adapter = DensAdapter(raw_dir=raw_dir, dataset_cfg=dens_cfg, source_type="synthetic")
+    adapter.onboard(source_path=None, s3_uri=None)
+    # Force stale runtime drop and ensure second onboard() clears it.
+    adapter._runtime_dropped_trials.append(
+        DroppedTrialRecord(
+            bids_subject_id="sub-syn001",
+            event_index=99,
+            label="stale",
+            reason="truncated_trial",
+        )
+    )
+    adapter.onboard(source_path=None, s3_uri=None)
+    assert adapter.runtime_dropped_trials == ()
+
+    # Shrink baseline_end_sample below required n_trials * 384 samples -> fails bend_128 guard.
+    orig_align = adapter._alignment_by_sid["s01"]
+    adapter._alignment_by_sid["s01"] = dens_mod.DensSubjectAlignment(
+        bids_subject_id=orig_align.bids_subject_id,
+        baseline_start_sample=orig_align.baseline_start_sample,
+        baseline_end_sample=orig_align.baseline_start_sample + 250 * 5,
+        trials=orig_align.trials,
+        dropped_trials=orig_align.dropped_trials,
+    )
+    with pytest.raises(DataIngestionError, match="bend_128"):
+        adapter.load_subject("s01")

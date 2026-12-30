@@ -173,7 +173,7 @@ def test_app_test_dens_inspector_corrupt_and_populated_states(
     assert not at_corrupt.exception
     assert len(at_corrupt.error) >= 1
 
-    # Populated synthetic state -> success banner, metrics, and Plotly charts.
+    # Corrupt provenance.json with valid audit_report.json -> AppTest shows st.error, no PASSED.
     run_dens_pipeline(
         DensPipelineRequest(
             config=dens_samav,
@@ -184,8 +184,26 @@ def test_app_test_dens_inspector_corrupt_and_populated_states(
             skip_dvc=True,
         )
     )
+    corrupt_raw = tmp_path / dens_samav.dataset.synthetic_raw_subdir
+    prov_path = corrupt_raw / "provenance.json"
+    orig_prov = prov_path.read_text(encoding="utf-8")
+    prov_path.write_text("{corrupt", encoding="utf-8")
+    at_corrupt_prov = AppTest.from_file(_PAGE_PATH, default_timeout=15)
+    at_corrupt_prov.run()
+    assert not at_corrupt_prov.exception
+    assert len(at_corrupt_prov.error) >= 1
+    assert not any("PASSED" in str(msg.value) for msg in at_corrupt_prov.success)
+    prov_path.write_text(orig_prov, encoding="utf-8")
+
+    # Populated synthetic state -> success banner, metrics, and Plotly charts.
     at_ok = AppTest.from_file(_PAGE_PATH, default_timeout=15)
     at_ok.run()
     assert not at_ok.exception
     assert len(at_ok.success) >= 1
     assert len(at_ok.metric) >= 9
+
+    # Scope switch updates skip_cloud checkbox value to match target scope.
+    assert at_ok.checkbox(key="dens_skip_cloud").value is True
+    at_ok.radio[0].set_value("Real DENS").run()
+    assert not at_ok.exception
+    assert at_ok.checkbox(key="dens_skip_cloud").value is False

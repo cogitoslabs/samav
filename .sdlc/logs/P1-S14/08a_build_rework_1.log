@@ -1,0 +1,36 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build-rework P1-S14"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the affected test suite (`test_dens*`, `test_deap*`, `test_boundaries`, `test_ui_*`, and `test_config_schema`) in the background (`task-102`). I'll review the results once it finishes, then run the final full-suite verification and update `.sdlc/build_review/P1-S14.md`.
+Waiting for `tests/test_ui_dens_inspector.py` (`task-111`) to finish verifying the `dens_skip_cloud` selector fix.
+All 14 build-review findings (`B-1` through `B-14`) have been fixed and marked `accepted` (with `action status` left `open`) in [P1-S14.md](file:///E:/dev/samav/.sdlc/build_review/P1-S14.md).
+
+`ruff format --check .` (`191` files), `ruff check .`, and `mypy` (`189` source files) are green, and the full `uv run pytest` suite is running in the background (`task-116`). I'll share the final summary once it finishes.
+Completed **build-rework** for **P1-S14**: all 14 review findings (`B-1` through `B-14`) in [P1-S14.md](file:///E:/dev/samav/.sdlc/build_review/P1-S14.md) are fixed and marked `accepted` (with `action status` left `open`).
+
+### Summary of Fixes
+- **B-1:** Restored unrelated [eda_helpers.py](file:///E:/dev/samav/src/samav/ui/eda_helpers.py) and [eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py) to match `main`.
+- **B-2:** Reduced peak RAM in `_load_real_eeglab_recording()` ([dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py)) by extracting `raw.get_data()`, deleting `raw`, and scaling in-place via `np.multiply(data, 1e6, out=data)`.
+- **B-3:** Bounded OpenNeuro GraphQL reads (`_MAX_GRAPHQL_RESPONSE_BYTES = 16 MiB`), rejected negative/`bool`/non-int sizes, and rejected duplicate `rel_posix` entries in [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py).
+- **B-4:** Enforced `base_128 + len(valid_trials) * baseline_samples <= min(n_out, bend_128)` in `DensAdapter.load_subject()` ([dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py)).
+- **B-5:** Cleared `_runtime_dropped_trials` on `onboard()`, kept `--source` read-only by tracking `_source_dir` separately from managed `self._raw_dir` (and passing managed `raw_dir / "provenance.json"` to MLflow), and added `write_json_atomic()` (temp file + `os.replace`) for `provenance.json` and `audit_report.json` in [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py) and [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py).
+- **B-6:** Added strict `bool`/type/finiteness/shape validation for synthetic `.set` headers and rejected duplicate stimulus stems in `_parse_beh_tsv()` ([dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py)).
+- **B-7:** Extended `verify_dataset()` ([verifier.py](file:///E:/dev/samav/src/samav/data/verifier.py)) to verify `channel_names`, `channel_modalities`, `sample_rate_hz`, and `baseline_end_sample` on `.npz` archives; bounded `manifest.parquet` reads and checked all `s*.npz` archives (including symlinks) in `compute_deap_parity_summary()` ([dens_inspector_helpers.py](file:///E:/dev/samav/src/samav/ui/dens_inspector_helpers.py)).
+- **B-8:** Extracted shared `_extract_car_target_channels()` in [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py) and unified DEAP/DENS staging, verification, and rollback-safe promotion onto `_stage_and_promote_subjects()` in [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py) (`-161` net duplicated lines).
+- **B-9:** Updated `_read_synthetic_set_header()` to read only the first 8,192 bytes before matching, and enforced `max_raw_file_bytes` on `.set`, `_events.tsv`, `_beh.tsv`, and root metadata files in [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py).
+- **B-10:** Aligned `ProvenanceManifest.file_count` upper bound to `le=2048` ([schemas.py](file:///E:/dev/samav/src/samav/data/schemas.py)) and parameterized `label` on `_validate_https_download_url` / `_AllowlistedRedirectHandler` ([deap.py](file:///E:/dev/samav/src/samav/data/adapters/deap.py)) so DENS emits `"DENS download ..."`.
+- **B-11:** Added `plan_synthetic_dens_trial_count()` ([dens_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/dens_synthetic.py)) and `DensAdapter.aligned_trial_count` for accurate dry-run counts, generalized `_resolve_dataset_config()` error text ([pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py)), and removed hardcoded `(4..34)` / `34/34` from CLI `--help` text ([main.py](file:///E:/dev/samav/src/samav/cli/main.py)).
+- **B-12:** Fixed corrupt `provenance.json` fall-through, enforced size cap on `provenance.json`, switched waveform cache entries to `dens_cfg.ui_waveform_cache_entries`, rendered `"N/A"` for `None` density fields, checked symlink ancestors in `validate_workspace_bids_dir()`, renamed widget key to `"dens_stimulus_id"`, and updated `dens_skip_cloud` on scope switch ([dens_inspector_helpers.py](file:///E:/dev/samav/src/samav/ui/dens_inspector_helpers.py), [12_dens_inspector.py](file:///E:/dev/samav/src/samav/ui/pages/12_dens_inspector.py)).
+- **B-13:** Extracted shared stdlib-only [_stat_token.py](file:///E:/dev/samav/src/samav/ui/_stat_token.py) for [dens_inspector_helpers.py](file:///E:/dev/samav/src/samav/ui/dens_inspector_helpers.py) and [eeg_embeddings_helpers.py](file:///E:/dev/samav/src/samav/ui/eeg_embeddings_helpers.py), and derived `_DATASET_P1_S14_DEFAULTS` from `DatasetConfig.model_fields` in [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py).
+- **B-14:** Replaced direct `os.environ` mutations with `monkeypatch.setenv` in [test_dens_ingest.py](file:///E:/dev/samav/tests/test_dens_ingest.py), added `trap 'rm -rf "${SMOKE_TMP_DIR}"' EXIT` in [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml), and reconciled the `DEC-14-05` spike record across [TS-P1-S14.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S14.md) and [P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md).
+
+### Verification
+- `uv run ruff format --check .` — **PASS** (`191 files already formatted`)
+- `uv run ruff check .` — **PASS** (`All checks passed!`)
+- `uv run mypy` — **PASS** (`Success: no issues found in 189 source files`)
+- `uv run pytest` — **PASS** (`400 passed, 6 skipped, 1 warning in 821.90s`; pre-existing MLflow SQLAlchemy `SADeprecationWarning`)
+
+No commit was created. Ready for `/feature build-rework-verify P1-S14`.
+
+STATUS: EXIT 0 (1441.2s)

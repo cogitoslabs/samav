@@ -131,7 +131,7 @@ class ProvenanceManifest(BaseModel):
     source_type: SourceType
     source_label: str = Field(min_length=1)
     stimulus_mapping_mode: StimulusMappingMode
-    file_count: int = Field(ge=2, le=512)
+    file_count: int = Field(ge=2, le=2048)
     files: dict[str, str]
     s3_uri: str | None = None
     snapshot_tag: str | None = None

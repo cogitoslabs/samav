@@ -150,6 +150,7 @@ jobs:
       - name: Run synthetic DENS onboarding, splits, embed, norm & 0-EDA fail-fast smoke check
         run: |
           SMOKE_TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${SMOKE_TMP_DIR}"' EXIT
           uv run samav data run dens --synthetic --subjects 4 --dry-run --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
           uv run samav data run dens --synthetic --subjects 4 --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
           uv run samav data verify dens --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc --format json
@@ -165,7 +166,6 @@ jobs:
             echo "ERROR: expected samav embed eda dens to fail fast on 0-EDA dataset"
             exit 1
           fi
-          rm -rf "${SMOKE_TMP_DIR}"
 
   terraform-validate:
     runs-on: ubuntu-latest

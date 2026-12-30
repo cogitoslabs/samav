@@ -368,7 +368,7 @@ def run_dens_cmd(
     ] = False,
     subjects: Annotated[
         int,
-        typer.Option("--subjects", help="Subject count for --synthetic mode (4..34)."),
+        typer.Option("--subjects", help="Subject count for --synthetic mode (dataset range)."),
     ] = 4,
     allow_source_type_change: Annotated[
         bool,
@@ -507,7 +507,7 @@ def verify_dens_cmd(
     ] = None,
     strict_full: Annotated[
         bool,
-        typer.Option("--strict-full", help="Require full 34/34 subjects and reject synthetic."),
+        typer.Option("--strict-full", help="Require full expected subjects and reject synthetic."),
     ] = False,
     allow_invalid_windows: Annotated[
         bool,

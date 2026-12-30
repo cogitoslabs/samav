@@ -326,6 +326,8 @@ def verify_dataset(
         )
     }
     expected_channels = len(dataset_cfg.channels)
+    expected_channel_names = tuple(ch.name for ch in dataset_cfg.channels)
+    expected_channel_modalities = tuple(ch.modality for ch in dataset_cfg.channels)
     expected_samples = dataset_cfg.expected_samples_per_trial
 
     quadrant_counts: dict[Quadrant, int] = {q: 0 for q in _QUADRANTS}
@@ -557,6 +559,33 @@ def verify_dataset(
                         continue
                     if signals.dtype != np.float32:
                         errors.append(f"{rel_path} dtype {signals.dtype} != float32")
+                        continue
+                    ch_names = tuple(str(x) for x in archive["channel_names"].tolist())
+                    if ch_names != expected_channel_names:
+                        errors.append(
+                            f"{rel_path} channel_names {ch_names[:4]}... "
+                            f"!= expected {expected_channel_names[:4]}..."
+                        )
+                        continue
+                    ch_mods = tuple(str(x) for x in archive["channel_modalities"].tolist())
+                    if ch_mods != expected_channel_modalities:
+                        errors.append(
+                            f"{rel_path} channel_modalities {ch_mods} "
+                            f"!= expected {expected_channel_modalities}"
+                        )
+                        continue
+                    npz_sr = int(archive["sample_rate_hz"])
+                    if npz_sr != dataset_cfg.sample_rate_hz:
+                        errors.append(
+                            f"{rel_path} sample_rate_hz {npz_sr} != {dataset_cfg.sample_rate_hz}"
+                        )
+                        continue
+                    npz_base_end = int(archive["baseline_end_sample"])
+                    if npz_base_end != expected_baseline_end:
+                        errors.append(
+                            f"{rel_path} baseline_end_sample {npz_base_end} "
+                            f"!= {expected_baseline_end}"
+                        )
                         continue
                     for row in valid_slice_rows:
                         baseline = signals[row.trial_idx, :, : row.baseline_end_sample]

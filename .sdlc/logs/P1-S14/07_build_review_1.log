@@ -1,0 +1,21 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature build-review P1-S14"
+
+--- OUTPUT ---
+Completed build review for **P1-S14** (`feat/P1-S14`, HEAD `1e575c2`) and wrote 14 structured findings (`B-1`–`B-14`: 0 `high`, 8 `med`, 6 `low`) to [P1-S14.md](file:///E:/dev/samav/.sdlc/build_review/P1-S14.md).
+
+**Final Verdict:** **Needs changes**
+
+### Key `med` Findings
+- **B-1** — Unrelated edits to [eda_helpers.py](file:///E:/dev/samav/src/samav/ui/eda_helpers.py) and [eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py) were bundled into commit `1e575c2`.
+- **B-2** — `_load_real_eeglab_recording()` in [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L491-L495) scales `raw.get_data() * 1e6` before `del raw`, exceeding TS §5.2's `<= 1.2 GiB` peak RSS budget.
+- **B-3** — Unbounded GraphQL read, unvalidated negative/`bool`/non-int `size`, and non-deduplicated `planned_files` in [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L626-L745).
+- **B-4** — Resting baseline slicing in [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L1232-L1251) checks `n_out` instead of `bend_128`.
+- **B-5** — `DensAdapter.onboard()` fails to clear `_runtime_dropped_trials`, mutates `--source` with `provenance.json`, and writes `provenance.json` / post-promotion `audit_report.json` non-atomically ([dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L1007-L1099), [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py#L880)).
+- **B-6** — `_load_synthetic_fdt_recording()` accepts `bool`/non-positive header ints (and leaks raw parse exceptions), and `_parse_beh_tsv()` silently overwrites duplicate stimulus stems ([dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L245), [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L513-L520)).
+- **B-7** — `verify_dataset()` omits `.npz` metadata checks (`channel_names`, `channel_modalities`, `sample_rate_hz`, `baseline_end_sample`), and `compute_deap_parity_summary()` checks only `sample_npz[0]` without a `max_manifest_bytes` cap ([verifier.py](file:///E:/dev/samav/src/samav/data/verifier.py#L551-L579), [dens_inspector_helpers.py](file:///E:/dev/samav/src/samav/ui/dens_inspector_helpers.py#L161-L179)).
+- **B-8** — Oversized/duplicated code across [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L1147-L1225) (`1,291` lines) and [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py#L621-L885) (`1,074` lines).
+
+### Next Step
+Run `/feature build-rework P1-S14` to address the review comments, followed by retest and build-rework verification.
+
+STATUS: EXIT 0 (181.4s)

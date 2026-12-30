@@ -14,7 +14,7 @@ from omegaconf import DictConfig, OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 from pydantic import ValidationError
 
-from samav.config.schema import MAX_CONFIG_DEPTH, SamavConfig
+from samav.config.schema import MAX_CONFIG_DEPTH, DatasetConfig, SamavConfig
 from samav.errors import ProvenanceError
 
 GIT_COMMAND_TIMEOUT_SECONDS: Final[float] = 5.0
@@ -208,25 +208,28 @@ def _to_canonical_samav_config(
         raise ProvenanceError(msg) from exc
 
 
+_DATASET_P1_S14_FIELD_NAMES: Final[tuple[str, ...]] = (
+    "raw_sample_rate_hz",
+    "openneuro_dataset_id",
+    "license",
+    "cardiac_source",
+    "apply_eeg_car",
+    "highpass_hz",
+    "resting_baseline_min_sec",
+    "excluded_subjects",
+    "allow_variable_trials_per_subject",
+    "min_trials_per_subject",
+    "max_trials_per_subject",
+    "expected_total_trials",
+    "expected_unique_stimuli",
+    "require_stimulus_bijection",
+    "synthetic_stimulus_pool_size",
+    "max_raw_files",
+    "max_raw_file_bytes",
+    "max_raw_total_bytes",
+)
 _DATASET_P1_S14_DEFAULTS: Final[dict[str, object]] = {
-    "raw_sample_rate_hz": None,
-    "openneuro_dataset_id": None,
-    "license": None,
-    "cardiac_source": "ppg",
-    "apply_eeg_car": False,
-    "highpass_hz": None,
-    "resting_baseline_min_sec": None,
-    "excluded_subjects": (),
-    "allow_variable_trials_per_subject": False,
-    "min_trials_per_subject": None,
-    "max_trials_per_subject": None,
-    "expected_total_trials": None,
-    "expected_unique_stimuli": None,
-    "require_stimulus_bijection": True,
-    "synthetic_stimulus_pool_size": None,
-    "max_raw_files": 512,
-    "max_raw_file_bytes": 536_870_912,
-    "max_raw_total_bytes": 8_589_934_592,
+    name: DatasetConfig.model_fields[name].default for name in _DATASET_P1_S14_FIELD_NAMES
 }
 
 

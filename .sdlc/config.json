@@ -1,29 +1,51 @@
 {
   "agents": {
-    "level1": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "level2_1": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\"",
-    "level3_1": "agy --model gemini-helium-high --dangerously-skip-permissions -p \"{prompt}\"",
-    "level3_2": "agy --model gemini-helium-xhigh --dangerously-skip-permissions -p \"{prompt}\"",
-    "level2_2": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p \"{prompt}\""
+    "spec_review": "agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\"",
+    "design": "agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\"",
+    "design_review": "agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\"",
+    "build": "agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\"",
+    "test": "agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\"",
+    "build_review": "agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\"",
+    "doc": "agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\"",
+    "doc_review": "agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json {resume_arg} -p \"{prompt}\""
   },
+  "resume_flag": "--conversation {session_id}",
   "task_agents": {
-    "00_spec_review": "level1",
-    "02_design": "level2_1",
-    "03_design_review": "level2_2",
-    "04a_design_rework": "level2_1",
-    "04b_design_rework_verify": "level2_2",
-    "05_build": "level3_1",
-    "06a_test": "level3_1",
-    "06c_test_rework": "level3_1",
-    "06d_test_rework_verify": "level3_1",
-    "07_build_review": "level3_2",
-    "08a_build_rework": "level3_1",
-    "08b_retest": "level3_1",
-    "08d_build_rework_verify": "level3_2",
-    "09_doc": "level3_1",
-    "10_doc_review": "level3_2",
-    "11_doc_rework": "level3_1",
-    "12_doc_rework_verify": "level3_2"
+    "00_spec_review": "spec_review",
+    "02_design": "design",
+    "03_design_review": "design_review",
+    "04a_design_rework": "design",
+    "04b_design_rework_verify": "design_review",
+    "05_build": "build",
+    "06a_test": "test",
+    "06c_test_rework": "build",
+    "06d_test_rework_verify": "test",
+    "07_build_review": "build_review",
+    "08a_build_review_rework": "build",
+    "08b_retest": "test",
+    "08d_build_review_rework_verify": "build_review",
+    "09_doc": "doc",
+    "10_doc_review": "doc_review",
+    "11_doc_rework": "doc",
+    "12_doc_rework_verify": "doc_review"
+  },
+  "task_sessions": {
+    "02_design": "design",
+    "03_design_review": "design_review",
+    "04a_design_rework": "design",
+    "04b_design_rework_verify": "design_review",
+    "05_build": "build",
+    "06a_test": "test",
+    "06c_test_rework": "build",
+    "06d_test_rework_verify": "test",
+    "07_build_review": "build_review",
+    "08a_build_review_rework": "build",
+    "08b_retest": "test",
+    "08d_build_review_rework_verify": "build_review",
+    "09_doc": "doc",
+    "10_doc_review": "doc_review",
+    "11_doc_rework": "doc",
+    "12_doc_rework_verify": "doc_review"
   },
   "load_cmd": "python .sdlc/load_feature.py {feature}",
   "test_cmd": "uv run ruff check . && uv run mypy && uv run pytest",
@@ -50,9 +72,9 @@
     "06c_test_rework": "/feature test-rework {feature}",
     "06d_test_rework_verify": "/feature test-rework-verify {feature}",
     "07_build_review": "/feature build-review {feature}",
-    "08a_build_rework": "/feature build-rework {feature}",
+    "08a_build_review_rework": "/feature build-rework {feature}",
     "08b_retest": "/feature retest {feature}",
-    "08d_build_rework_verify": "/feature build-rework-verify {feature}",
+    "08d_build_review_rework_verify": "/feature build-rework-verify {feature}",
     "09_doc": "/feature doc {feature}",
     "10_doc_review": "/feature doc-review {feature}",
     "11_doc_rework": "/feature doc-rework {feature}",
@@ -167,40 +189,40 @@
         "min_severity": "med"
       },
       "on_pass": "09_doc",
-      "on_fail": "08a_build_rework"
+      "on_fail": "08a_build_review_rework"
     },
-    "08a_build_rework": {
+    "08a_build_review_rework": {
       "phase": "Phase 3: Build Review & Fixes",
       "flag": "feedback_applied",
-      "next": "08b_retest"
+      "next": "08c_verify_fixes"
     },
     "08b_retest": {
       "phase": "Phase 3: Build Review & Fixes",
       "flag": "retest_done",
       "ensure_dir": "test_results_file",
+      "commit": "chore({feature}): applied review feedback",
       "gate": {
         "type": "tests_pass",
         "file": "test_results_file"
       },
       "max_retries": 2,
-      "on_pass": "08c_verify_fixes",
-      "on_fail": "08a_build_rework",
+      "on_pass": "08d_build_review_rework_verify",
+      "on_fail": "08a_build_review_rework",
       "on_max_retries": "pause_human"
     },
     "08c_verify_fixes": {
       "phase": "Phase 3: Build Review & Fixes",
       "cmd": "test_cmd",
       "flag": "fixes_verified",
-      "commit": "chore({feature}): applied review feedback",
       "gate": {
         "type": "cmd_exit_zero"
       },
       "max_retries": 2,
-      "on_pass": "08d_build_rework_verify",
-      "on_fail": "08a_build_rework",
+      "on_pass": "08b_retest",
+      "on_fail": "08a_build_review_rework",
       "on_max_retries": "pause_human"
     },
-    "08d_build_rework_verify": {
+    "08d_build_review_rework_verify": {
       "phase": "Phase 3: Build Review & Fixes",
       "flag": "build_review_verified",
       "gate": {
@@ -210,7 +232,7 @@
       },
       "on_pass": "09_doc",
       "on_fail": "prompt_human",
-      "rework_step": "08a_build_rework"
+      "rework_step": "08a_build_review_rework"
     },
     "09_doc": {
       "phase": "Phase 4: Documentation",

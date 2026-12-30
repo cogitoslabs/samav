@@ -17,18 +17,10 @@ from samav.embeddings.base import (
     EmbeddingAuditReport,
 )
 from samav.embeddings.verifier import read_bounded_parquet
+from samav.ui._stat_token import StatToken as StatToken
+from samav.ui._stat_token import stat_token as stat_token
 
 REMOTE_BACKENDS: Final[frozenset[ComputeBackendName]] = frozenset({"colab", "aws_spot"})
-StatToken = tuple[str, bool, int | None, int | None]
-
-
-def stat_token(label: str, path: Path) -> StatToken:
-    """Return lstat()-based cache invalidation token without following symlinks."""
-    try:
-        st_res = path.lstat()
-    except OSError:
-        return (label, False, None, None)
-    return (label, path.is_symlink(), st_res.st_mtime_ns, st_res.st_size)
 
 
 def cache_tokens_for_embeddings(

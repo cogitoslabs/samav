@@ -50,7 +50,18 @@ def _cached_load_manifest_rows(
     return list(table.to_pylist())
 
 
-@st.cache_data(max_entries=8, show_spinner=False)
+def _default_waveform_cache_entries() -> int:
+    try:
+        cfg_dir = resolve_default_config_dir()
+        cfg = load_config(ConfigLoadRequest(config_dir=cfg_dir, overrides=("dataset=dens",)))
+        if cfg.dataset is not None:
+            return cfg.dataset.ui_waveform_cache_entries
+    except SamavError:
+        pass
+    return 4
+
+
+@st.cache_data(max_entries=_default_waveform_cache_entries(), show_spinner=False)
 def _cached_load_subject_signals(
     proc_str: str,
     sig_rel: str,
@@ -126,17 +137,18 @@ def _render_cards(
             f"{parity.n_eda_channels} EDA"
         ),
     )
-    p3.metric(
-        "Stimulus Density",
-        (
-            f"{report.unique_stimuli or 0} stim | "
-            f"min {report.min_subjects_per_stimulus or 0} subj/stim"
-        ),
+    stim_density_label = (
+        f"{report.unique_stimuli} stim | min {report.min_subjects_per_stimulus} subj/stim"
+        if report.unique_stimuli is not None and report.min_subjects_per_stimulus is not None
+        else "N/A"
     )
-    p4.metric(
-        "Trials / Subject",
-        f"{report.min_trials_per_subject or 0}..{report.max_trials_per_subject or 0}",
+    p3.metric("Stimulus Density", stim_density_label)
+    trials_range_label = (
+        f"{report.min_trials_per_subject}..{report.max_trials_per_subject}"
+        if report.min_trials_per_subject is not None and report.max_trials_per_subject is not None
+        else "N/A"
     )
+    p4.metric("Trials / Subject", trials_range_label)
     for detail in parity.details:
         st.warning(f"Parity check note: {detail}")
 
@@ -179,7 +191,7 @@ def _render_waveform_tab(processed_dir: Path, rows: list[dict[str, object]]) -> 
     sel_subject = c1.selectbox("Subject", subjects, key="dens_subject_id")
     subj_rows = [r for r in rows if str(r["subject_id"]) == sel_subject]
     stim_options = sorted({int(str(r["stimulus_id"])) for r in subj_rows})
-    sel_stim = c2.selectbox("Stimulus ID", stim_options, key="dens_trial_idx")
+    sel_stim = c2.selectbox("Stimulus ID", stim_options, key="dens_stimulus_id")
     stim_rows = [r for r in subj_rows if int(str(r["stimulus_id"])) == sel_stim]
     win_options = sorted({int(str(r["window_idx"])) for r in stim_rows})
     sel_win = c3.selectbox("Window Index", win_options, key="dens_window_idx")
@@ -234,6 +246,7 @@ def main() -> None:
             st.session_state["dens_last_scope"] = scope
             st.session_state["dens_last_error"] = None
             st.session_state["dens_last_banner"] = None
+            st.session_state["dens_skip_cloud"] = scope == "Synthetic DENS"
         is_synthetic = scope == "Synthetic DENS"
 
         subjects = st.slider(
@@ -318,7 +331,7 @@ def main() -> None:
             "`uv run samav data run dens --synthetic --subjects 4 --skip-cloud --skip-dvc`."
         )
         return
-    if bundle.status == "corrupt" and bundle.audit_report is None:
+    if bundle.status == "corrupt":
         st.error(bundle.error_message or "Corrupt or symlinked DENS artifacts detected.")
         return
 

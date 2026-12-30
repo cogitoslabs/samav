@@ -30,6 +30,7 @@ class FeatureState(TypedDict, total=False):  # LangGraph-compatible state schema
     status: str
     visit_counts: dict[str, int]
     retry_counts: dict[str, int]
+    sessions: dict[str, str]
     completed_steps: Annotated[list[str], operator.add]
     git_commits: Annotated[list[str], operator.add]
     human_overrides: Annotated[list[dict[str, str]], operator.add]
@@ -45,10 +46,42 @@ def resolve_path(cfg: Config, key: str, feature: str, root: Path) -> Path:
     return rel if rel.is_absolute() else root / rel
 
 
+def _parse_stream_json_line(line: str) -> tuple[str | None, str | None, dict[str, Any] | None]:
+    """Parse one agy stream-json NDJSON line into (conversation_id, text_out, usage)."""
+    stripped = line.strip()
+    if not stripped.startswith("{"):
+        return None, line, None
+    try:
+        obj = json.loads(stripped)
+    except json.JSONDecodeError:
+        return None, line, None
+    if not isinstance(obj, dict):
+        return None, line, None
+    event = obj.get("event")
+    raw_payload = obj.get(event) if isinstance(event, str) else None
+    payload: dict[str, Any] = raw_payload if isinstance(raw_payload, dict) else {}
+    conv_id = obj.get("conversation_id") or payload.get("conversation_id")
+    session_id = str(conv_id) if isinstance(conv_id, str) and conv_id else None
+    if event == "step_update":
+        delta = payload.get("text_delta")
+        return session_id, delta if isinstance(delta, str) else None, None
+    if event == "result":
+        usage = payload.get("usage") if isinstance(payload.get("usage"), dict) else None
+        status = payload.get("status")
+        if status not in (None, "SUCCESS"):
+            err = payload.get("error") or payload.get("response") or stripped
+            return session_id, f"{err}\n", usage
+        return session_id, None, usage
+    return session_id, None, None
+
+
 def _stream_proc(
-    proc: subprocess.Popen[str], log_file: Path, cmd: str, timeout: int
-) -> tuple[int, bool]:
+    proc: subprocess.Popen[str], log_file: Path, cmd: str, timeout: int,
+    stream_json: bool = False,
+) -> tuple[int, bool, str | None, dict[str, Any] | None]:
     timed_out = threading.Event()
+    session_id: str | None = None
+    usage: dict[str, Any] | None = None
 
     def _on_timeout() -> None:
         timed_out.set()
@@ -61,22 +94,35 @@ def _stream_proc(
             log.write(f"CMD: {cmd}\n\n--- OUTPUT ---\n")
             assert proc.stdout is not None
             for line in proc.stdout:
-                sys.stdout.write(line)
-                sys.stdout.flush()
-                log.write(line)
-        return proc.wait(), timed_out.is_set()
+                if stream_json:
+                    ev_sid, text_out, ev_usage = _parse_stream_json_line(line)
+                    if ev_sid:
+                        session_id = ev_sid
+                    if ev_usage:
+                        usage = ev_usage
+                    if text_out:
+                        sys.stdout.write(text_out)
+                        sys.stdout.flush()
+                        log.write(text_out)
+                else:
+                    sys.stdout.write(line)
+                    sys.stdout.flush()
+                    log.write(line)
+        return proc.wait(), timed_out.is_set(), session_id, usage
     finally:
         timer.cancel()
 
 
 def run_shell(
     step_id: str, cmd: str, state: FeatureState, timeout: int, root: Path,
-    visit: int, allow_nonzero: bool = False,
-) -> int:
+    visit: int, allow_nonzero: bool = False, stream_json: bool = False,
+    session_key: str | None = None,
+) -> tuple[int, str | None]:
     """Execute a shell command with live streaming, timeout enforcement, and per-visit logging."""
     if state.get("dry_run"):
-        print(f"  [DRY-RUN] {step_id}: {cmd}")
-        return 0
+        tag = f" [session: {session_key}]" if session_key else ""
+        print(f"  [DRY-RUN] {step_id}{tag}: {cmd}")
+        return 0, None
     log_file = Path(state["log_dir"]) / f"{step_id}_{visit}.log"
     log_file.parent.mkdir(parents=True, exist_ok=True)
     start = time.monotonic()
@@ -85,16 +131,30 @@ def run_shell(
         cmd, shell=True, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         text=True, encoding="utf-8", errors="replace", bufsize=1,
     ) as proc:
-        rc, timed_out = _stream_proc(proc, log_file, cmd, timeout)
+        rc, timed_out, session_id, usage = _stream_proc(
+            proc, log_file, cmd, timeout, stream_json=stream_json
+        )
     elapsed = round(time.monotonic() - start, 1)
+    usage_line = ""
+    if usage:
+        usage_line = (
+            f"  [USAGE] {step_id}: in={usage.get('input_tokens', '?')} "
+            f"cache_read={usage.get('cache_read_tokens', '?')} "
+            f"out={usage.get('output_tokens', '?')} total={usage.get('total_tokens', '?')}"
+        )
+        print(f"\n{usage_line}")
     with log_file.open("a", encoding="utf-8") as log:
+        if session_id:
+            log.write(f"\nSESSION: {session_id}\n")
+        if usage_line:
+            log.write(f"{usage_line.strip()}\n")
         log.write(f"\nSTATUS: {'TIMEOUT' if timed_out else f'EXIT {rc}'} ({elapsed}s)\n")
     if timed_out:
         raise RuntimeError(f"Step '{step_id}' timed out after {timeout}s. Log: {log_file}")
     if rc != 0 and not allow_nonzero:
         raise RuntimeError(f"Step '{step_id}' failed (exit {rc}). Log: {log_file}")
     print(f"  [DONE] {step_id} (exit {rc}, {elapsed}s)")
-    return rc
+    return rc, session_id
 
 
 def git_checkpoint(message: str, state: FeatureState, cfg: Config, root: Path) -> list[str]:
@@ -115,16 +175,32 @@ def git_checkpoint(message: str, state: FeatureState, cfg: Config, root: Path) -
     return [message]
 
 
-def _build_cmd(step_id: str, step: Config, feature: str, cfg: Config) -> str:
+def _build_cmd(
+    step_id: str, step: Config, feature: str, cfg: Config, state: FeatureState
+) -> tuple[str, str | None, bool]:
     if "cmd" in step:
-        return str(cfg[step["cmd"]]).format(feature=feature)
+        return str(cfg[step["cmd"]]).format(feature=feature), None, False
     fmt = {
         "feature": feature, **cfg.get("formats", {}),
         **{k: str(v).format(feature=feature) for k, v in cfg["paths"].items()},
     }
-    prompt = str(cfg["prompts"][step_id]).format(**fmt)
+    prompt = str(cfg["prompts"][step_id]).format(**fmt).replace('"', '\\"')
     agent_name = str(cfg.get("task_agents", {}).get(step_id) or step["agent"])
-    return str(cfg["agents"][agent_name]).format(prompt=prompt.replace('"', '\\"'))
+    template = str(cfg["agents"][agent_name])
+    session_key = cfg.get("task_sessions", {}).get(step_id)
+    session_id = state.get("sessions", {}).get(session_key) if session_key else None
+    if session_id:
+        resume_tpl = str(cfg.get("resume_flag", "--conversation {session_id}"))
+        resume_arg = resume_tpl.format(session_id=session_id)
+        cmd = template.format(prompt=prompt, resume_arg=resume_arg)
+    else:
+        clean_tpl = (
+            template.replace(" {resume_arg}", "")
+            .replace("{resume_arg} ", "")
+            .replace("{resume_arg}", "")
+        )
+        cmd = clean_tpl.format(prompt=prompt)
+    return cmd, (str(session_key) if session_key else None), "stream-json" in template
 
 
 def _prompt_human(step_id: str, step: Config, reason: str, gate_file: Path | None) -> str:
@@ -198,9 +274,12 @@ def run_step(step_id: str, state: FeatureState, cfg: Config, root: Path) -> dict
         resolve_path(cfg, dir_key, feature, root).parent.mkdir(parents=True, exist_ok=True)
     visits = dict(state.get("visit_counts", {}))
     visits[step_id] = visits.get(step_id, 0) + 1
+    cmd, session_key, stream_json = _build_cmd(step_id, step, feature, cfg, state)
     allow_nz = "cmd" in step and "gate" in step and step.get("on_fail") is not None
-    rc = run_shell(step_id, _build_cmd(step_id, step, feature, cfg), state,
-                   cfg["timeout_sec"], root, visits[step_id], allow_nonzero=allow_nz)
+    rc, session_id = run_shell(
+        step_id, cmd, state, cfg["timeout_sec"], root, visits[step_id],
+        allow_nonzero=allow_nz, stream_json=stream_json, session_key=session_key,
+    )
     passed, next_step, status, retries, overrides = _resolve_transition(
         step_id, step, state, cfg, root, rc
     )
@@ -209,6 +288,11 @@ def run_step(step_id: str, state: FeatureState, cfg: Config, root: Path) -> dict
         "retry_counts": retries, "current_step": next_step,
         "status": "completed" if next_step is None and status == "running" else status,
     }
+    if session_key and session_id:
+        sessions = dict(state.get("sessions", {}))
+        sessions[session_key] = session_id
+        update["sessions"] = sessions
+        print(f"  [SESSION] {session_key} -> {session_id}")
     if overrides:
         update["human_overrides"] = overrides
     if passed and (commit_tpl := step.get("commit")):
@@ -229,7 +313,8 @@ def _new_state(feature: str, dry_run: bool, log_dir: Path, start_step: str) -> F
     return {
         "feature": feature, "dry_run": dry_run, "log_dir": log_dir.as_posix(),
         "current_step": start_step, "status": "running", "visit_counts": {},
-        "retry_counts": {}, "completed_steps": [], "git_commits": [], "human_overrides": [],
+        "retry_counts": {}, "sessions": {}, "completed_steps": [], "git_commits": [],
+        "human_overrides": [],
     }
 
 
@@ -261,6 +346,7 @@ def load_or_init_state(
         saved["log_dir"] = log_dir.as_posix()
         saved.setdefault("visit_counts", {})
         saved.setdefault("retry_counts", {})
+        saved.setdefault("sessions", {})
         if start_from:
             saved["current_step"] = start_from
             saved["retry_counts"][start_from] = 0
