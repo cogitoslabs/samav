@@ -1,0 +1,21 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S14"
+
+--- OUTPUT ---
+Completed design rework for **P1-S14** across all 9 review comments (`D-1`–`D-9`):
+
+- **Updated TS**: [TS-P1-S14.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S14.md)
+  - **D-1**: Added `DEC-14-07` and §4.1 item 5 specifying that `hash_config()` strips the 19 new P1-S14 `DatasetConfig`/`DatasetChannelSpec` fields when at their DEAP-preserving defaults to prevent DEAP cache/hash drift, plus a pinned DEAP hash regression test in `tests/test_dens_ingest.py`.
+  - **D-2**: Added the **Variable-Trial Verifier Gate Semantics (Full vs. Synthetic)** table in §5.4 and replaced the contradictory synthetic stimulus text in §5.1 with a deterministic core (`1..min_trials_per_subject`) + round-robin extra-stimulus rule (`>= 2` subjects/stimulus).
+  - **D-3**: Added the verified **Confirmed Downstream `stimulus_id` Consumers** inventory in §5.4 (`MANIFEST_ARROW_SCHEMA`, `ManifestRow`/`TrialRating`, `compute_loso_concordance`, `samav.splits`, `audit`/`normalization`/`eval`, UI heatmaps) plus a `stimulus_id > expected_trials_per_subject` (`12..20`) regression test in §7.
+  - **D-4**: Added explicit `128 Hz` resampled-index bounds re-checks in §5.2 (`stm_128 + 7680 <= n_out`, dropping short trials as `truncated_trial`) and a `sub-mit108`-style off-by-one boundary test in §7.
+  - **D-5**: Updated §5.2 to use `preload=False` + `raw.pick(egi_129_plus_ecg)` before `load_data()`, release the 129-channel buffer after extracting 33 channels, cast resampled outputs to `float32`, and set an explicit `<= 1.2 GiB` peak RSS budget per subject.
+  - **D-6**: Removed the unmeasured `~301` param estimate from §3, added `channel_map` to `ProvenanceManifest` (§4.3), and logged `provenance.json` as an MLflow artifact (§5.3) so 500-char param truncation never hides DENS channel mappings.
+  - **D-7**: Documented CLI parity with `embed`/`norm`/`teacher`/`eval` in `DEC-14-04` and §5.5, and added tests for `_compose_dataset_split_overrides` (including unchanged `deap`) and `splits generate dens` without `--k-folds` (`--subjects 5`) in §7.
+  - **D-8**: Removed the leftover note in §5.1, documented how `excluded_subjects`/missing-`beh/` filtering is exercised in `tests/test_dens_ingest.py`, and added a `@pytest.mark.biosignal` / `importorskip("scipy")` test for the real-path `0.5 Hz` Butterworth SOS + `resample_poly` pipeline.
+  - **D-9**: Added an explicit build-time spike exit gate and DoD fallback to `DEC-14-05` and §3.
+- **Review Log**: Marked `D-1`–`D-9` as `acceptance status: accepted` (with `action status: open`) in [P1-S14.md](file:///E:/dev/samav/.sdlc/design_review/P1-S14.md).
+- **Changelog**: Updated `P1-S14` to `Design Updated` (`2026-12-30`) in [changes.md](file:///E:/dev/samav/.guidelines/changes.md).
+
+Next step: run `/feature design-rework-verify P1-S14`.
+
+STATUS: EXIT 0 (149.4s)

@@ -14,7 +14,7 @@ from omegaconf import DictConfig, OmegaConf
 from omegaconf.errors import OmegaConfBaseException
 from pydantic import ValidationError
 
-from samav.config.schema import MAX_CONFIG_DEPTH, SamavConfig
+from samav.config.schema import MAX_CONFIG_DEPTH, DatasetConfig, SamavConfig
 from samav.errors import ProvenanceError
 
 GIT_COMMAND_TIMEOUT_SECONDS: Final[float] = 5.0
@@ -208,10 +208,51 @@ def _to_canonical_samav_config(
         raise ProvenanceError(msg) from exc
 
 
+_DATASET_P1_S14_FIELD_NAMES: Final[tuple[str, ...]] = (
+    "raw_sample_rate_hz",
+    "openneuro_dataset_id",
+    "license",
+    "cardiac_source",
+    "apply_eeg_car",
+    "highpass_hz",
+    "resting_baseline_min_sec",
+    "excluded_subjects",
+    "allow_variable_trials_per_subject",
+    "min_trials_per_subject",
+    "max_trials_per_subject",
+    "expected_total_trials",
+    "expected_unique_stimuli",
+    "require_stimulus_bijection",
+    "synthetic_stimulus_pool_size",
+    "max_raw_files",
+    "max_raw_file_bytes",
+    "max_raw_total_bytes",
+)
+_DATASET_P1_S14_DEFAULTS: Final[dict[str, object]] = {
+    name: DatasetConfig.model_fields[name].default for name in _DATASET_P1_S14_FIELD_NAMES
+}
+
+
+def _strip_default_p1_s14_dataset_fields(dumped: dict[str, object]) -> None:
+    """Omit P1-S14 optional DatasetConfig fields at default values to preserve DEAP hashes."""
+    dataset_obj = dumped.get("dataset")
+    if not isinstance(dataset_obj, dict):
+        return
+    for key, default_val in _DATASET_P1_S14_DEFAULTS.items():
+        if key in dataset_obj and dataset_obj[key] == default_val:
+            del dataset_obj[key]
+    channels = dataset_obj.get("channels")
+    if isinstance(channels, (list, tuple)):
+        for ch in channels:
+            if isinstance(ch, dict) and ch.get("raw_name") is None:
+                ch.pop("raw_name", None)
+
+
 def hash_config(cfg: SamavConfig | DictConfig | Mapping[str, object]) -> str:
     """Compute a deterministic cross-platform SHA-256 hex digest for a configuration."""
     canonical_cfg = _to_canonical_samav_config(cfg)
     dumped = canonical_cfg.model_dump(mode="python")
+    _strip_default_p1_s14_dataset_fields(dumped)
     normalized = _canonicalize_value(dumped)
     payload = json.dumps(
         normalized,

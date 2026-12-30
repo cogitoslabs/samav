@@ -224,21 +224,27 @@ def _read_existing_metadata(
     dataset_cfg: DatasetConfig,
     *,
     strict_full: bool,
-) -> tuple[SourceType, int]:
+) -> tuple[SourceType, int, SourceType | None]:
     """Read source_type and expected_subjects from processed_dir/audit_report.json if present."""
-    if strict_full:
-        return "local_zip", dataset_cfg.expected_subjects
-
+    existing_source: SourceType | None = None
+    existing_expected: int = dataset_cfg.expected_subjects
     report_path = processed_dir / "audit_report.json"
     if report_path.is_file() and not report_path.is_symlink():
         try:
             existing = DatasetAuditReport.model_validate_json(
                 report_path.read_text(encoding="utf-8")
             )
-            return existing.source_type, existing.expected_subjects
+            existing_source = existing.source_type
+            existing_expected = existing.expected_subjects
         except (OSError, ValidationError):
             pass
-    return "local_zip", dataset_cfg.expected_subjects
+
+    default_real: SourceType = (
+        "local_bids" if dataset_cfg.openneuro_dataset_id is not None else "local_zip"
+    )
+    if strict_full:
+        return default_real, dataset_cfg.expected_subjects, existing_source
+    return existing_source or default_real, existing_expected, existing_source
 
 
 def verify_dataset(
@@ -261,12 +267,18 @@ def verify_dataset(
     resolved_git_sha = git_sha if git_sha is not None else get_git_sha()
     resolved_config_hash = config_hash if config_hash is not None else "unknown"
 
-    detected_source, detected_expected = _read_existing_metadata(
+    detected_source, detected_expected, existing_source = _read_existing_metadata(
         processed_dir,
         dataset_cfg,
         strict_full=strict_full,
     )
     source_type: SourceType = source_type_override or detected_source
+    if strict_full and existing_source == "synthetic":
+        errors.append(
+            "strict_full verification rejected existing synthetic audit_report.json"
+        )
+    if strict_full and source_type_override == "synthetic":
+        errors.append("strict_full verification rejected synthetic source_type")
     expected_subjects = (
         dataset_cfg.expected_subjects
         if strict_full
@@ -276,7 +288,8 @@ def verify_dataset(
             else detected_expected
         )
     )
-    if source_type == "synthetic" and not strict_full:
+    is_synth_non_strict = source_type == "synthetic" and not strict_full
+    if is_synth_non_strict:
         warnings.append("Synthetic dataset mode active; not for scientific training.")
         if not (
             dataset_cfg.min_synthetic_subjects
@@ -299,6 +312,8 @@ def verify_dataset(
     expected_windows = (
         expected_subjects * dataset_cfg.expected_trials_per_subject * expected_windows_per_trial
     )
+    if dataset_cfg.allow_variable_trials_per_subject and not is_synth_non_strict:
+        expected_windows = dataset_cfg.resolved_expected_total_trials * expected_windows_per_trial
     expected_baseline_end = dataset_cfg.baseline_sec * dataset_cfg.sample_rate_hz
     expected_slice_by_idx = {
         ws.window_idx: (ws.start_sample, ws.end_sample)
@@ -310,11 +325,10 @@ def verify_dataset(
             step_sec=dataset_cfg.step_sec,
         )
     }
-    expected_shape = (
-        dataset_cfg.expected_trials_per_subject,
-        len(dataset_cfg.channels),
-        dataset_cfg.expected_samples_per_trial,
-    )
+    expected_channels = len(dataset_cfg.channels)
+    expected_channel_names = tuple(ch.name for ch in dataset_cfg.channels)
+    expected_channel_modalities = tuple(ch.modality for ch in dataset_cfg.channels)
+    expected_samples = dataset_cfg.expected_samples_per_trial
 
     quadrant_counts: dict[Quadrant, int] = {q: 0 for q in _QUADRANTS}
     manifest_bytes = 0
@@ -327,6 +341,10 @@ def verify_dataset(
     neutral_valence_count = 0
     neutral_arousal_count = 0
     concordant_window_count = 0
+    unique_stimuli_count: int | None = None
+    min_subjects_per_stim: int | None = None
+    min_trials_seen: int | None = None
+    max_trials_seen: int | None = None
 
     manifest_path = processed_dir / "manifest.parquet"
     table: pa.Table | None = None
@@ -418,26 +436,76 @@ def verify_dataset(
         actual_subjects = len(by_subject)
         if actual_subjects != expected_subjects:
             errors.append(f"Subject count {actual_subjects} != expected {expected_subjects}")
-        if actual_windows != expected_windows:
-            errors.append(f"Window count {actual_windows} != expected {expected_windows}")
+
+        min_allowed_trials = (
+            dataset_cfg.min_trials_per_subject or 1
+            if dataset_cfg.allow_variable_trials_per_subject
+            else dataset_cfg.expected_trials_per_subject
+        )
+        max_allowed_trials = (
+            dataset_cfg.max_trials_per_subject or dataset_cfg.expected_trials_per_subject
+            if dataset_cfg.allow_variable_trials_per_subject
+            else dataset_cfg.expected_trials_per_subject
+        )
+        stim_to_subjects: dict[int, set[str]] = {}
+        trial_counts: list[int] = []
+        total_actual_trials = 0
 
         for subject_id, subj_rows in sorted(by_subject.items()):
-            stim_ids = {r.stimulus_id for r in subj_rows}
-            if stim_ids != expected_stimuli:
+            trial_ids_for_subj = {r.trial_idx for r in subj_rows}
+            n_subj_trials = len(trial_ids_for_subj)
+            trial_counts.append(n_subj_trials)
+            total_actual_trials += n_subj_trials
+
+            if dataset_cfg.allow_variable_trials_per_subject:
+                if not (min_allowed_trials <= n_subj_trials <= max_allowed_trials):
+                    errors.append(
+                        f"Subject {subject_id} trial count {n_subj_trials} outside "
+                        f"[{min_allowed_trials}, {max_allowed_trials}]"
+                    )
+            elif n_subj_trials != dataset_cfg.expected_trials_per_subject:
                 errors.append(
-                    f"Subject {subject_id} stimulus_id set does not match bijection 1.."
+                    f"Subject {subject_id} trial count {n_subj_trials} != "
                     f"{dataset_cfg.expected_trials_per_subject}"
                 )
+
+            stim_ids = {r.stimulus_id for r in subj_rows}
+            for sid_val in stim_ids:
+                stim_to_subjects.setdefault(sid_val, set()).add(subject_id)
+
+            if dataset_cfg.require_stimulus_bijection:
+                if stim_ids != expected_stimuli:
+                    errors.append(
+                        f"Subject {subject_id} stimulus_id set does not match bijection 1.."
+                        f"{dataset_cfg.expected_trials_per_subject}"
+                    )
+            else:
+                if len(stim_ids) != n_subj_trials:
+                    errors.append(
+                        f"Subject {subject_id} has duplicate stimulus_id across trials "
+                        f"({len(stim_ids)} unique vs {n_subj_trials} trials)"
+                    )
+                max_stim_id = (
+                    (dataset_cfg.synthetic_stimulus_pool_size or dataset_cfg.expected_unique_stimuli)
+                    if is_synth_non_strict
+                    else dataset_cfg.expected_unique_stimuli
+                ) or dataset_cfg.expected_trials_per_subject
+                out_of_range = sorted(s for s in stim_ids if not (1 <= s <= max_stim_id))
+                if out_of_range:
+                    errors.append(
+                        f"Subject {subject_id} stimulus_id(s) outside 1..{max_stim_id}: "
+                        f"{out_of_range}"
+                    )
 
             seen_pairs: set[tuple[int, int]] = set()
             trial_to_stim: dict[int, int] = {}
             valid_slice_rows: list[ManifestRow] = []
             for row in subj_rows:
                 row_slice_ok = True
-                if not (0 <= row.trial_idx < dataset_cfg.expected_trials_per_subject):
+                if not (0 <= row.trial_idx < n_subj_trials):
                     errors.append(
                         f"window_id={row.window_id} trial_idx={row.trial_idx} out of range "
-                        f"[0, {dataset_cfg.expected_trials_per_subject})"
+                        f"[0, {n_subj_trials})"
                     )
                     row_slice_ok = False
                 expected_bounds = expected_slice_by_idx.get(row.window_idx)
@@ -480,6 +548,7 @@ def verify_dataset(
                 errors.append(f"Missing signal archive for {subject_id}: {rel_path}")
                 continue
 
+            expected_shape = (n_subj_trials, expected_channels, expected_samples)
             try:
                 with np.load(resolved_npz, allow_pickle=False) as archive:
                     signals = archive["signals"]
@@ -490,6 +559,33 @@ def verify_dataset(
                         continue
                     if signals.dtype != np.float32:
                         errors.append(f"{rel_path} dtype {signals.dtype} != float32")
+                        continue
+                    ch_names = tuple(str(x) for x in archive["channel_names"].tolist())
+                    if ch_names != expected_channel_names:
+                        errors.append(
+                            f"{rel_path} channel_names {ch_names[:4]}... "
+                            f"!= expected {expected_channel_names[:4]}..."
+                        )
+                        continue
+                    ch_mods = tuple(str(x) for x in archive["channel_modalities"].tolist())
+                    if ch_mods != expected_channel_modalities:
+                        errors.append(
+                            f"{rel_path} channel_modalities {ch_mods} "
+                            f"!= expected {expected_channel_modalities}"
+                        )
+                        continue
+                    npz_sr = int(archive["sample_rate_hz"])
+                    if npz_sr != dataset_cfg.sample_rate_hz:
+                        errors.append(
+                            f"{rel_path} sample_rate_hz {npz_sr} != {dataset_cfg.sample_rate_hz}"
+                        )
+                        continue
+                    npz_base_end = int(archive["baseline_end_sample"])
+                    if npz_base_end != expected_baseline_end:
+                        errors.append(
+                            f"{rel_path} baseline_end_sample {npz_base_end} "
+                            f"!= {expected_baseline_end}"
+                        )
                         continue
                     for row in valid_slice_rows:
                         baseline = signals[row.trial_idx, :, : row.baseline_end_sample]
@@ -510,6 +606,58 @@ def verify_dataset(
                             )
             except (OSError, ValueError, KeyError) as exc:
                 errors.append(f"Failed reading {rel_path}: {exc}")
+
+        if trial_counts:
+            min_trials_seen = min(trial_counts)
+            max_trials_seen = max(trial_counts)
+        if stim_to_subjects:
+            unique_stimuli_count = len(stim_to_subjects)
+            min_subjects_per_stim = min(len(s) for s in stim_to_subjects.values())
+
+        if dataset_cfg.allow_variable_trials_per_subject and is_synth_non_strict:
+            min_tot = actual_subjects * min_allowed_trials
+            max_tot = actual_subjects * max_allowed_trials
+            if not (min_tot <= total_actual_trials <= max_tot):
+                errors.append(
+                    f"Synthetic total trials {total_actual_trials} outside [{min_tot}, {max_tot}]"
+                )
+            expected_windows = total_actual_trials * expected_windows_per_trial
+        elif dataset_cfg.allow_variable_trials_per_subject:
+            if total_actual_trials != dataset_cfg.resolved_expected_total_trials:
+                errors.append(
+                    f"Total trials {total_actual_trials} != expected "
+                    f"{dataset_cfg.resolved_expected_total_trials}"
+                )
+
+        if actual_windows != expected_windows:
+            errors.append(f"Window count {actual_windows} != expected {expected_windows}")
+
+        if not dataset_cfg.require_stimulus_bijection:
+            if unique_stimuli_count is not None:
+                if is_synth_non_strict:
+                    pool_max = (
+                        dataset_cfg.synthetic_stimulus_pool_size
+                        or dataset_cfg.expected_unique_stimuli
+                        or dataset_cfg.expected_trials_per_subject
+                    )
+                    if not (min_allowed_trials <= unique_stimuli_count <= pool_max):
+                        errors.append(
+                            f"Synthetic unique_stimuli {unique_stimuli_count} outside "
+                            f"[{min_allowed_trials}, {pool_max}]"
+                        )
+                elif (
+                    dataset_cfg.expected_unique_stimuli is not None
+                    and unique_stimuli_count != dataset_cfg.expected_unique_stimuli
+                ):
+                    errors.append(
+                        f"unique_stimuli {unique_stimuli_count} != expected "
+                        f"{dataset_cfg.expected_unique_stimuli}"
+                    )
+            if min_subjects_per_stim is not None and min_subjects_per_stim < 2:
+                errors.append(
+                    f"min_subjects_per_stimulus ({min_subjects_per_stim}) must be >= 2 "
+                    "for LOSO concordance"
+                )
 
     if invalid_signal_windows > 0:
         msg = (
@@ -561,4 +709,8 @@ def verify_dataset(
         passed=not errors,
         errors=tuple(errors),
         warnings=tuple(warnings),
+        unique_stimuli=unique_stimuli_count,
+        min_subjects_per_stimulus=min_subjects_per_stim,
+        min_trials_per_subject=min_trials_seen,
+        max_trials_per_subject=max_trials_seen,
     )

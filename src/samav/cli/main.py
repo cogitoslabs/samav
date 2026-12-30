@@ -33,8 +33,13 @@ from samav.config.loader import (
     resolve_skip_cloud,
 )
 from samav.config.schema import SAFE_IDENTIFIER_PATTERN
-from samav.data.pipeline import DeapPipelineRequest, run_deap_pipeline
-from samav.data.schemas import DatasetAuditReport
+from samav.data.pipeline import (
+    DeapPipelineRequest,
+    DensPipelineRequest,
+    run_deap_pipeline,
+    run_dens_pipeline,
+)
+from samav.data.schemas import DatasetAuditReport, DensDryRunPlan
 from samav.data.verifier import verify_dataset
 from samav.errors import SamavError
 from samav.splits.pipeline import (
@@ -102,6 +107,45 @@ def _render_audit_table(report: DatasetAuditReport, *, title: str) -> None:
         _console.print(f"[yellow]WARN:[/yellow] {warning}")
     for err in report.errors:
         _console.print(f"[red]ERROR:[/red] {err}")
+
+
+def _render_dens_dry_run_table(plan: DensDryRunPlan) -> None:
+    table = Table(title="DENS Dry-Run Plan")
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    table.add_row("Dataset", f"{plan.dataset} ({plan.version})")
+    table.add_row("Source Type", plan.source_type)
+    table.add_row("Raw Dir", plan.raw_dir)
+    table.add_row("Processed Dir", plan.processed_dir)
+    table.add_row("S3 URI", plan.s3_uri or "skipped")
+    table.add_row("S3 Sync Status", plan.s3_raw_sync_status)
+    table.add_row("Expected Subjects", str(plan.expected_subjects))
+    table.add_row("Expected Total Trials", str(plan.expected_total_trials))
+    table.add_row("Expected Windows", str(plan.expected_windows))
+    table.add_row("Excluded Subjects", str(len(plan.excluded_subjects)))
+    table.add_row("Dropped Trials", str(plan.dropped_trials_count))
+    table.add_row("CAR / High-Pass", f"{plan.apply_eeg_car} / {plan.highpass_hz} Hz")
+    table.add_row("Sample Rate", f"{plan.raw_sample_rate_hz} -> {plan.sample_rate_hz} Hz")
+    _console.print(table)
+    for warning in plan.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warning}")
+
+
+def _compose_dataset_split_overrides(
+    config_dir: Path,
+    dataset: str,
+    user_overrides: list[str] | None,
+) -> tuple[str, ...]:
+    """Prepend dataset=<name> and splits=<name> when matching configs exist and not overridden."""
+    raw_overrides = tuple(user_overrides or ())
+    has_dataset = any(item.startswith("dataset=") for item in raw_overrides)
+    has_splits = any(item.startswith("splits=") for item in raw_overrides)
+    auto: list[str] = []
+    if not has_dataset and (config_dir / "dataset" / f"{dataset}.yaml").is_file():
+        auto.append(f"dataset={dataset}")
+    if not has_splits and (config_dir / "splits" / f"{dataset}.yaml").is_file():
+        auto.append(f"splits={dataset}")
+    return (*auto, *raw_overrides)
 
 
 @run_app.command("deap")
@@ -300,6 +344,224 @@ def verify_deap_cmd(
         raise typer.Exit(code=1)
 
 
+@run_app.command("dens")
+def run_dens_cmd(
+    source: Annotated[
+        Path | None,
+        typer.Option("--source", help="Path to local DENS BIDS directory (ds003751)."),
+    ] = None,
+    fetch_openneuro: Annotated[
+        bool,
+        typer.Option("--fetch-openneuro", help="Fetch pinned OpenNeuro ds003751 over HTTPS."),
+    ] = False,
+    raw_dir: Annotated[
+        Path | None,
+        typer.Option("--raw-dir", help="Override raw DENS directory."),
+    ] = None,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Override processed DENS output directory."),
+    ] = None,
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Generate and canonicalize isolated synthetic DENS data."),
+    ] = False,
+    subjects: Annotated[
+        int,
+        typer.Option("--subjects", help="Subject count for --synthetic mode (dataset range)."),
+    ] = 4,
+    allow_source_type_change: Annotated[
+        bool,
+        typer.Option(
+            "--allow-source-type-change",
+            help="Allow overwriting a different source_type.",
+        ),
+    ] = False,
+    allow_invalid_windows: Annotated[
+        bool,
+        typer.Option(
+            "--allow-invalid-windows",
+            help="Warn instead of fail on invalid signal windows.",
+        ),
+    ] = False,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip S3 sync and MLflow logging for offline runs."),
+    ] = False,
+    skip_dvc: Annotated[
+        bool,
+        typer.Option("--skip-dvc", help="Skip running dvc status check."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate config and inputs without writing outputs."),
+    ] = False,
+    raw_bucket: Annotated[
+        str | None,
+        typer.Option("--raw-bucket", help="Override shared raw S3 bucket name."),
+    ] = None,
+    kms_key_arn: Annotated[
+        str | None,
+        typer.Option("--kms-key-arn", help="Override KMS key ARN for SSE-KMS uploads."),
+    ] = None,
+    region: Annotated[
+        str | None,
+        typer.Option("--region", help="Override AWS region."),
+    ] = None,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configs directory."),
+    ] = None,
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override base data directory."),
+    ] = None,
+    override: Annotated[
+        list[str] | None,
+        typer.Option("-o", "--override", help="Repeatable Hydra config override."),
+    ] = None,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json."),
+    ] = "text",
+) -> None:
+    """Onboard, canonicalize, and verify the DENS (ds003751) dataset."""
+    if sum((source is not None, fetch_openneuro, synthetic)) > 1:
+        _console.print(
+            "[red]ERROR:[/red] Specify at most one of --source, --fetch-openneuro, or --synthetic."
+        )
+        raise typer.Exit(code=1)
+
+    resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    overrides = ("dataset=dens", *tuple(override or ()))
+    try:
+        config = load_config(ConfigLoadRequest(config_dir=resolved_config_dir, overrides=overrides))
+        result = run_dens_pipeline(
+            DensPipelineRequest(
+                config=config,
+                data_dir=data_dir,
+                raw_dir=raw_dir,
+                processed_dir=processed_dir,
+                source_path=source,
+                fetch_openneuro=fetch_openneuro,
+                synthetic=synthetic,
+                subjects=subjects,
+                allow_source_type_change=allow_source_type_change,
+                allow_invalid_windows=allow_invalid_windows,
+                skip_cloud=resolve_skip_cloud(skip_cloud),
+                skip_dvc=skip_dvc,
+                dry_run=dry_run,
+                raw_bucket=raw_bucket,
+                kms_key_arn=kms_key_arn,
+                region=region,
+            )
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if result.dry_run_plan is not None:
+        if output_format == "json":
+            typer.echo(
+                json.dumps(result.dry_run_plan.model_dump(mode="json"), indent=2, sort_keys=True)
+            )
+        else:
+            _render_dens_dry_run_table(result.dry_run_plan)
+        return
+
+    report = result.audit_report
+    if report is None:
+        _console.print("[red]ERROR:[/red] DENS pipeline returned neither dry-run plan nor report.")
+        raise typer.Exit(code=1)
+    if output_format == "json":
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_audit_table(report, title="DENS Canonicalization Summary")
+        if result.mlflow_run_id:
+            _console.print(f"MLflow Run ID: [cyan]{result.mlflow_run_id}[/cyan]")
+    if not report.passed:
+        raise typer.Exit(code=1)
+
+
+@verify_app.command("dens")
+def verify_dens_cmd(
+    data_dir: Annotated[
+        Path | None,
+        typer.Option("--data-dir", help="Override base data directory."),
+    ] = None,
+    processed_dir: Annotated[
+        Path | None,
+        typer.Option("--processed-dir", help="Explicit processed DENS directory override."),
+    ] = None,
+    synthetic: Annotated[
+        bool,
+        typer.Option("--synthetic", help="Verify isolated synthetic DENS processed output."),
+    ] = False,
+    config_dir: Annotated[
+        Path | None,
+        typer.Option("--config-dir", help="Override Hydra configs directory."),
+    ] = None,
+    override: Annotated[
+        list[str] | None,
+        typer.Option("-o", "--override", help="Repeatable Hydra config override."),
+    ] = None,
+    strict_full: Annotated[
+        bool,
+        typer.Option("--strict-full", help="Require full expected subjects and reject synthetic."),
+    ] = False,
+    allow_invalid_windows: Annotated[
+        bool,
+        typer.Option(
+            "--allow-invalid-windows",
+            help="Warn instead of fail on invalid signal windows.",
+        ),
+    ] = False,
+    skip_dvc: Annotated[
+        bool,
+        typer.Option("--skip-dvc", help="Skip running dvc status check."),
+    ] = False,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json."),
+    ] = "text",
+) -> None:
+    """Read-only integrity verification of canonical DENS outputs."""
+    resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    overrides = ("dataset=dens", *tuple(override or ()))
+    try:
+        config = load_config(ConfigLoadRequest(config_dir=resolved_config_dir, overrides=overrides))
+        if config.dataset is None:
+            _console.print("[red]ERROR:[/red] SamavConfig.dataset is missing from config.")
+            raise typer.Exit(code=1)
+        base_data_dir = data_dir if data_dir is not None else config.paths.data_dir
+        target_dir = processed_dir or (
+            base_data_dir
+            / (
+                config.dataset.synthetic_processed_subdir
+                if synthetic
+                else config.dataset.processed_subdir
+            )
+        )
+        report = verify_dataset(
+            target_dir,
+            config.dataset,
+            strict_full=strict_full,
+            allow_invalid_windows=allow_invalid_windows,
+            check_dvc=not skip_dvc,
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_audit_table(report, title="DENS Verification Report")
+
+    if not report.passed:
+        raise typer.Exit(code=1)
+
+
 def _validate_dataset_arg(dataset: str) -> str:
     if not _SAFE_DATASET_REGEX.fullmatch(dataset):
         _console.print(
@@ -419,11 +681,12 @@ def splits_generate_cmd(
     """Generate and verify leak-free LOSO, LSO, and Bi-Disjoint split manifests."""
     _validate_dataset_arg(dataset)
     resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    composed_overrides = _compose_dataset_split_overrides(resolved_config_dir, dataset, override)
     try:
         config = load_config(
             ConfigLoadRequest(
                 config_dir=resolved_config_dir,
-                overrides=tuple(override or ()),
+                overrides=composed_overrides,
             )
         )
         result = run_splits_pipeline(
@@ -480,6 +743,10 @@ def splits_verify_cmd(
         Path | None,
         typer.Option("--config-dir", help="Override Hydra configs directory."),
     ] = None,
+    override: Annotated[
+        list[str] | None,
+        typer.Option("-o", "--override", help="Repeatable Hydra config override."),
+    ] = None,
     skip_dvc: Annotated[
         bool,
         typer.Option("--skip-dvc", help="Skip running dvc status check."),
@@ -492,8 +759,14 @@ def splits_verify_cmd(
     """Read-only leakage gate verification across generated split manifests."""
     _validate_dataset_arg(dataset)
     resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    composed_overrides = _compose_dataset_split_overrides(resolved_config_dir, dataset, override)
     try:
-        config = load_config(ConfigLoadRequest(config_dir=resolved_config_dir))
+        config = load_config(
+            ConfigLoadRequest(
+                config_dir=resolved_config_dir,
+                overrides=composed_overrides,
+            )
+        )
         splits_cfg = resolve_splits_config(config)
         resolved_processed, resolved_splits = resolve_split_roots(
             config=config,

@@ -1,0 +1,24 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework-verify P1-S14"
+
+--- OUTPUT ---
+Feature name is "P1-S14".
+All nine items are addressed. Now I'll update the review file.
+**Design verified — ready for build.** All 9 items (D-1 to D-9) are now `closed`, and none remain `open`. I checked each against [TS-P1-S14.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S14.md) by reading the spec text. I did not run any code or tests.
+
+`TS-P1-S14.md` is untracked, so `git diff` showed nothing. I checked the fixes in the spec directly instead.
+
+| Item | Where the fix is in the TS |
+| :--- | :--- |
+| D-1 | `DEC-14-07` strips the new DENS-only fields from `hash_config()` when they hold DEAP defaults. A DEAP zero-drift regression test is listed. |
+| D-2 | A synthetic-vs-full gate table sets the check ranges for each mode. The stimulus assignment rule now uses a shared core of stimuli. |
+| D-3 | The confirmed `stimulus_id` consumers are listed, and a test covers ids 12 to 20. |
+| D-4 | A second bounds check runs at 128 Hz, with a `truncated_trial` drop and a boundary test. |
+| D-5 | Channels are picked before loading, and the 129-channel buffer is freed early. The budget is a peak of 1.2 GiB per subject. |
+| D-6 | The parameter-count estimate is removed. The channel map is saved in `provenance.json` instead. |
+| D-7 | Tests cover `_compose_dataset_split_overrides` and `splits generate dens` run without `--k-folds`. |
+| D-8 | The `sub-mit074` leftover note is gone. A real-path 0.5 Hz filter test is skipped when `scipy` is missing. |
+| D-9 | `DEC-14-05` has an exit gate: if the spike fails, `--fetch-openneuro` fails fast and points to `--source`. |
+
+I changed only [.sdlc/design_review/P1-S14.md](file:///E:/dev/samav/.sdlc/design_review/P1-S14.md): the nine rows and the final verdict line. The next step is `/feature build P1-S14`.
+
+STATUS: EXIT 0 (65.0s)

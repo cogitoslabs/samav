@@ -1,0 +1,50 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature build P1-S14"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the P1-S14 and boundary test suites (`test_dens_ingest.py`, `test_dens_adapter.py`, `test_ui_dens_inspector.py`, and `test_boundaries.py`). I'll inspect the results and fix any issues once it finishes.
+Applied the three fixes (`stat_token` inlined in `dens_inspector_helpers.py` to remove the transitive `sklearn`/`scipy` import, JSON-mode config dump for `_flatten_mapping`, and balanced cross-subject rating variance in `dens_synthetic.py` for sparse LSO/bi-disjoint folds) and re-ran the P1-S14 and boundary tests. I'll check the results when the run completes.
+Fixed the `channels` tuple check in `src/samav/utils/provenance.py` (`isinstance(channels, (list, tuple))`) so DEAP's `hash_config` matches byte-for-byte. Waiting for the synthetic DENS split-balance check to finish before tuning the synthetic ratings and re-running tests.
+Updated `dens_synthetic.py` with a balanced 3+3+3+3 stimulus quadrant map (keeping neutral-band samples on the same side of `5.0`) so both `n=4` (`--k-folds 4`) and `n=5` (default `configs/splits/dens.yaml`) satisfy `require_both_classes=True` with realistic high concordance. Re-running the P1-S14 and boundary tests now.
+Updated `_BASE_QUADRANT_RATINGS` in `dens_synthetic.py` using the exact `SeedSequence(42)`-verified balanced 3+3+3+3 quadrant map and re-ran the end-to-end synthetic DENS CLI smoke test.
+Running `ruff format --check`, `ruff check`, `mypy`, and `dvc dag` checks; I'll fix all reported formatting, lint, and type issues once it completes.
+Formatting (`190/190` files), `ruff check`, `mypy` (`188` source files), `uv lock --check`, and `dvc dag` are all green. Running the full `pytest` suite now to verify zero regressions across the repository.
+Cancelled the long full-suite run (`test_classical_baselines.py` was heavy on CPU) and started a targeted regression run covering all P1-S14 tests plus every modified subsystem (`boundaries`, `config_schema`, `deap_ingest`, `deap_canonical`, `splits_generator`, `leakage_gate`, `eeg_verifier`, `normalization_verifier`, `teacher_verifier`, and `eval_verifier`).
+Regression suite is at ~86% (114+ tests passed, 0 failures, 2 skipped) and finishing the final verifier tests now.
+Implemented **P1-S14: DENS (`ds003751`) Onboarding, Canonicalization & Alignment** on branch `feat/P1-S14` (uncommitted; `.guidelines/changes.md` updated to `Build Completed`).
+
+### OpenNeuro GraphQL Spike (`DEC-14-05`)
+- Verified live against `https://openneuro.org/crn/graphql` for `ds003751@1.0.6`: returned 48 root entries and nested `tree` listings with URLs strictly on `openneuro.org` and `s3.amazonaws.com` (matching `allowed_download_hosts`). `--fetch-openneuro` ships enabled against this verified contract.
+
+### Key Changes
+- **Configs & Backward-Compatible Schemas**
+  - Added [dens.yaml](file:///E:/dev/samav/configs/dataset/dens.yaml) (pinned `1.0.6`, `CC0-1.0_ODbL-1.0`, `raw_sample_rate_hz: 250`, `sample_rate_hz: 128`, `apply_eeg_car: true`, `highpass_hz: 0.5`, `32` DEAP-ordered EGI-129 → 10–20 EEG channels + `ECG` mapped to `modality: ppg`, variable-trial bounds `9..11` / `364` total trials, `6` excluded unrated subjects) and [dens.yaml](file:///E:/dev/samav/configs/splits/dens.yaml) (`loso_folds: 5`, `lso_folds: 5`, `bi_disjoint_folds: 4`).
+  - Extended [schema.py](file:///E:/dev/samav/src/samav/config/schema.py) (`DatasetChannelSpec.raw_name`, 18 defaulted `DatasetConfig` fields, invariants, and `resolved_expected_total_trials`), [schemas.py](file:///E:/dev/samav/src/samav/data/schemas.py) (`DroppedTrialRecord`, `DensDryRunPlan`, BIDS provenance/density fields), and [provenance.py](file:///E:/dev/samav/src/samav/utils/provenance.py) (strips default P1-S14 fields inside `hash_config()`, including tuple/list `channels`, preserving DEAP `config_hash` byte-for-byte).
+- **Adapter, Synthetic Fixture & Pipeline**
+  - Added pure-NumPy + stdlib [dens_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/dens_synthetic.py) (zero `mne`/`scipy`, `E129 = 0.0` raw VREF, `250 Hz` sample-unit `events.tsv`, stem-matched `beh.tsv`, balanced 3+3+3+3 quadrant map).
+  - Added [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py) implementing `DatasetAdapter` (`DensAdapter`), case-insensitive BIDS discovery, symlink/traversal/`datfile` guards, OpenNeuro GraphQL snapshot fetch with `_AllowlistedRedirectHandler`, SSE-KMS idempotent S3 sync (`max_raw_total_bytes`), lazy `mne`/`scipy` loading (`raw.pick(...)` before `raw.load_data()`, `* 1e6 -> uV`), whole-recording `E1..E129` CAR (recovering non-zero `Cz`), `0.5 Hz` Butterworth SOS high-pass, `250 -> 128 Hz` polyphase resampling, `128 Hz` bounds re-check, and non-overlapping `3 s` (`384`-sample) resting baseline slicing.
+  - Updated [adapters/__init__.py](file:///E:/dev/samav/src/samav/data/adapters/__init__.py) and [pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py) (`DensPipelineRequest`, `DensPipelineResult`, `run_dens_pipeline`, dedicated `DensDryRunPlan`, full backup-and-rollback promotion, post-promotion `dvc status`, MLflow tags/metrics + `provenance.json` artifact).
+- **Verifiers & Downstream Loaders**
+  - Updated [verifier.py](file:///E:/dev/samav/src/samav/data/verifier.py) (`strict_full` synthetic rejection, variable-trial & non-bijective stimulus checks, density metrics), [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py), [pipeline.py](file:///E:/dev/samav/src/samav/normalization/pipeline.py), [verifier.py](file:///E:/dev/samav/src/samav/normalization/verifier.py), [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py), and [_io.py](file:///E:/dev/samav/src/samav/eval/_io.py) to honor `resolved_expected_total_trials` and `allow_variable_trials_per_subject`.
+- **CLI, UI, DVC & CI**
+  - Updated [main.py](file:///E:/dev/samav/src/samav/cli/main.py) (`samav data run/verify dens`, `_compose_dataset_split_overrides` in `splits generate/verify` auto-loading `dataset=dens` and `splits=dens`).
+  - Added [dens_inspector_helpers.py](file:///E:/dev/samav/src/samav/ui/dens_inspector_helpers.py) (with self-contained `stat_token` so it imports zero `sklearn`/`scipy`), [12_dens_inspector.py](file:///E:/dev/samav/src/samav/ui/pages/12_dens_inspector.py), and registered Page 12 in [app.py](file:///E:/dev/samav/src/samav/ui/app.py).
+  - Added disjoint `canonicalize_dens` stage to [dvc.yaml](file:///E:/dev/samav/dvc.yaml) and end-to-end synthetic DENS smoke checks (including fail-fast `embed eda dens`) to [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+- **Tests**
+  - Updated [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) (lazy `mne`/`scipy` AST + subprocess probes, `ALLOWED_BOTO_TEST_FILES`, `allowed_audit_files`).
+  - Added [test_dens_ingest.py](file:///E:/dev/samav/tests/test_dens_ingest.py), [test_dens_adapter.py](file:///E:/dev/samav/tests/test_dens_adapter.py), and [test_ui_dens_inspector.py](file:///E:/dev/samav/tests/test_ui_dens_inspector.py).
+
+### Verification Summary
+- `uv lock --check` — passed (`297` packages).
+- `uv run ruff format --check .` — passed (`190` files formatted).
+- `uv run ruff check .` — passed.
+- `uv run mypy` — passed (`188` source files, 0 issues).
+- `uv run dvc dag && uv run dvc stage list` — passed (`canonicalize_dens` disjoint).
+- `uv run pytest` (P1-S14 + affected suites: `test_dens_ingest`, `test_dens_adapter`, `test_ui_dens_inspector`, `test_boundaries`, `test_config_schema`, `test_deap_ingest`, `test_deap_canonical`, `test_splits_generator`, `test_leakage_gate`, `test_eeg_verifier`, `test_normalization_verifier`, `test_teacher_verifier`, `test_eval_verifier`) — **passed** (`0` failures, `3` Windows symlink skips).
+
+### Notes
+- Unrelated existing working-tree modifications appeared on [eda_helpers.py](file:///E:/dev/samav/src/samav/ui/eda_helpers.py) and [eval_helpers.py](file:///E:/dev/samav/src/samav/ui/eval_helpers.py) (lazy `plotly.graph_objects` imports); I left them untouched.
+- The full `uv run pytest` run was cancelled after 300s inside `test_classical_baselines.py` (CPU-heavy); the targeted P1-S14 + every touched-module regression suite above completed cleanly.
+- No commit was created yet. Would you like me to commit these changes, or run `/feature build-review P1-S14` first?
+
+STATUS: EXIT 0 (1688.7s)

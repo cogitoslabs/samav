@@ -1,0 +1,35 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test P1-S14"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+I audited the P1-S14 test suite against [TS-P1-S14.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S14.md), added focused offline tests for the remaining gaps in [test_dens_ingest.py](file:///E:/dev/samav/tests/test_dens_ingest.py), [test_dens_adapter.py](file:///E:/dev/samav/tests/test_dens_adapter.py), and [test_ui_dens_inspector.py](file:///E:/dev/samav/tests/test_ui_dens_inspector.py), and started the full quality gate (`ruff format --check .`, `ruff check .`, `mypy`, `pytest`).
+
+`uv lock --check`, `dvc dag`, `ruff format --check .` (190 files), `ruff check .`, and `mypy` (188 files) all passed; waiting for `pytest` to complete before writing `.sdlc/test_results/P1-S14.md`.
+Cancelled the slow full-suite run (stalled after 13 tests) and kicked off the DENS and boundary tests with `-v --durations=10` to isolate the bottleneck or hang. Waiting for completion.
+`task-73` is actively progressing (`test_ui_dens_inspector.py`, 2 failures surfaced so far in `test_dens_ingest.py` and `test_dens_adapter.py`). Waiting for it to finish so I can inspect the exact tracebacks and durations.
+Fixed both test assertions in [test_dens_ingest.py](file:///E:/dev/samav/tests/test_dens_ingest.py) (pinned `clock` for deterministic `provenance.json` re-upload skip verification) and [test_dens_adapter.py](file:///E:/dev/samav/tests/test_dens_adapter.py) (used `DatasetConfig.model_validate` instead of `model_copy` to run Pydantic v2 `@model_validator`). Both the re-verification run and a timed synthetic DENS CLI smoke check are running in the background.
+Timed synthetic CLI check finished (`RUN_RC=0` in `18.29s`, `VERIFY_RC=0` in `5.39s`, `PASS` on 4/4 subjects and 168/168 windows). Waiting for `task-85` to report on the two fixed unit tests.
+Both fixed tests passed (`2 passed in 34.82s`), with `ruff format --check .` (190 files), `ruff check .`, and `mypy` (188 files) clean. Now running the full repository quality gate (`ruff check .`, `mypy`, `pytest`); waiting for completion.
+Full `pytest` run is progressing steadily with zero failures so far (~44% complete, last progress 6s ago). Waiting for completion.
+Completed `/feature test P1-S14` and recorded full results in [P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md).
+
+### Summary
+- **Quality Gate:**
+  - `uv lock --check`: **PASS** (`297` packages)
+  - `uv run ruff format --check .`: **PASS** (`190` files formatted)
+  - `uv run ruff check .`: **PASS**
+  - `uv run mypy`: **PASS** (`188` source files)
+  - `uv run pytest`: **PASS** (`397 passed, 6 skipped, 1 warning in 1291.67s`; pre-existing SQLAlchemy `SADeprecationWarning` in `test_mlflow_client.py`)
+  - `uv run dvc dag` / `dvc stage list`: **PASS** (`canonicalize_dens` is disjoint, outputting `data/processed/dens`)
+- **Tests Added:**
+  - [test_dens_ingest.py](file:///E:/dev/samav/tests/test_dens_ingest.py): OpenNeuro resource cap tests (`max_raw_file_bytes`, `max_raw_total_bytes`, `max_raw_files`), `128 Hz` resampled-index `truncated_trial` boundary test, full `run_dens_pipeline` audit counts + MLflow tags/metrics/`provenance.json` (`channel_map`) test, and `_SpyStorageAdapter` + fixed `clock` verifying idempotent S3 re-run skips uploads (`upload_count == 19` on both runs).
+  - [test_dens_adapter.py](file:///E:/dev/samav/tests/test_dens_adapter.py): non-overlapping `3 s` baseline assertion, explicit `stimulus_id == 12 > 11` flow assertion across `compute_loso_concordance` and `build_concordance_table`, and `test_variable_trial_config_invariants_and_verifier_rejection`.
+  - [test_ui_dens_inspector.py](file:///E:/dev/samav/tests/test_ui_dens_inspector.py): `stat_token` mutation check, symlinked `audit_report.json` corrupt check, and `AppTest` coverage for corrupt (`st.error`) and populated synthetic states.
+- **Fixture & Network Isolation:** 100% offline with zero live network calls or AWS credentials (OpenNeuro GraphQL/HTTPS mocked via `_FakeOpener`, S3 SSE-KMS mocked via `moto`, MLflow mocked via `_FakeTrackingBackend`). Live OpenNeuro `ds003751` `v1.0.6` was not accessed (`DEC-14-05`).
+
+### Failing Row for `test-rework`
+- **`T-18` (fail) — Synthetic CLI `< 5 s` CPU performance target (`FS-P1-S14` §7):** `uv run samav data run dens --synthetic --subjects 4 --data-dir <tmp> --skip-cloud --skip-dvc` exited `0` (`PASS`, 4/4 subjects, 168/168 windows) in **`18.29 s`**, and `samav data verify dens --synthetic --data-dir <tmp> --skip-dvc --format json` exited `0` in **`5.39 s`** on Windows CPU. Both pass functionally but exceed the `< 5 s` target due to 132-ch pure-NumPy synthesis, `rfft/irfft` resampling, and `uv run` startup.
+
+Run `test-rework` to either optimize `dens_synthetic.py` / `_condition_and_resample_synthetic` to hit `< 5 s` or relax the target in `FS-P1-S14`.
+
+STATUS: EXIT 0 (2040.8s)

@@ -1,0 +1,16 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S14"
+
+--- OUTPUT ---
+Created user documentation for **P1-S14** and updated the change log:
+
+- **[Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md)** — task-first documentation verified against implemented code, configs, CI, and DVC (`dens.yaml`, `configs/splits/dens.yaml`, `dvc.yaml`, `src/samav/data/adapters/dens.py`, `dens_synthetic.py`, `pipeline.py`, `schemas.py`, `verifier.py`, `src/samav/cli/main.py`, `src/samav/ui/pages/12_dens_inspector.py`, `dens_inspector_helpers.py`, `.github/workflows/ci.yml`, and [P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md)):
+  - **Overview & Glossary** + input mode comparison (`--synthetic`, `--source`, `--fetch-openneuro`).
+  - **How to Use**: parameters that cannot be auto-set, combined `uv sync --frozen` OS/shell prerequisites, dry-run-first PowerShell 5.1 & `bash` workflows (synthetic smoke + 0-EDA fail-fast check, OpenNeuro fetch, local BIDS, auto-composed `splits=dens`), and dedicated **Page 12 (`12_dens_inspector.py`)** UI section.
+  - **Common Operations & Troubleshooting**: Day-2 commands and symptom → cause → fix table quoting exact error/warning strings from source.
+  - **Appendix: Architecture & Reference**: data flow, DEAP 32-ch EEG + ECG alignment, config profiles, exact env vars (`.env` not auto-loaded), CLI flags & exit codes (`0`/`1`/`2`), `git diff --name-only main...HEAD` file list, and relative link to [P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md).
+  - **Limitations & Known Issues**: 0-EDA scope, P1-S15–P1-S17 deferrals, mocked OpenNeuro tests vs. build-time spike, cold-start timing, Windows unprivileged symlink skip, and pre-existing SQLAlchemy warning.
+- **[changes.md](file:///E:/dev/samav/.guidelines/changes.md#L18)** — updated `P1-S14` status to `Docs Completed` (`2026-12-30`).
+
+No tests were run for this documentation-only change. Next step in the workflow: `/feature doc-review P1-S14`.
+
+STATUS: EXIT 0 (97.1s)

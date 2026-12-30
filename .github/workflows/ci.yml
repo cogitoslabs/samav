@@ -147,6 +147,26 @@ jobs:
           uv run samav eval run deap --candidate-mode full_multimodal --synthetic --skip-cloud --skip-dvc -o eval.n_bootstrap=200
           uv run samav eval verify deap --candidate-mode full_multimodal --synthetic --skip-dvc -o eval.n_bootstrap=200
 
+      - name: Run synthetic DENS onboarding, splits, embed, norm & 0-EDA fail-fast smoke check
+        run: |
+          SMOKE_TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${SMOKE_TMP_DIR}"' EXIT
+          uv run samav data run dens --synthetic --subjects 4 --dry-run --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav data run dens --synthetic --subjects 4 --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav data verify dens --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc --format json
+          uv run samav splits generate dens --synthetic --k-folds 4 --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav splits verify dens --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc
+          uv run samav embed eeg dens --encoder mock --synthetic --backend local --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav embed ppg dens --encoder mock --synthetic --backend local --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav embed verify dens --modality eeg --encoder mock --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc
+          uv run samav embed verify dens --modality ppg --encoder mock --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc
+          uv run samav norm run dens --modality all --eeg-encoder mock --ppg-encoder mock --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav norm verify dens --modality all --eeg-encoder mock --ppg-encoder mock --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc
+          if uv run samav embed eda dens --encoder mock --synthetic --backend local --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc; then
+            echo "ERROR: expected samav embed eda dens to fail fast on 0-EDA dataset"
+            exit 1
+          fi
+
   terraform-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10

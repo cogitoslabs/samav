@@ -1,0 +1,52 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S14"
+
+--- OUTPUT ---
+Read the backlog specification for `P1-S14`, coding standards, `dvc.yaml`, `.gitignore`, and `pyproject.toml`. Next, I will inspect the live upstream data adapter contracts, schemas, CLI commands, downstream split/embedding/normalization expectations, and relevant Solution Spec / Implementation Plan sections.
+Inspected the live `samav.data`, `samav.config`, `samav.splits`, `samav.embeddings`, `samav.normalization`, `samav.features`, `samav.cli`, `samav.ui`, and boundary test contracts, and verified the upstream OpenNeuro `ds003751` BIDS repository metadata (`v1.0.3` vs. `v1.0.6`), `.set`/`.fdt` headers, channel layout, event sample units, and subject/trial completeness. Next, I will finish checking the remaining feature preprocessing helpers and critically review `P1-S14` across all gap and contention dimensions.
+Completed the critical gap and live-contract review of `P1-S14`, identifying two high-severity upstream scientific/product contentions on live `ds003751` data (`SPEC-1` and `SPEC-2`) to defer for human decision alongside nine live-codebase contract and boundary gaps (`SPEC-3` through `SPEC-11`). Next, I will write the revised functional specification `.specs/features/FS/FS-P1-S14.md` and the spec review log `.sdlc/spec_review/P1-S14.md`.
+Completed `spec-review` for **P1-S14** (*DENS `ds003751` Onboarding, Canonicalization & Alignment*):
+
+- **Revised Functional Spec:** [FS-P1-S14.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S14.md) (original [P1-S14.md](file:///E:/dev/samav/.specs/features/backlog/P1-S14.md) left unchanged)
+- **Spec Review Log:** [P1-S14.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S14.md)
+- **Final Verdict:** **`Paused — human review and approval required`** (2 items marked `decision deferred to human`, 9 items `spec revised`)
+
+---
+
+### 1. Items Requiring Human Decision (`decision deferred to human`)
+
+Live inspection of upstream OpenNeuro `ds003751` (`v1.0.3`–`v1.0.6`) BIDS metadata, `.set`/`.fdt` recordings, and live `samav` verifiers surfaced two scientific/product contentions documented in [FS-P1-S14.md §9](file:///E:/dev/samav/.specs/features/FS/FS-P1-S14.md#L220-L267):
+
+1. **`SPEC-1` / `OQ-1` — Snapshot Pin (`1.0.6` vs. `1.0.3`), Variable-Trial Subject Retention (`34` Subjects / `364` Trials vs. `26` Rectangular `11`-Trial Subjects), and `Bi-Disjoint` Fold Sizing (`k=4` vs. `k=5`):**
+   - `1.0.3` and `1.0.6` have identical license metadata (`CC0` in `dataset_description.json`, `ODbL` in `README`, identical `LICENSE` MD5), while `1.0.3` is **missing `.set`/`.fdt` files for `sub-mit081` and `sub-mit108`** (added in `1.0.4`).
+   - Out of `40` `sub-*` folders, **6 subjects** (`sub-mit074`, `sub-mit079`, `sub-mit080`, `sub-mit104`, `sub-mit106`, `sub-mit107`) have **no `beh/` rating files anywhere on OpenNeuro** (`0` labeled trials). Across the **34 rated subjects**, `26` have `11`, `6` have `10`, and `2` have `9` complete `>= 60.0 s` trials (**`364` trials / `1,456` windows across `20` stimuli**, all $\ge 2$ subjects/stimulus). Dropping `9–10`-trial subjects to force rectangular `11`-trial tensors leaves stimulus `28.mp4` with `1` subject (`compute_loso_concordance` failure) and loses `> 22%` of data.
+   - Live `samav.splits` (`seed=42`, `require_both_classes=True`) on the real `34 x 20` DENS manifest passes `loso` (`k=5`) and `lso` (`k=5`), **fails `bi_disjoint` at `k=5`** (two small `1/25` cells lack one binary class), and **passes cleanly at `bi_disjoint_folds=4`**.
+   - **Recommended (`Option 1A`):** Pin `1.0.6`, retain all `34` rated subjects / `364` valid `60 s` trials via backward-compatible `allow_variable_trials_per_subject: true` (`expected_total_trials: 364`) across verifiers (`data`, `embeddings`, `normalization`, `teacher`, `eval`), and ship `configs/splits/dens.yaml` (`loso_folds: 5`, `lso_folds: 5`, `bi_disjoint_folds: 4`).
+
+2. **`SPEC-2` / `OQ-2` — Raw EGI-129 Signal Conditioning (`E129` `Cz` CAR + Continuous `0.5 Hz` High-Pass in `uV`) & `80 s` Resting Baseline Duration (`3 s` vs. `30 s`):**
+   - Raw DENS `.set`/`.fdt` has `132` channels (`E1`–`E128`, `E129` `VREF`, `ECG`, `EMG`, `EMG_2`) with **no** channel named `"Cz"`. Online reference `E129` (`Cz`) is **identically `0.0` (`std == 0.0`)**, failing `100%` of windows in `inspect_window_health()` without Common-Average Re-Referencing (CAR), while `E1`–`E128` carry large unfiltered DC offsets (`~-8,113 uV`) and `mne` scales `uV` to Volts (`1e-6`).
+   - Eleven non-overlapping `30 s` baselines (`330 s`) cannot fit inside an `80 s` resting block, whereas eleven non-overlapping `3 s` (`384`-sample) slices (`33 s <= 80 s`) preserve exact `(n_trials, 33, 8064)` (`baseline_end_sample=384`) geometry and FM patch parity with DEAP.
+   - **Recommended (`Option 2A`):** Apply whole-recording CAR across `E1`–`E129` (recovering non-zero CAR `Cz`), restore `uV` (`* 1e6`), apply continuous-recording `0.5 Hz` order-2 Butterworth high-pass conditioning before `250 -> 128 Hz` polyphase resampling, map the 32 channels via `Luu & Ferree (2005)` in exact DEAP `0..31` order + `ECG` (`"ppg"`), and lock `baseline_sec: 3` non-overlapping slices from `base..bend`.
+
+---
+
+### 2. Gaps Closed Directly in `FS-P1-S14.md` (`SPEC-3`–`SPEC-11`)
+
+- **Live `.npz` & Manifest Contracts (`SPEC-3`):** Aligned `.npz` keys to `("signals", "channel_names", "channel_modalities", "sample_rate_hz", "baseline_end_sample")` (replacing `"data"`), full 26-column [MANIFEST_ARROW_SCHEMA](file:///E:/dev/samav/src/samav/data/verifier.py#L36-L65), deterministic `s01..s34` (`SUBJECT_ID_PATTERN`) + `1..20` stimulus maps, and backward-compatible fields on [ProvenanceManifest](file:///E:/dev/samav/src/samav/data/schemas.py#L105-L120) (`file_count <= 512`) and [DatasetAuditReport](file:///E:/dev/samav/src/samav/data/schemas.py#L123-L159).
+- **Live `ds003751` BIDS Traps (`SPEC-4`):** Specified `250 Hz` **sample-unit** `onset` parsing in `_events.tsv` (not seconds), case-insensitive BIDS suffix matching (`task-Emotion` vs. `task-emotion`), stem-based `stm` $\leftrightarrow$ `_beh.tsv` matching (`>= 60.0 s` duration guard), and `1–5` `liking` finiteness checks.
+- **Hydra & Package Layout (`SPEC-5`):** Corrected `configs/datasets/dens.yaml` $\rightarrow$ `configs/dataset/dens.yaml` (required by `dataset=<name>` composition in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L94) / [norm.py](file:///E:/dev/samav/src/samav/cli/norm.py#L117)) and moved adapters under `src/samav/data/adapters/{dens,dens_synthetic}.py`.
+- **Zero-Manual-Lookup HTTPS & S3 Sync (`SPEC-6`):** Replaced unpinned `openneuro-py / curl` with stdlib `urllib.request` + `_AllowlistedRedirectHandler` (`openneuro.org`, `s3.amazonaws.com`) and [resolve_s3_config_from_env_or_terraform()](file:///E:/dev/samav/src/samav/data/adapters/deap.py#L371-L445) SSE-KMS S3 uploads.
+- **Boundary Isolation & Pure-CPU Synthetic Mode (`SPEC-7`, `SPEC-9`, `SPEC-10`):** Guaranteed `mne`/`scipy`-free `--synthetic` execution with cyclic multi-subject stimulus overlap ($\ge 2$ subjects/stimulus across all 4 quadrants), `.set` `datfile` sibling-containment guards, and [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) updates (`ALLOWED_BOTO_TEST_FILES`, `allowed_audit_files`, AST/subprocess `mne`/`scipy` probes).
+- **CLI, Disjoint DVC & Page 12 UI (`SPEC-8`, `SPEC-11`):** Aligned CLI options, disjoint `canonicalize_dens` in [dvc.yaml](file:///E:/dev/samav/dvc.yaml), `< 220 <= 384` MLflow param budget, and pure `StatToken`-cached `src/samav/ui/dens_inspector_helpers.py` + `12_dens_inspector.py`.
+
+---
+
+### 3. Candidate `Solution Specificaiton.md` Enhancements (Logged for Approval)
+
+Logged in [P1-S14.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S14.md#L28-L45) without modifying [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md):
+1. **§3.1:** Update DENS scale/provenance to `v1.0.6` (`34` rated subjects $\times$ `9–11` clips = `364` trials / `1,456` windows across `20` stimuli; `6` unrated subjects excluded).
+2. **§3.2:** Codify DENS's 3 empirical rules (`E129` `Cz` online-reference `0.0` flatline $\rightarrow$ whole-recording CAR + `0.5 Hz` high-pass in `uV`; `events.tsv` `250 Hz` sample-latency units; `bi_disjoint_folds=4` on sparse `34 x 20` matrix).
+3. **§4.1 & §7:** Note `NeuroKit2` `nk.ecg_process` + absent-EDA handling when classical baselines run on 2-modality DENS in `P1-S15` and `R3.1`.
+
+Please let me know if you approve **Option 1A + Option 2A** (and whether you would like the 3 candidate enhancements applied to `Solution Specificaiton.md`).
+
+STATUS: EXIT 0 (969.9s)

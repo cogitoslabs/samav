@@ -228,23 +228,28 @@ def extract_deap_zip(
     return sorted(extracted_dats), ratings_path
 
 
-def _validate_https_download_url(url: str, allowed_hosts: tuple[str, ...]) -> str:
+def _validate_https_download_url(
+    url: str,
+    allowed_hosts: tuple[str, ...],
+    *,
+    label: str = "DEAP",
+) -> str:
     """Enforce https://, no embedded userinfo credentials, and allowlisted hostname."""
     if not url or any(ch.isspace() for ch in url) or "\x00" in url:
-        msg = "Download URL must be non-empty and free of whitespace/control chars"
+        msg = f"{label} download URL must be non-empty and free of whitespace/control chars"
         raise DataIngestionError(msg)
 
     parsed = urlparse(url)
     if parsed.scheme.lower() != "https":
-        msg = f"DEAP download URL must use https://, got scheme {parsed.scheme!r}"
+        msg = f"{label} download URL must use https://, got scheme {parsed.scheme!r}"
         raise DataIngestionError(msg)
     if parsed.username is not None or parsed.password is not None or "@" in parsed.netloc:
-        msg = "DEAP download URL must not contain embedded userinfo credentials"
+        msg = f"{label} download URL must not contain embedded userinfo credentials"
         raise DataIngestionError(msg)
     hostname = (parsed.hostname or "").lower()
     if hostname not in allowed_hosts:
         msg = (
-            f"DEAP download host {hostname!r} is not in allowed_download_hosts "
+            f"{label} download host {hostname!r} is not in allowed_download_hosts "
             f"{sorted(allowed_hosts)}"
         )
         raise DataIngestionError(msg)
@@ -254,8 +259,9 @@ def _validate_https_download_url(url: str, allowed_hosts: tuple[str, ...]) -> st
 class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Redirect handler that re-validates every redirect target against HTTPS + host allowlist."""
 
-    def __init__(self, allowed_hosts: tuple[str, ...]) -> None:
+    def __init__(self, allowed_hosts: tuple[str, ...], *, label: str = "DEAP") -> None:
         self._allowed_hosts = allowed_hosts
+        self._label = label
 
     def redirect_request(
         self,
@@ -266,7 +272,7 @@ class _AllowlistedRedirectHandler(urllib.request.HTTPRedirectHandler):
         headers: Any,
         newurl: str,
     ) -> urllib.request.Request | None:
-        _validate_https_download_url(newurl, self._allowed_hosts)
+        _validate_https_download_url(newurl, self._allowed_hosts, label=self._label)
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 

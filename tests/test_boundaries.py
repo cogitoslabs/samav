@@ -17,7 +17,12 @@ CLOUD_VENDOR_PREFIXES = (
     "azure",
 )
 ALLOWED_BOTO_FILE = (REPO_ROOT / "src" / "samav" / "cloud" / "aws_adapter.py").resolve()
-ALLOWED_BOTO_TEST_FILE = (REPO_ROOT / "tests" / "test_deap_ingest.py").resolve()
+ALLOWED_BOTO_TEST_FILES = frozenset(
+    {
+        (REPO_ROOT / "tests" / "test_deap_ingest.py").resolve(),
+        (REPO_ROOT / "tests" / "test_dens_ingest.py").resolve(),
+    }
+)
 ALLOWED_MLFLOW_FILE = (REPO_ROOT / "src" / "samav" / "tracking" / "_mlflow_adapter.py").resolve()
 
 
@@ -79,7 +84,7 @@ def test_cloud_vendor_sdks_isolated_to_cloud_adapter() -> None:
         for vendor in CLOUD_VENDOR_PREFIXES:
             if resolved == ALLOWED_BOTO_FILE and vendor in ("boto3", "botocore"):
                 continue
-            if resolved == ALLOWED_BOTO_TEST_FILE and vendor == "boto3":
+            if resolved in ALLOWED_BOTO_TEST_FILES and vendor == "boto3":
                 continue
             assert not _has_prefix(modules, vendor), (
                 f"Cloud SDK {vendor!r} imported outside aws_adapter.py in {py_file}"
@@ -168,6 +173,8 @@ def test_layer_dag_isolation_ast() -> None:
         src_root / "data" / "verifier.py",
         src_root / "data" / "adapters" / "deap.py",
         src_root / "data" / "adapters" / "deap_synthetic.py",
+        src_root / "data" / "adapters" / "dens.py",
+        src_root / "data" / "adapters" / "dens_synthetic.py",
     ]
     for data_file in data_core_files:
         mods = _extract_imported_modules(data_file)
@@ -713,11 +720,37 @@ def test_layer_dag_isolation_ast() -> None:
     ):
         assert not _has_prefix(cli_eval_mods, forbidden), f"cli/eval.py must not import {forbidden}"
 
-    # Quarantine audit_is_concordant strictly to data/, eval/concordance.py, and Page 1 UI.
+    for no_biosignal_file in (
+        src_root / "data" / "adapters" / "dens_synthetic.py",
+        src_root / "data" / "pipeline.py",
+        src_root / "ui" / "dens_inspector_helpers.py",
+        src_root / "ui" / "pages" / "12_dens_inspector.py",
+    ):
+        mods = _extract_imported_modules(no_biosignal_file)
+        for forbidden in ("mne", "scipy", "torch"):
+            assert not _has_prefix(mods, forbidden), (
+                f"{no_biosignal_file} must not import {forbidden}"
+            )
+
+    dens_tree = ast.parse((src_root / "data" / "adapters" / "dens.py").read_text(encoding="utf-8"))
+    for stmt in dens_tree.body:
+        dens_top_mods: set[str] = set()
+        if isinstance(stmt, ast.Import):
+            dens_top_mods.update(alias.name for alias in stmt.names)
+        elif isinstance(stmt, ast.ImportFrom) and stmt.module:
+            dens_top_mods.add(stmt.module)
+        for forbidden in ("mne", "scipy", "torch"):
+            assert not _has_prefix(dens_top_mods, forbidden), (
+                f"dens.py must lazy-import {forbidden} inside functions/methods"
+            )
+
+    # Quarantine audit_is_concordant strictly to data/, eval/concordance.py, and Page 1/12 UI.
     allowed_audit_dirs = ((src_root / "data").resolve(),)
     allowed_audit_files = (
         (src_root / "eval" / "concordance.py").resolve(),
         (src_root / "ui" / "pages" / "01_deap_inspector.py").resolve(),
+        (src_root / "ui" / "dens_inspector_helpers.py").resolve(),
+        (src_root / "ui" / "pages" / "12_dens_inspector.py").resolve(),
     )
     for py_file in sorted(src_root.rglob("*.py")):
         resolved = py_file.resolve()
@@ -1077,3 +1110,23 @@ def test_runtime_import_isolation_subprocesses() -> None:
         check=False,
     )
     assert ui_eda_probe.returncode == 0, ui_eda_probe.stderr
+
+    dens_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys, samav.data.adapters.dens, samav.data.adapters.dens_synthetic, "
+                "samav.data.pipeline, samav.ui.dens_inspector_helpers; "
+                "assert 'mne' not in sys.modules; "
+                "assert 'scipy' not in sys.modules; "
+                "assert 'torch' not in sys.modules; "
+                "assert 'boto3' not in sys.modules; "
+                "assert 'mlflow' not in sys.modules"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert dens_probe.returncode == 0, dens_probe.stderr

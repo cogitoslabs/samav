@@ -1,0 +1,30 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature test-rework P1-S14"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running targeted DENS, boundary, and DEAP tests after optimizing synthetic DENS generation, `float32` CAR/resampling, and uncompressed `.npz` staging. Initial benchmarks dropped `samav data run dens --synthetic --subjects 4` from `18.29s` (`10.98s` warm) to `4.77s`/`4.80s`, and `verify` from `5.39s` (`2.55s` warm) to `2.42s`/`2.24s`. `ruff format --check .`, `ruff check .`, and `mypy` are all green. Waiting for the targeted test run to complete.
+Targeted DENS, boundary, and DEAP tests passed (`35 passed, 1 skipped in 78.58s`). Now running the full `uv run pytest` suite in the background and waiting for completion before reporting the summary.
+Fixed the sole failing item (**`T-18`**) from [P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md) (`uv run samav data run dens --synthetic --subjects 4` / `verify` exceeding the `< 5 s` CPU target).
+
+### Root Causes & Fixes
+1. **[dens_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/dens_synthetic.py#L100-L157)** (`_synthesize_recording`: `4.46s` → `0.75s` for 4 subjects)
+   - Replaced the per-channel `float64` Python loop (`np.sin` + `rng.normal`) with vectorized `float32` `rng.standard_normal(..., out=...)` and a phase-continuous 10 s tiled alpha/beta/DC oscillation (`0.1 Hz` quantized frequencies), keeping `E129` (`Cz`/`VREF`) identically `0.0` and synthesizing ECG/EMG in `float32`.
+2. **[dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py#L499-L591)** (`_load_synthetic_fdt_recording`, `_condition_and_resample_synthetic`, `load_subject`)
+   - Kept synthetic `.fdt` buffers in `float32` instead of upcasting all 132 channels to `float64`, used a zero-copy slice when `E1..E129` are contiguous during CAR, and ran `rfft`/`irfft` in `float32`/`complex64` padded to a smooth multiple of `6250` (for `250 -> 128 Hz`) to avoid slow prime FFT sizes.
+   - Real-data `_load_real_eeglab_recording` and `_condition_and_resample_real` remain unchanged in `float64`.
+3. **[pipeline.py](file:///E:/dev/samav/src/samav/data/pipeline.py#L662-L669)** (`_stage_and_promote_subjects`, DENS-only: `1.64s` → `0.05s`)
+   - Switched DENS `.npz` staging from `np.savez_compressed` to `np.savez` (same `.npz` keys/dtypes/schema; avoids zlib compress/decompress overhead on noisy `float32` waveforms, with only ~7–8% larger files).
+
+### Verification
+- **Timed synthetic CLI checks (2 consecutive runs, Windows CPU):**
+  - `uv run samav data run dens --synthetic --subjects 4 --data-dir <tmp> --skip-cloud --skip-dvc`: exit `0` in **`4.77s`** / **`4.80s`** (down from `18.29s`, `10.98s` warm)
+  - `uv run samav data verify dens --synthetic --data-dir <tmp> --skip-dvc --format json`: exit `0` in **`2.42s`** / **`2.24s`** (down from `5.39s`, `2.55s` warm)
+- **Quality gates:**
+  - `uv run ruff format --check .`: PASS (`190 files already formatted`)
+  - `uv run ruff check .`: PASS (`All checks passed!`)
+  - `uv run mypy`: PASS (`Success: no issues found in 188 source files`)
+  - `uv run pytest`: PASS (`397 passed, 6 skipped, 1 warning in 813.68s`) — single pre-existing SQLAlchemy `SADeprecationWarning` in `tests/test_mlflow_client.py`.
+
+Left [P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md) untouched for `/feature test-rework-verify P1-S14`. No files committed.
+
+STATUS: EXIT 0 (1125.6s)

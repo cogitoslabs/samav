@@ -1,0 +1,23 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S14"
+
+--- OUTPUT ---
+I've reviewed the P1-S14 technical spec and written the findings to [P1-S14.md](file:///E:/dev/samav/.sdlc/design_review/P1-S14.md). **The verdict is Needs changes.** Four medium issues must be fixed before build.
+
+I checked the spec against the live code in `config/schema.py`, `data/verifier.py`, `cli/main.py`, `mlflow_client.py` and the existing `configs/`. I didn't run any tests.
+
+**Medium issues**
+- **D-1:** `hash_config(request.config)` hashes the whole config. Adding the new `DatasetConfig` fields will probably change every existing DEAP hash. The spec claims DEAP is unchanged but gives no mechanism for that.
+- **D-2:** The synthetic stimulus pool is 12 while `expected_unique_stimuli` is 20. The spec doesn't say which verifier checks are relaxed for synthetic runs. The generator text also contradicts itself on how stimuli are shared across subjects.
+- **D-3:** DENS `stimulus_id` goes up to 20, but the live verifier ties it to `1..expected_trials_per_subject` (11). The spec doesn't confirm that the splits, audit and UI code accept the wider range.
+- **D-4:** Trial onsets are rounded when mapped from 250 Hz to 128 Hz. That can push the 7,680-sample trial slice one sample past the end of the recording, and the bounds check doesn't cover it.
+
+**Low issues (D-5 to D-9)**
+- Peak memory is unbounded when loading real recordings.
+- The MLflow parameter-count estimate is wrong, because lists are flattened as one parameter each.
+- The `splits=dens` composition is a hidden behaviour change, and CI's `--k-folds 4` hides the config's own `bi_disjoint_folds`.
+- There are stray text defects in the spec.
+- `--fetch-openneuro` has no acceptance gate if the build-time spike fails.
+
+You can run `/feature design-rework P1-S14` next.
+
+STATUS: EXIT 0 (106.3s)

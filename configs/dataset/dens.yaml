@@ -1,0 +1,104 @@
+name: dens
+version: "1.0.6"
+openneuro_dataset_id: ds003751
+license: CC0-1.0_ODbL-1.0
+raw_sample_rate_hz: 250
+sample_rate_hz: 128
+expected_subjects: 27
+min_synthetic_subjects: 4
+max_synthetic_subjects: 27
+expected_trials_per_subject: 11
+allow_variable_trials_per_subject: true
+min_trials_per_subject: 1
+max_trials_per_subject: 11
+expected_total_trials: 159
+expected_unique_stimuli: 19
+require_stimulus_bijection: false
+synthetic_stimulus_pool_size: 12
+expected_samples_per_trial: 8064
+baseline_sec: 3
+trial_sec: 60
+window_sec: 30
+step_sec: 10
+apply_eeg_car: true
+highpass_hz: 0.5
+resting_baseline_min_sec: 35.0
+cardiac_source: chest_ecg
+sam_min: 1.0
+sam_max: 9.0
+sam_cutoff: 5.0
+sam_high_inclusive: true
+neutral_band_low: 4.5
+neutral_band_high: 5.5
+flatline_std_epsilon: 1.0e-12
+require_stimulus_mapping: true
+ratings_match_atol: 1.0e-4
+raw_subdir: raw/dens
+processed_subdir: processed/dens
+synthetic_raw_subdir: synthetic/raw/dens
+synthetic_processed_subdir: synthetic/processed/dens
+raw_s3_prefix: dens/raw/1.0.6
+excluded_subjects:
+  - sub-mit054
+  - sub-mit067
+  - sub-mit072
+  - sub-mit074
+  - sub-mit079
+  - sub-mit080
+  - sub-mit104
+  - sub-mit106
+  - sub-mit107
+  - sub-mit111
+  - sub-mit113
+  - sub-mit114
+  - sub-mit116
+max_zip_members: 64
+max_zip_member_bytes: 209715200
+max_zip_total_bytes: 4294967296
+max_raw_files: 384
+max_raw_file_bytes: 536870912
+max_raw_total_bytes: 8589934592
+max_manifest_bytes: 2097152
+download_timeout_seconds: 120
+dvc_status_timeout_seconds: 15
+terraform_timeout_seconds: 30
+lock_timeout_seconds: 10
+stale_lock_ttl_seconds: 3600
+ui_waveform_cache_entries: 4
+allowed_download_hosts:
+  - openneuro.org
+  - s3.amazonaws.com
+channels:
+  - { raw_index: 0, raw_name: E22, name: Fp1, modality: eeg }
+  - { raw_index: 1, raw_name: E23, name: AF3, modality: eeg }
+  - { raw_index: 2, raw_name: E24, name: F3, modality: eeg }
+  - { raw_index: 3, raw_name: E33, name: F7, modality: eeg }
+  - { raw_index: 4, raw_name: E28, name: FC5, modality: eeg }
+  - { raw_index: 5, raw_name: E13, name: FC1, modality: eeg }
+  - { raw_index: 6, raw_name: E36, name: C3, modality: eeg }
+  - { raw_index: 7, raw_name: E45, name: T7, modality: eeg }
+  - { raw_index: 8, raw_name: E47, name: CP5, modality: eeg }
+  - { raw_index: 9, raw_name: E37, name: CP1, modality: eeg }
+  - { raw_index: 10, raw_name: E52, name: P3, modality: eeg }
+  - { raw_index: 11, raw_name: E58, name: P7, modality: eeg }
+  - { raw_index: 12, raw_name: E67, name: PO3, modality: eeg }
+  - { raw_index: 13, raw_name: E70, name: O1, modality: eeg }
+  - { raw_index: 14, raw_name: E75, name: Oz, modality: eeg }
+  - { raw_index: 15, raw_name: E62, name: Pz, modality: eeg }
+  - { raw_index: 16, raw_name: E9, name: Fp2, modality: eeg }
+  - { raw_index: 17, raw_name: E3, name: AF4, modality: eeg }
+  - { raw_index: 18, raw_name: E11, name: Fz, modality: eeg }
+  - { raw_index: 19, raw_name: E124, name: F4, modality: eeg }
+  - { raw_index: 20, raw_name: E122, name: F8, modality: eeg }
+  - { raw_index: 21, raw_name: E117, name: FC6, modality: eeg }
+  - { raw_index: 22, raw_name: E112, name: FC2, modality: eeg }
+  - { raw_index: 23, raw_name: E129, name: Cz, modality: eeg }
+  - { raw_index: 24, raw_name: E104, name: C4, modality: eeg }
+  - { raw_index: 25, raw_name: E108, name: T8, modality: eeg }
+  - { raw_index: 26, raw_name: E98, name: CP6, modality: eeg }
+  - { raw_index: 27, raw_name: E87, name: CP2, modality: eeg }
+  - { raw_index: 28, raw_name: E92, name: P4, modality: eeg }
+  - { raw_index: 29, raw_name: E96, name: P8, modality: eeg }
+  - { raw_index: 30, raw_name: E77, name: PO4, modality: eeg }
+  - { raw_index: 31, raw_name: E83, name: O2, modality: eeg }
+  - { raw_index: 32, raw_name: ECG, name: ECG, modality: ppg }
