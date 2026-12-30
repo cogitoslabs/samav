@@ -7,7 +7,7 @@
 What it delivers:
 - **Automated Step 0 onboarding (`DensAdapter.onboard`):** Accepts a local BIDS folder (`--source`), an allowlisted stdlib HTTPS OpenNeuro fetch (`--fetch-openneuro`), or a pure-NumPy synthetic fixture (`--synthetic`), enforcing symlink/traversal/byte-cap guards, recording full provenance in `provenance.json`, and syncing raw files idempotently to encrypted S3 (`SSE-KMS`) with automatic bucket/KMS/region resolution.
 - **Exact DEAP spatial & temporal alignment:** Reconstructs non-zero `Cz` from online vertex reference `E129` (`VREF`) via whole-recording Common-Average Re-Referencing (CAR) across `E1`–`E129`, applies continuous-recording `0.5 Hz` Butterworth SOS high-pass conditioning in microvolts (`uV`), resamples `250 -> 128 Hz`, maps 32 EGI-129 electrodes into DEAP's exact `0..31` 10–20 EEG order, places chest `ECG` at index `32` (`modality: "ppg"`, `0` EDA channels), and slices non-overlapping `3 s` (`384`-sample) resting baselines from the `80 s` `base..bend` block.
-- **Variable-trial retention & zero-rewrite downstream reuse:** Retains all `34` rated subjects (`9–11` trials/subject, `364` complete `60 s` trials / `1,456` windows across `20` stimuli), auto-excludes the `6` unrated OpenNeuro subjects lacking `beh/`, and ships `configs/splits/dens.yaml` (`loso_folds: 5`, `lso_folds: 5`, `bi_disjoint_folds: 4`), auto-composed by `samav splits`.
+- **Variable-trial retention & zero-rewrite downstream reuse:** Retains the `27` recoverable rated subjects (`1–11` trials/subject, `159` complete `60 s` trials / `636` windows across `19` stimuli with `min_subjects_per_stimulus: 2`) after trimming OpenNeuro `ds003751@1.0.6` truncated `.fdt` prefixes and dropping `sub-mit076` rare stimulus `28` + `sub-mit123` flatlined ECG trials `1` & `5` via `scripts/recover_dens_truncated.py`, excludes `13` unrated/unrecoverable subjects (`6` lacking `beh/` + `7` with `< 2.5%` signal and no baseline), and ships `configs/splits/dens.yaml` (`loso_folds: 5`, `lso_folds: 5`, `bi_disjoint_folds: 4`), auto-composed by `samav splits`.
 - **Offline CPU CI & fail-fast 0-EDA guard:** Pure-NumPy + stdlib `dens_synthetic.py` runs `data run/verify dens --synthetic` and downstream `splits -> embed {eeg,ppg} -> norm` smokes with zero `mne` or `scipy` imports, while `samav embed eda dens` fails fast because DENS omits `"eda"`.
 - **Workbench UI & DVC lineage:** Adds **Page 12 (`12_dens_inspector.py`)** with DEAP parity cards, label/concordance plots, and `Fp1`/`Fp2`/`Cz`/`ECG` waveforms, plus the disjoint `canonicalize_dens` stage in `dvc.yaml`.
 
@@ -17,7 +17,7 @@ What it delivers:
 | :--- | :--- |
 | **BIDS** | Brain Imaging Data Structure — standardized directory layout and sidecar metadata format used by OpenNeuro. |
 | **CAR** | Common-Average Reference — subtracts the instantaneous mean of `E1`–`E129` from each EEG channel, recovering non-zero `Cz` on online reference `E129` (`VREF`). |
-| **DENS (`ds003751`)** | Open naturalistic emotion dataset (`v1.0.6`, `CC0-1.0_ODbL-1.0`): 40 raw BIDS folders, 34 rated subjects (`364` trials across `20` stimuli), 129-ch EGI EEG + 1-ch chest ECG + 2 unused EMG @ `250 Hz`. |
+| **DENS (`ds003751`)** | Open naturalistic emotion dataset (`v1.0.6`, `CC0-1.0_ODbL-1.0`): 40 upstream BIDS folders; recovered local cohort retains `27` valid rated subjects (`159` trials / `636` windows across `19` stimuli), 129-ch EGI EEG + 1-ch chest ECG + 2 unused EMG @ `250 Hz`. |
 | **EGI-129 / `VREF`** | HydroCel 128-channel EEG net (`E1`–`E128`) plus online vertex reference `E129` (`VREF`/`Cz`), stored as identically `0.0` in raw `.fdt` files before CAR. |
 | **Cardiac (`"ppg"`) slot** | SAMAV's canonical cardiac modality label. DENS stores chest `ECG` at channel index `32` with `modality: "ppg"` and records `cardiac_source: "chest_ecg"` in `provenance.json`. |
 | **`stimulus_id` stem map** | Maps canonical DENS stimulus stems (`events.tsv` `label.rsplit("_", 1)[0]` matched to `beh.tsv` `stimuliName.rsplit(".", 1)[0]`) to integer IDs `1..M` in `provenance.json`. |
@@ -28,7 +28,7 @@ What it delivers:
 
 | Mode | Flag | Dependencies | Network / AWS | Typical Use |
 | :--- | :--- | :--- | :--- | :--- |
-| **Synthetic** | `--synthetic [--subjects N]` | Core CPU only (pure NumPy + stdlib; zero `mne`/`scipy`) | None (never uploads to S3 or logs to MLflow) | CI, offline development, UI previews (`4..34` subjects, default `4`) |
+| **Synthetic** | `--synthetic [--subjects N]` | Core CPU only (pure NumPy + stdlib; zero `mne`/`scipy`) | None (never uploads to S3 or logs to MLflow) | CI, offline development, UI previews (`4..27` subjects, default `4`) |
 | **Local BIDS** | `--source <path>` *(or default when no flag given)* | `--group biosignal` (`mne`, `scipy`) for real `.set`/`.fdt` | Optional S3/MLflow (bypass with `--skip-cloud`) | Pre-downloaded `ds003751` folder (defaults to `data/raw/dens/` if omitted) or DVC `canonicalize_dens` |
 | **OpenNeuro HTTPS** | `--fetch-openneuro` | `--group biosignal` (`mne`, `scipy`) for real `.set`/`.fdt` | Public HTTPS (`openneuro.org`, `s3.amazonaws.com`) + optional S3/MLflow | Automated snapshot download of `ds003751@1.0.6` |
 
@@ -160,23 +160,29 @@ uv run samav data verify dens --strict-full --format json
 
 Add `--skip-cloud --skip-dvc` for local-only canonicalization without S3 upload or MLflow logging. Existing local files whose size (and recorded SHA-256) already match are skipped on re-run; remote S3 objects with matching SHA-256 metadata are also skipped.
 
-### Workflow 3: Real DENS Canonicalization from a Local BIDS Directory
+### Workflow 3: Real DENS Canonicalization from the Local BIDS Directory (`data/raw/dens`)
 
-Does **not** mutate `--source`; writes `provenance.json` under the managed `raw_dir` (`data/raw/dens/` by default).
+For a fresh OpenNeuro `ds003751` (`v1.0.6`) download, OpenNeuro serves truncated `.fdt` files for 31/40 subjects. Run the recovery CLI once on `data/raw/dens` before canonicalizing (and remove the 7 unrecoverable subject folders listed in the JSON report if keeping only valid raw folders):
+
+```powershell
+# PowerShell 5.1 (dry-run first, then apply)
+uv run python scripts/recover_dens_truncated.py --raw-dir data\raw\dens --drop-trial sub-mit123:1 --drop-trial sub-mit123:5 --dry-run
+uv run python scripts/recover_dens_truncated.py --raw-dir data\raw\dens --drop-trial sub-mit123:1 --drop-trial sub-mit123:5
+```
+
+Then canonicalize and verify (pass `--source <other_dir>` only if reading from a separate BIDS directory outside `data/raw/dens`; `--source` is not mutated and `provenance.json` is written under `data/raw/dens/`):
 
 ```powershell
 # PowerShell 5.1
-uv run samav data run dens --source .\ds003751 --dry-run --skip-cloud --skip-dvc
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-uv run samav data run dens --source .\ds003751 --skip-cloud --skip-dvc
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+uv run samav data run dens --source data\raw\dens --dry-run --skip-cloud --skip-dvc
+uv run samav data run dens --source data\raw\dens --skip-cloud --skip-dvc
 uv run samav data verify dens --strict-full --skip-dvc --format text
 ```
 
 ```bash
 # bash (Linux / macOS / WSL2)
-uv run samav data run dens --source ./ds003751 --dry-run --skip-cloud --skip-dvc && \
-uv run samav data run dens --source ./ds003751 --skip-cloud --skip-dvc && \
+uv run samav data run dens --source data/raw/dens --dry-run --skip-cloud --skip-dvc && \
+uv run samav data run dens --source data/raw/dens --skip-cloud --skip-dvc && \
 uv run samav data verify dens --strict-full --skip-dvc --format text
 ```
 
@@ -219,7 +225,7 @@ Select **12 DENS Inspector** in the sidebar.
 - **OS / host limits:** The **Local DENS BIDS dir (workspace-confined)** input is enabled **only** when `SAMAV_UI_HOST` is loopback (`127.0.0.1`, `localhost`, or `::1`) and rejects symlinks or paths outside the repo root / `data_dir`. On non-loopback hosts, when `Real DENS` scope is selected, the page displays `"Local path input disabled on non-loopback host."`
 - **Sidebar controls & post-switch defaults (`dens_*` keys):**
   - **Dataset Scope** (`dens_scope`): `Synthetic DENS` / `Real DENS`. Switching scope clears `dens_last_error` and `dens_last_banner`, and sets `dens_skip_cloud` to `True` for `Synthetic DENS` or `False` for `Real DENS` (preserving `dens_exclude_neutral`).
-  - **Synthetic Subjects** (`dens_synth_subjects`): Slider `4..34` (default `4`), disabled on `Real DENS`.
+  - **Synthetic Subjects** (`dens_synth_subjects`): Slider `4..27` (default `4`), disabled on `Real DENS`.
   - **Local DENS BIDS dir** (`dens_local_bids_dir`): Optional workspace-confined directory path (loopback + `Real DENS` only). Leaving it blank under `Real DENS` defaults to `source_type="local_bids"` reading `data/raw/dens/` (does not fetch from OpenNeuro).
   - **Skip Cloud (S3 / MLflow)** (`dens_skip_cloud`): Defaults to `True` on `Synthetic DENS`, `False` on `Real DENS`.
   - **Run DENS Canonicalization** (`dens_run_btn`): Runs `run_dens_pipeline(...)` synchronously inside `st.status(...)` and clears `st.cache_data` on completion.
@@ -247,7 +253,7 @@ Select **12 DENS Inspector** in the sidebar.
 | Override Hydra dataset/splits parameters | Add repeatable `-o key=value` (e.g., `-o dataset.highpass_hz=1.0`) |
 | Run DENS test suite & boundary probes | `uv run pytest tests/test_dens_ingest.py tests/test_dens_adapter.py tests/test_ui_dens_inspector.py tests/test_boundaries.py` |
 
-> **Quiet blocking steps:** Real `samav data run dens --fetch-openneuro` streams up to ~4.3 GB over HTTPS and loads/filters 34 subjects one-by-one without a progress bar. `uv run pytest` across the full suite takes ~13–14 min on Windows CPU.
+> **Quiet blocking steps:** Real `samav data run dens --fetch-openneuro` streams up to ~4.3 GB over HTTPS and loads/filters the 27 retained subjects one-by-one without a progress bar. `uv run pytest` across the full suite takes ~13–14 min on Windows CPU.
 
 ### Troubleshooting
 
@@ -259,7 +265,7 @@ Select **12 DENS Inspector** in the sidebar.
 | `OpenNeuro GraphQL query failed for ds003751@1.0.6: ... Use --source <local_bids_dir> if OpenNeuro is unreachable.` | Network/proxy blocked `openneuro.org`, timeout, or upstream outage. | Retry when reachable or download manually and pass `--source <local_bids_dir>`. |
 | `Event onset <N> out of recording bounds [0, <total>) in ... (onsets must be in 250 Hz samples)` | Custom/edited `_events.tsv` contains seconds or out-of-range sample indices. | Ensure `_events.tsv` `onset` uses `250 Hz` sample indices in `[0, total_samples)`. |
 | `Missing or invalid base/bend resting baseline markers` or `Resting baseline too short` | `_events.tsv` lacks `base`/`bend` or `bend - base < 35.0 * 250` samples. | Verify `base`/`bend` markers cover at least `35.0 s` (`8,750` samples @ `250 Hz`). |
-| `Expected 34 rated DENS subjects ... found <N>` | Subset directory passed as `--source` or extra subjects missing `beh/` / files. | Supply the full `ds003751` `v1.0.6` tree (`40` folders, `6` configured/unrated exclusions → `34` rated). |
+| `Expected 27 rated DENS subjects ... found <N>` | Unrecovered/subset directory passed as `--source`, or extra subjects missing `beh/` / files. | Use the recovered `data/raw/dens/` directory (`27` valid subjects) or run `scripts/recover_dens_truncated.py` first and exclude the `13` unrated/unrecoverable subjects. |
 | `Unsafe EEGLAB datfile reference` / `Refusing symlink` / `Path escapes raw root` | Symlinked BIDS files or `.set` `datfile` containing `/`, `\`, or `..`. | Use regular non-symlink files confined inside each subject's `eeg/` directory. |
 | `No channels with modality='eda' found in ...` | Ran `samav embed eda dens` (expected fail-fast guard). | DENS has no EDA channel (`32 EEG + 1 ECG [ppg], 0 EDA`). Use `deap` for EDA or `eeg`/`ppg` for DENS. |
 | `strict_full verification rejected existing synthetic audit_report.json` | Ran `samav data verify dens --strict-full` against synthetic outputs. | Omit `--strict-full` when verifying `--synthetic` outputs, or run real DENS ingestion first. |
@@ -303,7 +309,7 @@ OpenNeuro ds003751@1.0.6 (allowlisted HTTPS)  OR  Local BIDS (--source)
 
 ### Configuration Profiles & Paths
 
-- **`configs/dataset/dens.yaml`:** `version: "1.0.6"`, `openneuro_dataset_id: ds003751`, `license: CC0-1.0_ODbL-1.0`, `raw_sample_rate_hz: 250`, `sample_rate_hz: 128`, `expected_subjects: 34`, `min_synthetic_subjects: 4`, `max_synthetic_subjects: 34`, `allow_variable_trials_per_subject: true`, `min_trials_per_subject: 9`, `max_trials_per_subject: 11`, `expected_total_trials: 364`, `expected_unique_stimuli: 20`, `require_stimulus_bijection: false`, `synthetic_stimulus_pool_size: 12`, `expected_samples_per_trial: 8064`, `apply_eeg_car: true`, `highpass_hz: 0.5`, `resting_baseline_min_sec: 35.0`, `cardiac_source: chest_ecg`, `raw_s3_prefix: dens/raw/1.0.6`, `allowed_download_hosts: [openneuro.org, s3.amazonaws.com]`, `excluded_subjects: [sub-mit074, sub-mit079, sub-mit080, sub-mit104, sub-mit106, sub-mit107]`, `max_raw_files: 384`, `max_raw_file_bytes: 536870912` (512 MiB), `max_raw_total_bytes: 8589934592` (8 GiB), `max_manifest_bytes: 2097152`, `download_timeout_seconds: 120`, `ui_waveform_cache_entries: 4`.
+- **`configs/dataset/dens.yaml`:** `version: "1.0.6"`, `openneuro_dataset_id: ds003751`, `license: CC0-1.0_ODbL-1.0`, `raw_sample_rate_hz: 250`, `sample_rate_hz: 128`, `expected_subjects: 27`, `min_synthetic_subjects: 4`, `max_synthetic_subjects: 27`, `allow_variable_trials_per_subject: true`, `min_trials_per_subject: 1`, `max_trials_per_subject: 11`, `expected_total_trials: 159`, `expected_unique_stimuli: 19`, `require_stimulus_bijection: false`, `synthetic_stimulus_pool_size: 12`, `expected_samples_per_trial: 8064`, `apply_eeg_car: true`, `highpass_hz: 0.5`, `resting_baseline_min_sec: 35.0`, `cardiac_source: chest_ecg`, `raw_s3_prefix: dens/raw/1.0.6`, `allowed_download_hosts: [openneuro.org, s3.amazonaws.com]`, `excluded_subjects: [sub-mit054, sub-mit067, sub-mit072, sub-mit074, sub-mit079, sub-mit080, sub-mit104, sub-mit106, sub-mit107, sub-mit111, sub-mit113, sub-mit114, sub-mit116]`, `max_raw_files: 384`, `max_raw_file_bytes: 536870912` (512 MiB), `max_raw_total_bytes: 8589934592` (8 GiB), `max_manifest_bytes: 2097152`, `download_timeout_seconds: 120`, `ui_waveform_cache_entries: 4`.
 - **`configs/splits/dens.yaml`:** `loso_folds: 5`, `lso_folds: 5`, `bi_disjoint_folds: 4`, `bi_disjoint_mode: diagonal`, `require_both_classes: true` (auto-composed by `samav splits generate/verify dens`).
 - **Default artifact paths:**
   - Real raw / processed: `data/raw/dens/` (includes `provenance.json`) and `data/processed/dens/`.
@@ -329,7 +335,7 @@ OpenNeuro ds003751@1.0.6 (allowlisted HTTPS)  OR  Local BIDS (--source)
 ### CLI Reference & Exit Codes
 
 #### `uv run samav data run dens`
-- Input modes (at most one; omitting all three defaults to `source_type="local_bids"` reading `raw_dir`, i.e., `data/raw/dens/`): `--source PATH`, `--fetch-openneuro`, `--synthetic` (`--subjects INT`, default `4`, valid range `4..34`; validated in `DensPipelineRequest` / `run_dens_pipeline`, not as a Typer `min`/`max` bound).
+- Input modes (at most one; omitting all three defaults to `source_type="local_bids"` reading `raw_dir`, i.e., `data/raw/dens/`): `--source PATH`, `--fetch-openneuro`, `--synthetic` (`--subjects INT`, default `4`, valid range `4..27`; validated in `DensPipelineRequest` / `run_dens_pipeline`, not as a Typer `min`/`max` bound).
 - Paths & config: `--raw-dir PATH`, `--processed-dir PATH`, `--data-dir PATH`, `--config-dir PATH`, `-o/--override TEXT` (repeatable).
 - Behavior: `--allow-source-type-change`, `--allow-invalid-windows`, `--skip-cloud`, `--skip-dvc`, `--dry-run` (returns `DensDryRunPlan`; enters `pipeline_lock()`, which creates `processed_dir` if missing and creates/unlinks `<processed_dir>/.pipeline.lock`, writing no canonical artifacts or `provenance.json`).
 - Cloud overrides: `--raw-bucket TEXT`, `--kms-key-arn TEXT`, `--region TEXT`.
@@ -337,7 +343,7 @@ OpenNeuro ds003751@1.0.6 (allowlisted HTTPS)  OR  Local BIDS (--source)
 
 #### `uv run samav data verify dens`
 - Paths & config: `--data-dir PATH`, `--processed-dir PATH`, `--synthetic`, `--config-dir PATH`, `-o/--override TEXT` (repeatable).
-- Gates: `--strict-full` (requires `34` subjects / `364` trials / `20` stimuli and rejects synthetic), `--allow-invalid-windows`, `--skip-dvc`.
+- Gates: `--strict-full` (requires `27` subjects / `159` trials / `19` stimuli and rejects synthetic), `--allow-invalid-windows`, `--skip-dvc`.
 - Output: `--format text|json` (default `text`).
 
 #### `uv run samav splits generate|verify dens`
@@ -345,7 +351,7 @@ OpenNeuro ds003751@1.0.6 (allowlisted HTTPS)  OR  Local BIDS (--source)
 
 #### Exit Codes
 - **`0`:** Command succeeded (including passing verification or `--dry-run`).
-- **`1`:** `SamavError` (ingestion, validation, cloud, config, or missing `biosignal`/`ui` extras), mutually exclusive flag conflict, failed verification gate (`report.passed == False`), or out-of-range `--subjects` on `samav data run dens` (uncaught Pydantic `ValidationError` for `< 2` or `> 34`; `DataIngestionError` for `2` or `3`).
+- **`1`:** `SamavError` (ingestion, validation, cloud, config, or missing `biosignal`/`ui` extras), mutually exclusive flag conflict, failed verification gate (`report.passed == False`), or out-of-range `--subjects` on `samav data run dens` (uncaught Pydantic `ValidationError` for `< 2` or `> 34`; `DataIngestionError` for `2`, `3`, or `28..34`).
 - **`2`:** Typer/Click CLI argument/option syntax error (unknown flag, invalid choice, or out-of-range integer on bounds-checked options such as `splits generate --k-folds` or `samav ui --port`).
 
 ### Changed Files (`git diff --name-only main...HEAD`)

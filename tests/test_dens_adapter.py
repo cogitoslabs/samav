@@ -113,7 +113,7 @@ def test_variable_trial_config_invariants_and_verifier_rejection(tmp_path: Path)
     dens_samav_cfg, dens_cfg = _load_cfg("dens")
     _, deap_cfg = _load_cfg("deap")
     assert deap_cfg.resolved_expected_total_trials == 32 * 40
-    assert dens_cfg.resolved_expected_total_trials == 364
+    assert dens_cfg.resolved_expected_total_trials == 159
 
     base_payload = dens_cfg.model_dump(mode="python")
     with pytest.raises(ValidationError):

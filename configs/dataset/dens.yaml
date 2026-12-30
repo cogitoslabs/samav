@@ -4,15 +4,15 @@ openneuro_dataset_id: ds003751
 license: CC0-1.0_ODbL-1.0
 raw_sample_rate_hz: 250
 sample_rate_hz: 128
-expected_subjects: 34
+expected_subjects: 27
 min_synthetic_subjects: 4
-max_synthetic_subjects: 34
+max_synthetic_subjects: 27
 expected_trials_per_subject: 11
 allow_variable_trials_per_subject: true
-min_trials_per_subject: 9
+min_trials_per_subject: 1
 max_trials_per_subject: 11
-expected_total_trials: 364
-expected_unique_stimuli: 20
+expected_total_trials: 159
+expected_unique_stimuli: 19
 require_stimulus_bijection: false
 synthetic_stimulus_pool_size: 12
 expected_samples_per_trial: 8064
@@ -39,12 +39,19 @@ synthetic_raw_subdir: synthetic/raw/dens
 synthetic_processed_subdir: synthetic/processed/dens
 raw_s3_prefix: dens/raw/1.0.6
 excluded_subjects:
+  - sub-mit054
+  - sub-mit067
+  - sub-mit072
   - sub-mit074
   - sub-mit079
   - sub-mit080
   - sub-mit104
   - sub-mit106
   - sub-mit107
+  - sub-mit111
+  - sub-mit113
+  - sub-mit114
+  - sub-mit116
 max_zip_members: 64
 max_zip_member_bytes: 209715200
 max_zip_total_bytes: 4294967296

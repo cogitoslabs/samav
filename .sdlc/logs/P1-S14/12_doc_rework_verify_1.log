@@ -1,0 +1,24 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S14"
+
+--- OUTPUT ---
+Verified all 8 `accepted` findings in [P1-S14.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S14.md) against commit `9ec34d9` (`docs/Doc-P1-S14.md`) and live source files (`src/samav/data/pipeline.py`, `src/samav/cli/main.py`, `src/samav/config/loader.py`, `src/samav/utils/locking.py`, `src/samav/ui/pages/12_dens_inspector.py`, `src/samav/compute/aws_spot.py`, `src/samav/compute/colab.py`, `src/samav/cli/compute.py`, `src/samav/teacher/data_loader.py`, `infra/control-plane/docker-compose.yml`, and [test_results/P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md)).
+
+### Verification Summary
+
+All 8 rows in [P1-S14.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S14.md#L9-L16) have been updated to `closed` (table columns and `DOC-*` IDs preserved):
+
+- **`DOC-1` (closed):** Replaced both `SAMAV_RAW_*` wildcards with `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, and `SAMAV_AWS_REGION` in [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L25) and [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L258); 0 wildcard occurrences remain.
+- **`DOC-2` (closed):** Corrected scope/forwarding notes and exact accepted values (`1`, `true`, `yes`) across all 5 affected env vars in [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L322-L327), matching live code and `infra/control-plane/docker-compose.yml`.
+- **`DOC-3` (closed):** Clarified that `--subjects` is validated in `DensPipelineRequest` / `run_dens_pipeline` (not Typer `min`/`max`), exiting `1` (`ValidationError` for `< 2` or `> 34`; `DataIngestionError` for `2` or `3`), while exit `2` applies to bounds-checked options such as `--k-folds` and `--port` ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L332), [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L348-L349)).
+- **`DOC-4` (closed):** Removed `< 5 s` from the Workflow 1 heading and scoped the measured timings (`4.60–4.77 s` warm / `5.43 s` cold for `run`; `2.23–2.32 s` warm for `verify`) to those commands ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L80-L82)).
+- **`DOC-5` (closed):** Documented the default `source_type="local_bids"` reading `data/raw/dens/` (`raw_dir`) when CLI input flags or Page 12 `Local DENS BIDS dir` are omitted ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L32), [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L223), [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L332)).
+- **`DOC-6` (closed):** Updated `--dry-run` to note `pipeline_lock()` creates `processed_dir` / `.pipeline.lock` without writing canonical artifacts or `provenance.json`, and updated MLflow lineage to report `neutral_valence_ratio`, `neutral_arousal_ratio`, `concordant_ratio` as ratios and `excluded_subjects_count` / `dropped_trials_count` as logged only when `> 0` ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L312), [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L334)).
+- **`DOC-7` (closed):** Scoped `"Local path input disabled on non-loopback host."` to `Real DENS` scope and updated `--format json` to `--format text|json` (default `text`) ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L219), [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L233)).
+- **`DOC-8` (closed):** Added `docs/Doc-P1-S14.md` to the non-code changed-files note ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L361)).
+
+*Note: `git diff docs/Doc-P1-S14.md` was empty because the rework was already committed in `9ec34d9`, so verification used `git show 9ec34d9 -- docs/Doc-P1-S14.md`. No new commit was created.*
+
+**Counts:** `8` closed, `0` open  
+**Verdict:** Docs verified — ready to complete
+
+STATUS: EXIT 0 (61.8s)
