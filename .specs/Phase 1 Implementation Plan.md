@@ -2,9 +2,9 @@
 title: SAMAV Phase 1 Implementation Plan
 project: SAMAV (Emotion Regulation Support Agent)
 phase: "Phase 1 — Multimodal Teacher Validity"
-version: "0.1"
+version: "0.2"
 status: Draft
-date: 2026-11-30
+date: 2026-12-30
 tags:
   - SAMAV
   - phase-1
@@ -12,7 +12,8 @@ tags:
   - MLOps
   - EEG
   - DEAP
-  - MAHNOB-HCI
+  - DENS
+  - ds003751
 aliases:
   - SAMAV Phase 1 Plan
   - Phase 1 Implementation Plan
@@ -30,11 +31,11 @@ aliases:
 
 ## 1. Phase 1 Scope and Release Structure
 
-Phase 1 uses **DEAP** as the primary multimodal dataset and **MAHNOB-HCI** as the secondary cross-dataset check.
+Phase 1 uses **DEAP** as the primary 3-modality (**EEG + PPG + EDA**) dataset and **DENS (`ds003751`)** as the open secondary cross-dataset check (**EEG + Cardiac/ECG**; replacing the offline/EULA-gated MAHNOB-HCI portal).
 
 - **Release `R1.1` (Foundation & Baselines):** Stand up the Day-0 MLOps spine, verify leak-free DEAP splits, and freeze classical baselines.
 - **Release `R1.2` (DEAP Multimodal Teacher):** Cache frozen **FM** embeddings on Spot **GPUs**, normalize user baselines, and validate the DEAP Multimodal Teacher ($L_T$).
-- **Release `R1.3` (Full-Sensor & Cross-Dataset Sign-Off):** Add **EDA** embeddings, validate generalization on MAHNOB-HCI, audit identity leakage, and freeze Teacher artifacts for Phase 2.
+- **Release `R1.3` (Full-Sensor & Cross-Dataset Sign-Off):** Add **EDA** embeddings on DEAP, onboard and validate generalization on **DENS (`ds003751`)** (`eeg_only` and 2-modality `EEG + Cardiac`), audit identity leakage, and freeze Teacher artifacts for Phase 2.
 
 ---
 
@@ -64,15 +65,15 @@ Each story below will have its own Feature Spec before implementation starts.
 | **P1-S11** | Multimodal & EEG-Only Teacher Training  | Train the DEAP Multimodal Teacher ($L_T$) and an EEG-only Teacher baseline under dual checkpoints ($V_K$ and Fixed Final Epoch). | `P1-S06`, `P1-S10`           |
 | **P1-S12** | Bootstrap CI & DEAP Concordance Audit   | Automate pooled out-of-fold paired subject-level bootstrap **CI** evaluation and DEAP consensus Concordance testing.             | `P1-S04`, `P1-S11`           |
 
-### 2.3 Release `R1.3` — Multi-Sensor & Cross-Dataset Teacher (DEAP + MAHNOB-HCI)
+### 2.3 Release `R1.3` — Multi-Sensor & Cross-Dataset Teacher (DEAP + DENS)
 
-| Story ID   | Feature Story                           | Description                                                                                                                            | Dependencies                 |
-| :--------- | :-------------------------------------- | :------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------- |
-| **P1-S13** | Frozen EDA Foundation Model Integration | Extract and cache frozen **EDAMAME** embeddings for DEAP and integrate EDA into the Multimodal Teacher ($L_T$).                        | `P1-S07`, `P1-S10`, `P1-S11` |
-| **P1-S14** | MAHNOB-HCI Canonicalization & Alignment | Canonicalize MAHNOB-HCI into the standard Parquet schema, align **ECG** timing with PPG windows, and cache frozen FM embeddings.       | `P1-S02`, `P1-S04`, `P1-S07` |
-| **P1-S15** | Cross-Dataset Teacher Validation        | Evaluate the full-sensor Multimodal Teacher on MAHNOB-HCI under leak-free splits to verify generalization beyond DEAP.                 | `P1-S12`, `P1-S13`, `P1-S14` |
-| **P1-S16** | Subject-Identity Linear Probe Audit     | Run a subject-identity classifier on $L_T$ embeddings to verify that baseline normalization suppresses personal identity leakage.      | `P1-S11`, `P1-S13`           |
-| **P1-S17** | Automated Gate 1 Check & Teacher Freeze | Run the full automated Gate 1 verification suite and freeze the approved Teacher checkpoints, heads, and $L_T$ embeddings for Phase 2. | `P1-S12`, `P1-S15`, `P1-S16` |
+| Story ID   | Feature Story                                             | Description                                                                                                                                                                                                              | Dependencies                                         |
+| :--------- | :-------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------- |
+| **P1-S13** | Frozen EDA Foundation Model Integration                   | Extract and cache frozen **UME/EDAMAME** embeddings for DEAP and integrate EDA into the `full_multimodal` Multimodal Teacher ($L_T$).                                                                                    | `P1-S07`, `P1-S10`, `P1-S11`                         |
+| **P1-S14** | DENS (`ds003751`) Onboarding, Canonicalization & Alignment | Onboard open **DENS (`ds003751` `v1.0.6`)** BIDS data ($34$ rated variable-trial subjects / $364$ `60 s` trials) to encrypted S3, apply `E1`–`E129` CAR + $0.5\text{ Hz}$ high-pass $\rightarrow$ DEAP-ordered 32-ch 10–20 **EEG** + chest **ECG** (`"ppg"` slot) @ $128\text{ Hz}$, slice non-overlapping $3\text{ s}$ resting baselines from the $80\text{ s}$ block, configure `4`-fold `Bi-Disjoint` splits, and emit Parquet manifests + Page 12 Inspector UI. | `P1-S02`, `P1-S03`, `P1-S04`, `P1-S08`, `P1-S09`, `P1-S10` |
+| **P1-S15** | Cross-Dataset Teacher Validation on DENS                  | Cache frozen FM embeddings + `nk.ecg_process` classical baselines for **DENS** and evaluate `eeg_only` and 2-modality `multimodal` (`EEG + Cardiac`) Teachers under zero-shot `DEAP` $\rightarrow$ `DENS` transfer and native leak-free (`5`-fold LOSO/LSO, `4`-fold Bi-Disjoint) splits. | `P1-S07`, `P1-S12`, `P1-S13`, `P1-S14`               |
+| **P1-S16** | Subject-Identity Linear Probe Audit                       | Run a subject-identity classifier on $L_T$ embeddings to verify that baseline normalization suppresses personal identity leakage.                                                                                        | `P1-S11`, `P1-S13`                                   |
+| **P1-S17** | Automated Gate 1 Check & Teacher Freeze                   | Run the full automated Gate 1 verification suite and freeze the approved Teacher checkpoints, heads, and $L_T$ embeddings for Phase 2.                                                                                   | `P1-S12`, `P1-S15`, `P1-S16`                         |
 
 ---
 
@@ -97,7 +98,7 @@ Each release must pass all of its gate criteria before the team starts the next 
 ### 3.3 Release `R1.3` Gate (Phase 1 Exit Gate / Gate 1) — Teacher Sign-Off
 
 - **Full-Sensor Teacher Pass:** Adding frozen EDA embeddings meets or improves upon all `R1.2` statistical superiority and Concordance gates on DEAP.
-- **Cross-Dataset Generalization:** The Multimodal Teacher outperforms classical baselines on MAHNOB-HCI under leak-free splits.
+- **Cross-Dataset Generalization:** The 2-modality Multimodal Teacher (`EEG + Cardiac`) outperforms classical baselines and `eeg_only` on **DENS (`ds003751`)** under leak-free splits (while DEAP proves 3-modality `full_multimodal` `+ EDA`).
 - **Identity Protection Pass:** Subject-identity linear probe audit confirms baseline normalization reduces subject-ID accuracy in $L_T$ without hurting emotion scores.
 - **Phase 2 Handoff Complete:** Approved Teacher checkpoints, frozen Arousal/Valence heads, and cached $L_T$ embeddings are registered in MLflow and locked in DVC.
 
@@ -112,9 +113,10 @@ Each release must pass all of its gate criteria before the team starts the next 
 | **CI/CD**      | **Continuous Integration / Continuous Delivery** — automated code testing and validation checks on every change.                      |
 | **DE**         | **Differential Entropy** — classical frequency-band EEG feature measuring brainwave complexity.                                       |
 | **DEAP**       | **Database for Emotion Analysis using Physiological Signals** — primary paired multimodal dataset ($32$ subjects, EEG, PPG, EDA).     |
+| **DENS**       | **Dataset on Emotion with Naturalistic Stimuli** (OpenNeuro `ds003751` `v1.0.6` / NEMAR `on003751`) — open secondary paired validation dataset ($34$ rated of $40$ subjects, $364$ `60 s` trials across $20$ stimuli, 129-ch EGI EEG CAR $\rightarrow$ 32-ch 10–20, chest ECG, $80\text{ s}$ resting block; no EDA). |
 | **DVC**        | **Data Version Control** — open-source tool that versions datasets, split manifests, and cached embeddings.                           |
 | **EC2**        | **Elastic Compute Cloud** — virtual servers on AWS used for tracking servers and training jobs.                                       |
-| **ECG**        | **Electrocardiography** — electrical heart-rhythm sensor used in MAHNOB-HCI.                                                          |
+| **ECG**        | **Electrocardiography** — electrical heart-rhythm sensor used in DENS (mapped to the `"ppg"` cardiac slot for **NormWear-2**).        |
 | **EDA**        | **Electrodermal Activity** — skin electrical conductivity changes driven by microscopic sweat gland activity.                         |
 | **EDAMAME**    | Pre-trained wearable Foundation Model specialized for electrodermal activity (EDA) signals.                                           |
 | **EEG**        | **Electroencephalography** — scalp sensors measuring electrical brainwave activity.                                                   |
@@ -125,7 +127,7 @@ Each release must pass all of its gate criteria before the team starts the next 
 | **LOSO**       | **Leave-One-Subject-Out** — subject-disjoint evaluation testing generalization to unseen people.                                      |
 | **LSO**        | **Leave-Stimulus-Out** — evaluation protocol testing generalization to unseen video clips or tasks.                                   |
 | **LUNA**       | Montage-invariant EEG Foundation Model pre-trained on $>21,000\text{ hours}$ of brain recordings.                                     |
-| **MAHNOB-HCI** | **Multimodal Database for Affect Recognition (Human-Computer Interaction)** — secondary paired EEG/ECG/EDA validation dataset.        |
+| **MAHNOB-HCI** | **Multimodal Database for Affect Recognition (Human-Computer Interaction)** — legacy secondary dataset replaced by open **DENS (`ds003751`)** due to offline/EULA-gated portal access. |
 | **ML**         | **Machine Learning** — statistical algorithms that learn predictive patterns from data.                                               |
 | **MLD**        | **Multimodal Latent Distillation** — transferring emotional representations from a multimodal Teacher ($L_T$) to a wearable Student.  |
 | **MLOps**      | **Machine Learning Operations** — automated practices for data lineage, experiment tracking, and validation gates.                    |
@@ -134,7 +136,7 @@ Each release must pass all of its gate criteria before the team starts the next 
 | **REVE**       | Montage-invariant EEG Foundation Model pre-trained across $25,000$ subjects.                                                          |
 | **rPSD**       | **Relative Power Spectral Density** — classical EEG feature summarizing power across brainwave frequency bands.                       |
 | **S3**         | **Simple Storage Service** — AWS object storage hosting encrypted datasets, embeddings, and MLflow artifacts.                         |
-| **SAM**        | **Self-Assessment Manikin** — $1\text{--}9$ rating scale used in DEAP for subjective Valence and Arousal labels.                      |
+| **SAM**        | **Self-Assessment Manikin** — $1\text{--}9$ rating scale used in DEAP and DENS for subjective Valence and Arousal labels.             |
 | **SAMAV**      | **Emotion Regulation Support Agent** — project name for this on-device physiological wellness system.                                 |
 | $L_T$          | **Teacher Latent Representation** — compressed emotional feature vector produced by the Multimodal Teacher.                           |
 | $V_K$          | **Validation-Selected Checkpoint** — best training epoch chosen by validation score, always reported alongside the fixed final epoch. |

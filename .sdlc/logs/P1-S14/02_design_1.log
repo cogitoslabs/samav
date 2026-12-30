@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S14"
+
+--- OUTPUT ---
+Created the detailed technical design specification for **P1-S14** and updated the change log:
+
+- **Technical Spec:** [TS-P1-S14.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S14.md)
+- **Change Log:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L18) (`P1-S14` set to `Design Completed`, `2026-12-30`)
+
+### Key Design Highlights Verified Against Live Repo
+1. **Backward-Compatible Variable-Trial & BIDS Schema Contracts:** Extends `DatasetChannelSpec`, `DatasetConfig` (`resolved_expected_total_trials`, `allow_variable_trials_per_subject`, `apply_eeg_car`, `highpass_hz`, byte/file caps), `ProvenanceManifest` (`file_count <= 512`, `subject_id_map`, `stimulus_id_map`, `excluded_subjects`, `dropped_trials`), and `DatasetAuditReport` without altering DEAP behavior. Measured MLflow flattened param budget (`283 -> ~301`, leaving `~83` params headroom below `MAX_RUN_PARAMS = 384`).
+2. **Signal Conditioning & Pure-NumPy Synthetic Parity:** `DensAdapter` lazy-imports `mne`/`scipy` strictly for real `.set`/`.fdt` runs (CAR across `E1`–`E129` reconstructing non-zero `Cz`, continuous `0.5 Hz` Butterworth SOS high-pass in `uV`, `250 -> 128 Hz` polyphase resampling), while `dens_synthetic.py` exercises the same CAR, `250 Hz` sample-unit `events.tsv`, stem-matched `beh.tsv`, and `3 s` resting baseline slicing with zero `mne`/`scipy` imports.
+3. **Dedicated `--dry-run` Plan & Downstream Auto-Wiring:** Uses `DensDryRunPlan` (no fabricated audit reports), auto-composes `dataset=dens` and `splits=dens` (`bi_disjoint_folds: 4`) in `samav splits generate/verify`, updates variable-trial count checks in `data`, `embeddings`, `normalization`, `teacher`, and `eval`, and adds Page 12 (`dens_inspector_helpers.py` + `12_dens_inspector.py`) with `StatToken` caching, `dens_*` session keys, and missing vs. corrupt/symlink error handling.
+4. **Build-Time Spike Flagged:** Live OpenNeuro GraphQL `snapshot(datasetId, tag) { files(tree) }` pagination/URL format is marked as **build-time spike required** (`DEC-14-05`) with `--source <local_bids_dir>` fallback.
+
+Next step: run `/feature design-review P1-S14` or proceed to `/feature build P1-S14`.
+
+STATUS: EXIT 0 (227.4s)

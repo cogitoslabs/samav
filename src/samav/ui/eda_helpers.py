@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any, Final, Literal
 
 import numpy as np
-import plotly.graph_objects as go
 from numpy.typing import NDArray
 
 from samav.compute.router import get_compute_backend
@@ -410,8 +409,10 @@ def build_eda_pca_plot_rows_and_figure(
     *,
     color_by: str,
     eda_encoder: EncoderName,
-) -> tuple[list[dict[str, Any]], go.Figure]:
+) -> tuple[list[dict[str, Any]], Any]:
     """Attach PCA coordinates and L2 norms to metadata rows and build the scatter figure."""
+    import plotly.graph_objects as go
+
     norms = np.linalg.norm(mat.astype(np.float64), axis=1)
     plot_rows = [
         {

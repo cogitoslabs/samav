@@ -1,9 +1,9 @@
 ---
 title: SAMAV Solution Specification
 project: SAMAV (Emotion Regulation Support Agent)
-version: "0.4.2"
+version: "0.4.3"
 status: Revised (On-Device, Iterative & 2026 Tech-Aligned)
-date: 2026-12-29
+date: 2026-12-30
 tags:
   - SAMAV
   - affective-computing
@@ -23,11 +23,12 @@ aliases:
 > [!abstract] Document Purpose
 > This document defines the product scope, architecture, technology stack, incremental **MLOps** foundation, and 4-phase delivery plan for **SAMAV**. SAMAV is an on-device wellness agent powered by **Multimodal Latent Distillation (MLD)**. Detailed database schemas, interface contracts, and class designs belong in a separate **Design Specification** document.
 
-> [!info] Summary of Updates in v0.4.1–v0.4.2
+> [!info] Summary of Updates in v0.4.1–v0.4.3
 >
 > - **100% On-Device Inference Locked:** All live inference runs locally on the smartphone via **ONNX Runtime**. No cloud serving fleet is used. Raw biosignals never leave the phone.
 > - **Late-2026 Version & Hybrid Compute Alignment:** Standardized on **Python 3.12**, **PostgreSQL 18.7**, **Terraform** ($\ge 1.15.0$, AWS provider `~> 6.0`), **ONNX** opset $18\text{--}20$ (**ONNX Runtime** $\ge 1.32.0$), **EC2** `t4g.medium` (**ARM**) control plane, a 3-backend hybrid GPU runner (**Local**, **Colab Pro** CLI / 1-cell `.ipynb` + `rclone`, and **SkyPilot** `g6.xlarge`/`g6e.xlarge` **AWS Spot GPUs**), SHA-pinned `.safetensors` backbones, and current Python package floors (**Pydantic** $\ge 2.14$, **MLflow** $\ge 3.18$, **NeuroKit2** $\ge 0.3.0$, **PyTorch** $\ge 2.15$, **Evidently AI** $\ge 0.7.23$).
 > - **DEAP Baseline, GSR Polarity & Label Rules Fixed:** Pools $3\text{ s}$ pre-trial **EEG** snippets ($120\text{ s}$ total) for EEG centroids (followed by fold-local standardization), uses fold-local calm/neutral calibration windows for $30\text{ s}$ peripheral normalization, harmonizes DEAP Geneva (`s01–s22`) skin-resistance vs. Twente (`s23–s32`) skin-conductance polarity, and clarifies **UME** (trained on the **EDAMAME** archive; config alias `edamame`) as the frozen EDA foundation encoder.
+> - **Secondary Cross-Dataset Pivot (MAHNOB-HCI $\rightarrow$ OpenNeuro DENS `ds003751` `v1.0.6`):** Replaces the offline/EULA-gated **MAHNOB-HCI** portal with openly downloadable **DENS** (*Dataset on Emotion with Naturalistic Stimuli*, OpenNeuro `ds003751` `v1.0.6` / NEMAR `on003751`: $34$ rated of $40$ raw BIDS subjects across $9\text{--}11$ clips = $364$ `60 s` trials / $1{,}456$ windows across $20$ stimuli, $129$-ch EGI EEG `E1`–`E129` CAR-re-referenced and mapped to DEAP-ordered $32$-ch 10–20 + $1$-ch chest **ECG** @ $250 \rightarrow 128\text{ Hz}$, $80\text{ s}$ resting block sliced into $3\text{ s}$ baselines, $1\text{--}9$ **SAM** ratings, `bi_disjoint_folds=4`). Because DENS has no EDA channel, **DEAP** anchors 3-modality (`EEG + PPG + EDA`) and Profile 2 (`PPG + EDA`) proofs while **DENS** validates cross-dataset generalization for `eeg_only` and 2-modality `multimodal` / Profile 1 (`EEG + Cardiac`).
 > - **Locked Gate 1 Protocol & Bi-Disjoint Leakage Checks:** Pools out-of-fold predictions across folds for paired subject-level bootstrap **CI** tests (`AUROC`, trained `Valence`/`Arousal` heads, dual $V_K$ & Fixed Final Epoch checkpoints, $B = 2{,}000$) and target-mean `Balanced Accuracy` Concordance ($> 5\text{ pp}$). Adds a **Track A vs. Track B** leakage check in `R1.1`.
 > - **Runtime JSON & SLM Alignment:** Enforces `null` valence fields whenever SAMAV abstains. Aligns the optional `R4.3` paraphraser strictly to quantized `Qwen3.5-0.8B` (**GGUF**) with deterministic output verification.
 > - **Controlled Phase 4 Pilot:** Defines volunteer size, duration, a within-subject randomized control arm, and user consent/deletion rules.
@@ -86,7 +87,7 @@ SAMAV splits heavy offline training from lightweight, $100\%$ local smartphone e
 +-----------------------------------------------------------------------------+
 | 1. OFFLINE R&D AND DISTILLATION (EC2 t4g.medium + Local / Colab / Spot GPU) |
 |                                                                             |
-|  Paired Lab Data (DEAP Primary; MAHNOB-HCI Secondary)                       |
+|  Paired Lab Data (DEAP Primary; DENS ds003751 Secondary)                    |
 |        |                                                                    |
 |        v                                                                    |
 |  Frozen Foundation Encoders (LUNA/REVE + NormWear-2 + UME/EDAMAME)          |
@@ -142,7 +143,7 @@ SAMAV splits heavy offline training from lightweight, $100\%$ local smartphone e
 #### Component 1: Multimodal Teacher — Offline Reference ($L_T$)
 
 - **Purpose:** Learn a clean, subject-normalized emotional representation ($L_T$) from paired lab signals (**EEG + PPG + EDA**).
-- **Architecture:** Pairs frozen montage-invariant EEG encoders (**LUNA** or **REVE**) with frozen wearable encoders (**NormWear-2** for cardiac signals and **UME**—trained on the **EDAMAME** archive, config alias `edamame`—for 3-channel `[mixed, phasic, tonic]` skin conductance @ $4\text{ Hz}$). Benchmarked against a classical **MNE-Python** + **pyRiemann** baseline (**rPSD**, **DE**, and Riemannian covariance).
+- **Architecture:** Pairs frozen montage-invariant EEG encoders (**LUNA** or **REVE**) with frozen wearable encoders (**NormWear-2** for cardiac signals and **UME**—trained on the **EDAMAME** archive, config alias `edamame`—for 3-channel `[mixed, phasic, tonic]` skin conductance @ $4\text{ Hz}$). Benchmarked against a classical **MNE-Python** + **pyRiemann** (**rPSD**, **DE**, Riemannian covariance) + **NeuroKit2** / **LightGBM** baseline (dispatching `nk.ppg_process` + EDA on DEAP and `nk.ecg_process` R-peak HRV with `NaN`/cardiac-only absent-EDA handling on 2-modality DENS chest `ECG`).
 - **Two Shared Heads & Derived Stress Target:** Trains two binary linear classification heads (`head_valence`, `head_arousal`) on $L_T$—matching Phase 2's shared frozen-head distillation contract—and deterministically derives high-arousal/low-valence stress probability as $P(\text{stress}) = (1 - P(V=1)) \cdot P(A=1)$ at inference. Checkpoints persist strictly in pickle-free `.safetensors` format.
 - **Scope Limit:** Scratch-built graph or state-space networks are excluded to avoid sensor layout rigidity and overfitting on small lab datasets.
 
@@ -202,25 +203,26 @@ Example runtime payload (abstained valence):
 
 Using **DEAP** as the single primary dataset across Phases 1–3 guarantees that Hypotheses 1, 2, and 3 are proven on identical subjects, stimuli, and $30\text{ s}$ window splits.
 
-| Dataset                                 | Modalities                                                                      | Scale                                                                    | Role in SAMAV                                                                                                                              |
-| :-------------------------------------- | :------------------------------------------------------------------------------ | :----------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------- |
-| **DEAP** _(Primary)_                    | 32-ch EEG, Finger PPG (**BVP**), EDA (**GSR**), $3\text{ s}$ Pre-Trial Baseline | $32$ subjects $\times$ $40$ clips ($60\text{ s}$ fixed trials)           | **Core proof dataset across Phases 1–3 (`Rx.1`–`Rx.2`)** for Hypotheses 1, 2, and 3.                                                       |
-| **MAHNOB-HCI** _(Secondary)_            | 32-ch EEG, Chest ECG, EDA, Resting Baseline                                     | $27\text{--}30$ subjects $\times$ $20$ clips ($35\text{--}117\text{ s}$) | **Cross-dataset generalization check in `R1.3`, `R2.3`, `R3.3`** (cardiac alignment via ECG R-peaks $\leftrightarrow$ PPG systolic peaks). |
-| **WESAD & PPG-DaLiA** _(Wearable-only)_ | Wrist PPG, EDA, 3-axis **ACC** (No EEG)                                         | $15$ subjects each (Empatica E4)                                         | **Phase 4 (`R4.1`) pre-pilot calibration only**—tunes wrist motion gates and mobile DSP parity.                                            |
+| Dataset                                      | Modalities                                                                                                   | Scale                                                                                                                    | Role in SAMAV                                                                                                                                                                |
+| :------------------------------------------- | :----------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------- | :--------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **DEAP** _(Primary)_                         | 32-ch EEG, Finger PPG (**BVP**), EDA (**GSR**), $3\text{ s}$ Pre-Trial Baseline                              | $32$ subjects $\times$ $40$ clips ($1{,}280$ `60 s` trials / $5{,}120$ windows)                                          | **Core 3-modality proof dataset across Phases 1–3 (`Rx.1`–`Rx.3`)** for Hypotheses 1, 2, and 3 (including `full_multimodal` and Profile 2 `+ EDA`).                          |
+| **DENS (`ds003751` `v1.0.6`)** _(Secondary)_ | 129-ch EGI EEG (`E1`–`E129` CAR $\rightarrow$ 32-ch 10–20), 1-ch Chest ECG (No EDA), $80\text{ s}$ Resting Block | $34$ rated subjects ($6$ of $40$ unrated excluded) $\times$ $9\text{--}11$ clips ($364$ `60 s` trials / $1{,}456$ windows across $20$ stimuli) | **Cross-dataset generalization check in `R1.3`, `R2.3`, `R3.1`** (`eeg_only` & 2-modality `EEG + Cardiac` / Profile 1; chest ECG mapped to `"ppg"` slot for **NormWear-2**). |
+| **WESAD & PPG-DaLiA** _(Wearable-only)_      | Wrist PPG, EDA, 3-axis **ACC** (No EEG)                                                                      | $15$ subjects each (Empatica E4)                                                                                         | **Phase 4 (`R4.1`) pre-pilot calibration only**—tunes wrist motion gates and mobile DSP parity.                                                                              |
 
 > [!note] Scope Discipline & Sensor Caveat
-> **AMIGOS** and **DREAMER** are excluded from v0.4 to avoid low-density EEG and missing-EDA harmonization overhead. Because DEAP uses seated finger sensors with no accelerometer, 3-axis motion is isolated strictly to the runtime Signal-Quality Gate and calibrated using **WESAD** and **PPG-DaLiA**.
+> **MAHNOB-HCI** (portal offline/EULA-blocked) is replaced by openly downloadable **DENS** (OpenNeuro `ds003751` / NEMAR `on003751`) for `EEG + Cardiac` cross-dataset checks while **DEAP** anchors 3-modality (`+ EDA`) proofs; **AMIGOS** and **DREAMER** remain excluded to avoid 14-channel consumer EEG overhead. Because DEAP and DENS use seated lab sensors with no wrist accelerometer, 3-axis motion is isolated strictly to the runtime Signal-Quality Gate and calibrated using **WESAD** and **PPG-DaLiA**.
 
-### 3.2 DEAP Baseline Alignment, Label Mapping, and Concordance Rules
+### 3.2 DEAP & DENS Baseline Alignment, Signal Conditioning, Label Mapping, and Split Rules
 
-Four explicit rules eliminate hidden dataset traps on **DEAP**:
+Explicit empirical rules eliminate hidden dataset and BIDS traps across **DEAP** and **DENS (`ds003751` `v1.0.6`)**:
 
 - **DEAP $3\text{ s}$ Baseline vs. $30\text{ s}$ Window Rule:** A single $3\text{ s}$ pre-trial snippet cannot compute $30\text{ s}$ **RMSSD** or feed a $30\text{ s}$ wearable encoder.
-  - _EEG Baseline:_ Pool all $40$ unlabeled $3\text{ s}$ pre-trial EEG snippets per subject ($120\text{ s}$ total) to compute each subject's resting-state EEG latent centroid, followed by `all_train` fold-local z-score standardization to remove residual $30\text{ s}$-vs-$3\text{ s}$ activation offsets.
-  - _Peripheral Baseline:_ Normalize $30\text{ s}$ PPG/EDA embeddings strictly using fold-local low-arousal/neutral calibration windows during offline training (`(arousal_bin == 0) | is_neutral_arousal`, with deterministic fallback to `all_train` below `32` windows), and using Day-0 stationary resting collection during Phase 4 runtime.
+  - _EEG Baseline:_ Pool all unlabeled $3\text{ s}$ resting EEG baseline slices per subject ($40 \times 3\text{ s} = 120\text{ s}$ on DEAP; $9\text{--}11 \times 3\text{ s}$ on DENS) to compute each subject's resting-state EEG latent centroid, followed by `all_train` fold-local z-score standardization to remove residual $30\text{ s}$-vs-$3\text{ s}$ activation offsets.
+  - _Peripheral Baseline:_ Normalize $30\text{ s}$ PPG/ECG/EDA embeddings strictly using fold-local low-arousal/neutral calibration windows during offline training (`(arousal_bin == 0) | is_neutral_arousal`, with deterministic fallback to `all_train` below `32` windows), and using Day-0 stationary resting collection during Phase 4 runtime.
 - **DEAP Site-Specific GSR Polarity Harmonization (`s01–s22` Resistance vs. `s23–s32` Conductance):** In DEAP's official `data_preprocessed_python` files, Geneva subjects (`s01`–`s22`) store mean-centered skin resistance in Ohms (sympathetic SCR sweat bursts appear as downward drops), whereas Twente subjects (`s23`–`s32`) store skin conductance in nanoSiemens (upward SCR peaks). Conductance-pretrained foundation encoders (**UME/EDAMAME**) and wearable EDA pipelines apply sign negation (`-x`) on the fly for `s01`–`s22` (without modifying canonical `.npz` archives) so all 32 subjects share upward conductance-aligned SCR polarity.
-- **Continuous SAM Label Mapping:** DEAP uses $1\text{--}9$ **SAM** ratings. SAMAV locks the binary cutoff in **Hydra** configuration prior to training (midpoint at $5.0$, with an optional neutral-band $[4.5, 5.5]$ exclusion tested in ablation). Participant self-reports always take priority over intended video labels.
-- **DEAP Concordance Audit Rule:** Because DEAP lacks discrete intended video categories, SAMAV computes each clip's intended quadrant as the **leave-one-subject-out consensus quadrant** across the other $31$ participants. A trial is _concordant_ if the participant's self-reported quadrant matches that consensus, and _discordant_ otherwise.
+- **DENS EGI-129 Online `Cz` Reference (`E129 = VREF` Flatline), CAR Conditioning & $3\text{ s}$ Resting Slices:** Raw DENS `.set`/`.fdt` files record `129` EGI HydroCel EEG channels (`E1`–`E128` + online vertex reference `E129` `VREF`, stored as identically `0.0` with unfiltered DC offsets in $\mu\text{V}$) plus chest `ECG` at $250\text{ Hz}$. SAMAV restores $\mu\text{V}$ (`* 1e6`), applies whole-recording Common-Average Re-Referencing (CAR) across `E1`–`E129` (reconstructing non-zero CAR `Cz` on `E129` to match DEAP's CAR spatial reference) and continuous-recording zero-phase $0.5\text{ Hz}$ order-2 Butterworth high-pass conditioning before $250 \rightarrow 128\text{ Hz}$ polyphase resampling, extracts the locked 32-channel `Luu & Ferree (2005)` map in exact DEAP `0..31` 10–20 order + index `32` `ECG` (`"ppg"`), and slices non-overlapping $3\text{ s}$ (`384`-sample) baselines from each subject's $80\text{ s}$ (`base` $\rightarrow$ `bend`) resting block for exact `(n_trials, 33, 8064)` patch parity with DEAP.
+- **DENS BIDS `events.tsv` Sample-Latency, Variable-Trial & `4`-Fold `Bi-Disjoint` Rules:** DENS `_task-emotion_events.tsv` stores `onset` in $250\text{ Hz}$ sample indices (`EEG.event.latency`, not seconds) across mixed-case `task-Emotion`/`task-emotion` filenames. Six unrated `sub-*` folders lacking `beh/` ratings (`sub-mit074`, `sub-mit079`, `sub-mit080`, `sub-mit104`, `sub-mit106`, `sub-mit107`) and truncated/unrated stimulus triggers are deterministically excluded in `provenance.json`, retaining all $34$ rated subjects ($9\text{--}11$ complete `60 s` trials/subject = $364$ trials / $1{,}456$ windows across $20$ stimuli, all $\ge 2$ subjects/stimulus). Because DENS's $34 \times 20$ subject $\times$ stimulus matrix is sparse ($364 / 680$ cells), DENS uses `loso_folds=5`, `lso_folds=5`, and `bi_disjoint_folds=4` (`configs/splits/dens.yaml`) so every diagonal `val`/`test` cell retains both binary classes (`require_both_classes=True`).
+- **Continuous SAM Label Mapping & Peer-Concordance Audit:** Both DEAP and DENS use $1\text{--}9$ **SAM** ratings with a locked binary cutoff in **Hydra** configuration prior to training (midpoint at $5.0$, optional neutral-band $[4.5, 5.5]$ exclusion tested in ablation; participant self-reports always take priority). Each stimulus clip's intended quadrant is computed as the **leave-one-subject-out consensus quadrant** across all other subjects who rated that stimulus; a trial is _concordant_ if the participant's self-reported quadrant matches that consensus, and _discordant_ otherwise.
 
 ### 3.3 Target Wearable Profiles and Phase 4 Pilot Hardware
 
@@ -330,8 +332,8 @@ _Goal: Prove a multimodal Teacher decodes real emotional state accurately on uns
   - Extract and cache frozen **LUNA** (or **REVE**) EEG embeddings and **NormWear-2** PPG embeddings via the 3-backend GPU runner (**Local**, **Colab Pro**, or **SkyPilot** `g6.xlarge`/`g6e.xlarge` **AWS Spot GPUs**).
   - Apply $120\text{ s}$ pooled pre-trial EEG centroid subtraction (+ fold-local standardization) and fold-local calm/neutral peripheral normalization.
   - Train the Teacher fusion network ($L_T$, `mode="multimodal"`) and split Arousal/Valence heads under dual checkpoints ($V_K$ vs. Fixed Final Epoch).
-- **`R1.3` — Multi-Sensor & Cross-Dataset Teacher (DEAP + MAHNOB-HCI):**
-  - Add frozen **UME** (trained on **EDAMAME**; config alias `edamame`) EDA embeddings in a side-by-side `full_multimodal` (`eeg + ppg + eda`) mode, quantify controlled-ablation marginal EDA lift over `R1.2` `multimodal` (primarily an autonomic arousal signal), and validate cross-dataset generalization on **MAHNOB-HCI**.
+- **`R1.3` — Multi-Sensor & Cross-Dataset Teacher (DEAP + DENS):**
+  - Add frozen **UME** (trained on **EDAMAME**; config alias `edamame`) EDA embeddings on **DEAP** in a side-by-side `full_multimodal` (`eeg + ppg + eda`) mode, quantify controlled-ablation marginal EDA lift over `R1.2` `multimodal` (primarily an autonomic arousal signal), onboard/canonicalize **DENS (`ds003751` `v1.0.6`)** ($34$ rated subjects / $364$ `60 s` trials, whole-recording `E1`–`E129` CAR $\rightarrow$ DEAP-ordered 32-ch 10–20 EEG + $0.5\text{ Hz}$ high-pass, chest **ECG** mapped to the `"ppg"` cardiac slot @ $128\text{ Hz}$, and $3\text{ s}$ non-overlapping slices from the $80\text{ s}$ resting block), and validate cross-dataset generalization on **DENS** (`eeg_only` and 2-modality `multimodal` `EEG + Cardiac` against classical `MNE`/`pyRiemann` + `NeuroKit2` `nk.ecg_process` baselines across `5`-fold LOSO/LSO and `4`-fold Bi-Disjoint splits).
   - Run subject-identity linear probe audits to confirm $L_T$ prioritizes emotion over personal identity, then select and freeze the `@champion` Teacher (`full_multimodal` vs. `multimodal`) for Phase 2.
 - **Phase 1 Exit Gate (Gate 1):**
   1. Pooled out-of-fold paired **subject-level cluster bootstrap $95\%$ CI** ($B = 2{,}000$, primary metric `AUROC` on trained `Valence` and `Arousal` heads) $> 0$ over both the `R1.1` classical baseline and an EEG-only Teacher across **LOSO**, **LSO**, and **Bi-Disjoint** splits (under both $V_K$ and Fixed Final Epoch).
@@ -347,7 +349,7 @@ _Goal: Prove a compact non-EEG Student replicates the Teacher and safely abstain
 - **`R2.2` — Reliability Gating, Heteroscedastic Uncertainty & OOD Guard:**
   - Add per-anchor **BioKD** teacher gating ($w_{\text{gate}, i}$), the heteroscedastic $\sigma^2_{\text{valence}}$ head, validation quantile threshold calibration, and Mahalanobis **OOD** latent checks.
 - **`R2.3` — Profile 2 (PPG + EDA) & Personalization Curves:**
-  - Add **EDAMAME** (EDA) Student branches, cross-check on **MAHNOB-HCI**, and evaluate few-shot calibration at $0$, $2$, $5$, and $15\text{ minutes}$.
+  - Add **UME/EDAMAME** (EDA) Student branches on **DEAP**, cross-check Profile 1 cardiac distillation on **DENS (`ds003751`)**, and evaluate few-shot calibration at $0$, $2$, $5$, and $15\text{ minutes}$.
 - **Phase 2 Exit Gate (Gate 2):**
   1. Trainable parameters $\le 5\text{M}$ verified in CI.
   2. Gaussian noise triggers $\ge 95\%$ valence abstention; trial-shuffled labels collapse to chance ($50\% \pm 5\%$) with $\ge 90\%$ abstention.
@@ -358,7 +360,7 @@ _Goal: Prove a compact non-EEG Student replicates the Teacher and safely abstain
 _Goal: Prove EEG distillation delivers real lift over a standalone wearable model and lock the mobile ONNX bundle._
 
 - **`R3.1` — Apples-to-Apples Direct Wearable Baselines:**
-  - Train direct-supervised wearable models (classical **NeuroKit2** + direct `NormWear-2`/`EDAMAME` neural network) on the **exact same DEAP/MAHNOB-HCI splits, windows, and parameter cap** used in Phase 2.
+  - Train direct-supervised wearable models (classical **NeuroKit2**—`nk.ppg_process` + EDA on DEAP, `nk.ecg_process` R-peak HRV with absent-EDA handling on DENS—plus direct `NormWear-2`/`UME (EDAMAME)` neural networks) on the **exact same DEAP and DENS splits, windows, and parameter cap** used in Phase 2.
 - **`R3.2` — Head-to-Head Ablation & Error Breakdown:**
   - Benchmark Distilled Student vs. Direct Baseline separately on **Arousal/Stress**, **Fear/Anxiety**, and **Sadness/Lethargy** across LOSO, LSO, and Bi-Disjoint splits.
 - **`R3.3` — Mobile Footprint Lock, ONNX Export & Retraining Ops:**
@@ -421,6 +423,7 @@ _(Execution Note: Mobile BLE plumbing, native DSP, and Advisor UI from `R4.1` ca
 | **DAG**         | **Directed Acyclic Graph** — ordered workflow graph used by Prefect to schedule reproducible pipelines.                                                |
 | **DE**          | **Differential Entropy** — classical frequency-band EEG feature measuring signal complexity.                                                           |
 | **DEAP**        | **Database for Emotion Analysis using Physiological Signals** — primary paired dataset ($32$ subjects, 32-ch EEG, PPG, EDA).                           |
+| **DENS**        | **Dataset on Emotion with Naturalistic Stimuli** (OpenNeuro `ds003751` `v1.0.6` / NEMAR `on003751`) — open secondary paired validation dataset ($34$ rated of $40$ subjects, $364$ `60 s` trials across $20$ stimuli, 129-ch EGI EEG CAR $\rightarrow$ 32-ch 10–20 + chest ECG, $80\text{ s}$ resting block, $1\text{--}9$ SAM; no EDA). |
 | **DREAMER**     | A public 14-channel EEG and ECG emotion dataset (excluded from v0.4 scope).                                                                            |
 | **DSP**         | **Digital Signal Processing** — mathematical filtering and peak detection on raw physiological waves.                                                  |
 | **DVC**         | **Data Version Control** — open-source tool tracking datasets, splits, and cached embeddings like Git tracks code.                                     |
@@ -452,7 +455,7 @@ _(Execution Note: Mobile BLE plumbing, native DSP, and Advisor UI from `R4.1` ca
 | **LOSO**        | **Leave-One-Subject-Out** — subject-disjoint evaluation testing generalization to unseen people.                                                       |
 | **LSO**         | **Leave-Stimulus-Out** — evaluation protocol testing generalization to unseen videos or tasks.                                                         |
 | **LUNA**        | Montage-invariant EEG Foundation Model pre-trained on $>21,000\text{ hours}$ of brain recordings.                                                      |
-| **MAHNOB-HCI**  | **Multimodal Database for Affect Recognition (Human-Computer Interaction)** — secondary paired EEG/ECG/EDA validation dataset.                         |
+| **MAHNOB-HCI**  | **Multimodal Database for Affect Recognition (Human-Computer Interaction)** — legacy paired dataset replaced by open **DENS (`ds003751`)** due to offline/EULA-gated portal access. |
 | **MB**          | **Megabyte** — unit of digital memory used to specify smartphone RAM budgets.                                                                          |
 | **ML**          | **Machine Learning** — statistical algorithms that learn predictive patterns from data.                                                                |
 | **MLD**         | **Multimodal Latent Distillation** — aligning a compact wearable Student latent space ($L_S$) to an offline Multimodal Teacher ($L_T$).                |
@@ -470,7 +473,7 @@ _(Execution Note: Mobile BLE plumbing, native DSP, and Advisor UI from `R4.1` ca
 | **RMSSD**       | **Root Mean Square of Successive Differences** — short-window HRV metric (in ms) reflecting vagal recovery.                                            |
 | **rPSD**        | **Relative Power Spectral Density** — classical EEG feature summarizing brainwave power across frequency bands.                                        |
 | **S3**          | **Simple Storage Service** — AWS object storage hosting versioned datasets, cached embeddings, and MLflow artifacts.                                   |
-| **SAM**         | **Self-Assessment Manikin** — $1\text{--}9$ pictorial self-report rating scale used in DEAP for Valence and Arousal.                                   |
+| **SAM**         | **Self-Assessment Manikin** — $1\text{--}9$ pictorial self-report rating scale used in DEAP and DENS for Valence and Arousal.                          |
 | **SAMAV**       | **Emotion Regulation Support Agent** — project name for this on-device physiological wellness system.                                                  |
 | **SCR**         | **Skin Conductance Response** — rapid phasic sweat peaks per minute measured via EDA during sympathetic arousal.                                       |
 | **SDK**         | **Software Development Kit** — vendor toolkit (such as Polar BLE SDK) enabling raw sensor access from wearables.                                       |

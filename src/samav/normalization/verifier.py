@@ -1022,8 +1022,11 @@ def _check_gate5_centroids(
         msg = "Gate 5 requires raw_base_tbl, centroids_tbl, and centered_tbl"
         raise NormalizationError(msg)
 
+    is_full_check = strict_full or not is_synthetic
     expected_baselines_per_subj = (
-        dataset_cfg.expected_trials_per_subject if (strict_full or not is_synthetic) else None
+        dataset_cfg.expected_trials_per_subject
+        if (is_full_check and not dataset_cfg.allow_variable_trials_per_subject)
+        else None
     )
     errors: list[str] = []
     centered_max_abs_diff: float | None = None
@@ -1034,6 +1037,17 @@ def _check_gate5_centroids(
             min_baselines_per_subject=norm_cfg.min_baselines_per_subject,
             expected_baselines_per_subject=expected_baselines_per_subj,
         )
+        if is_full_check and dataset_cfg.allow_variable_trials_per_subject:
+            min_b = dataset_cfg.min_trials_per_subject or 1
+            max_b = dataset_cfg.max_trials_per_subject or dataset_cfg.expected_trials_per_subject
+            counts = [int(v) for v in recomp_centroids.column("n_baselines").to_pylist()]
+            if any(not (min_b <= c <= max_b) for c in counts):
+                errors.append(f"Gate 5 per-subject baseline counts outside [{min_b}, {max_b}]")
+            if sum(counts) != dataset_cfg.resolved_expected_total_trials:
+                errors.append(
+                    f"Gate 5 total baselines {sum(counts)} != expected "
+                    f"{dataset_cfg.resolved_expected_total_trials}"
+                )
         recomp_centered = center_window_embeddings(
             artifacts.raw_win_tbl,
             recomp_centroids,

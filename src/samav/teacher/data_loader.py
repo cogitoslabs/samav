@@ -587,11 +587,7 @@ def _load_and_validate_manifest(
         windows_per_trial = (
             dataset_cfg.trial_sec - dataset_cfg.window_sec
         ) // dataset_cfg.step_sec + 1
-        expected_windows = (
-            dataset_cfg.expected_subjects
-            * dataset_cfg.expected_trials_per_subject
-            * windows_per_trial
-        )
+        expected_windows = dataset_cfg.resolved_expected_total_trials * windows_per_trial
         if n_subjects != dataset_cfg.expected_subjects or n_windows != expected_windows:
             msg = (
                 f"Strict full-dataset check failed for {dataset!r}: "

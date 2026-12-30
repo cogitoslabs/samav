@@ -153,6 +153,7 @@ class DatasetChannelSpec(BaseModel):
     )
 
     raw_index: int = Field(ge=0)
+    raw_name: str | None = Field(default=None, pattern=SAFE_IDENTIFIER_PATTERN)
     name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
     modality: Modality
 
@@ -169,11 +170,29 @@ class DatasetConfig(BaseModel):
 
     name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
     version: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    raw_sample_rate_hz: int | None = Field(default=None, ge=1)
     sample_rate_hz: int = Field(ge=1)
+    openneuro_dataset_id: str | None = Field(default=None, pattern=r"^ds[0-9]{6}$")
+    license: str | None = Field(default=None, pattern=SAFE_IDENTIFIER_PATTERN)
+    cardiac_source: Literal["ppg", "chest_ecg"] = "ppg"
+    apply_eeg_car: bool = False
+    highpass_hz: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    resting_baseline_min_sec: float | None = Field(default=None, gt=0.0, allow_inf_nan=False)
+    excluded_subjects: Annotated[
+        tuple[str, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ] = ()
     expected_subjects: int = Field(ge=2)
     min_synthetic_subjects: int = Field(ge=2)
     max_synthetic_subjects: int = Field(ge=2)
     expected_trials_per_subject: int = Field(ge=1)
+    allow_variable_trials_per_subject: bool = False
+    min_trials_per_subject: int | None = Field(default=None, ge=1)
+    max_trials_per_subject: int | None = Field(default=None, ge=1)
+    expected_total_trials: int | None = Field(default=None, ge=1)
+    expected_unique_stimuli: int | None = Field(default=None, ge=1)
+    require_stimulus_bijection: bool = True
+    synthetic_stimulus_pool_size: int | None = Field(default=None, ge=4)
     expected_samples_per_trial: int = Field(ge=1)
     baseline_sec: int = Field(ge=0)
     trial_sec: int = Field(ge=1)
@@ -196,6 +215,9 @@ class DatasetConfig(BaseModel):
     max_zip_members: int = Field(ge=1)
     max_zip_member_bytes: int = Field(ge=1)
     max_zip_total_bytes: int = Field(ge=1)
+    max_raw_files: int = Field(default=512, ge=1, le=2048)
+    max_raw_file_bytes: int = Field(default=536_870_912, ge=1024)
+    max_raw_total_bytes: int = Field(default=8_589_934_592, ge=1024)
     max_manifest_bytes: int = Field(ge=1024)
     download_timeout_seconds: int = Field(ge=1)
     dvc_status_timeout_seconds: int = Field(ge=1)
@@ -257,6 +279,61 @@ class DatasetConfig(BaseModel):
         if self.max_zip_total_bytes < self.max_zip_member_bytes:
             msg = "max_zip_total_bytes must be >= max_zip_member_bytes"
             raise ValueError(msg)
+        if self.max_raw_total_bytes < self.max_raw_file_bytes:
+            msg = "max_raw_total_bytes must be >= max_raw_file_bytes"
+            raise ValueError(msg)
+        if self.highpass_hz is not None:
+            input_sr = self.raw_sample_rate_hz or self.sample_rate_hz
+            if self.highpass_hz >= input_sr / 2.0:
+                msg = f"highpass_hz ({self.highpass_hz}) must be < Nyquist ({input_sr / 2.0})"
+                raise ValueError(msg)
+        if self.allow_variable_trials_per_subject:
+            if (
+                self.min_trials_per_subject is None
+                or self.max_trials_per_subject is None
+                or self.expected_total_trials is None
+            ):
+                msg = (
+                    "allow_variable_trials_per_subject=True requires min_trials_per_subject, "
+                    "max_trials_per_subject, and expected_total_trials"
+                )
+                raise ValueError(msg)
+            if not (
+                1
+                <= self.min_trials_per_subject
+                <= self.max_trials_per_subject
+                <= self.expected_trials_per_subject
+            ):
+                msg = (
+                    "Must satisfy 1 <= min_trials_per_subject <= "
+                    "max_trials_per_subject <= expected_trials_per_subject"
+                )
+                raise ValueError(msg)
+            min_total = self.expected_subjects * self.min_trials_per_subject
+            max_total = self.expected_subjects * self.max_trials_per_subject
+            if not (min_total <= self.expected_total_trials <= max_total):
+                msg = (
+                    f"expected_total_trials ({self.expected_total_trials}) must lie within "
+                    f"[{min_total}, {max_total}]"
+                )
+                raise ValueError(msg)
+        if self.resting_baseline_min_sec is not None:
+            min_req_sec = (
+                self.max_trials_per_subject or self.expected_trials_per_subject
+            ) * self.baseline_sec
+            if self.resting_baseline_min_sec < min_req_sec:
+                msg = (
+                    f"resting_baseline_min_sec ({self.resting_baseline_min_sec}) must be >= "
+                    f"{min_req_sec}"
+                )
+                raise ValueError(msg)
+        if len(set(self.excluded_subjects)) != len(self.excluded_subjects):
+            msg = "excluded_subjects must contain unique entries"
+            raise ValueError(msg)
+        for excluded_id in self.excluded_subjects:
+            if not _SAFE_IDENTIFIER_REGEX.fullmatch(excluded_id):
+                msg = f"Invalid excluded_subjects entry: {excluded_id!r}"
+                raise ValueError(msg)
         if self.stale_lock_ttl_seconds < self.lock_timeout_seconds:
             msg = "stale_lock_ttl_seconds must be >= lock_timeout_seconds"
             raise ValueError(msg)
@@ -282,6 +359,7 @@ class DatasetConfig(BaseModel):
             raise ValueError(msg)
         seen_indices: set[int] = set()
         seen_names: set[str] = set()
+        seen_raw_names: set[str] = set()
         for ch in self.channels:
             if ch.raw_index in seen_indices:
                 msg = f"Duplicate channel raw_index: {ch.raw_index}"
@@ -289,6 +367,11 @@ class DatasetConfig(BaseModel):
             if ch.name in seen_names:
                 msg = f"Duplicate channel name: {ch.name!r}"
                 raise ValueError(msg)
+            if ch.raw_name is not None:
+                if ch.raw_name in seen_raw_names:
+                    msg = f"Duplicate channel raw_name: {ch.raw_name!r}"
+                    raise ValueError(msg)
+                seen_raw_names.add(ch.raw_name)
             seen_indices.add(ch.raw_index)
             seen_names.add(ch.name)
 
@@ -303,6 +386,13 @@ class DatasetConfig(BaseModel):
                 )
                 raise ValueError(msg)
         return self
+
+    @property
+    def resolved_expected_total_trials(self) -> int:
+        """Return total expected trials across all subjects for full-dataset checks."""
+        if self.expected_total_trials is not None:
+            return self.expected_total_trials
+        return self.expected_subjects * self.expected_trials_per_subject
 
 
 class PathsConfig(BaseModel):

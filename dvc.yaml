@@ -156,3 +156,11 @@ stages:
       - data/teacher/deap/eeg_only
     outs:
       - data/eval/deap/full_multimodal
+  canonicalize_dens:
+    cmd: uv run samav data run dens --source data/raw/dens --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - src/samav/data
+      - data/raw/dens
+    outs:
+      - data/processed/dens

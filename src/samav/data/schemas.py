@@ -10,8 +10,8 @@ from pydantic import BaseModel, ConfigDict, Field
 from samav.config.schema import Modality
 
 Quadrant = Literal["HAHV", "HALV", "LAHV", "LALV"]
-SourceType = Literal["local_zip", "auth_url", "synthetic"]
-StimulusMappingMode = Literal["ratings_csv", "identity_override"]
+SourceType = Literal["local_zip", "auth_url", "local_bids", "openneuro", "synthetic"]
+StimulusMappingMode = Literal["ratings_csv", "identity_override", "bids_events_beh"]
 DvcStatus = Literal["synced", "modified", "untracked", "unavailable", "skipped"]
 S3SyncStatus = Literal["synced", "skipped", "dry_run"]
 
@@ -108,6 +108,17 @@ class ManifestRow(BaseModel):
 MANIFEST_COLUMNS: Final[tuple[str, ...]] = tuple(ManifestRow.model_fields.keys())
 
 
+class DroppedTrialRecord(BaseModel):
+    """Audit record for a raw trial dropped during BIDS event/behavior alignment."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    bids_subject_id: str = Field(min_length=1)
+    event_index: int = Field(ge=0)
+    label: str
+    reason: str = Field(min_length=1)
+
+
 class ProvenanceManifest(BaseModel):
     """Auditable raw dataset onboarding manifest (provenance.json)."""
 
@@ -120,9 +131,17 @@ class ProvenanceManifest(BaseModel):
     source_type: SourceType
     source_label: str = Field(min_length=1)
     stimulus_mapping_mode: StimulusMappingMode
-    file_count: int = Field(ge=2, le=32)
+    file_count: int = Field(ge=2, le=512)
     files: dict[str, str]
     s3_uri: str | None = None
+    snapshot_tag: str | None = None
+    license: str | None = None
+    cardiac_source: Literal["ppg", "chest_ecg"] | None = None
+    channel_map: dict[str, str] = Field(default_factory=dict)
+    excluded_subjects: dict[str, str] = Field(default_factory=dict)
+    dropped_trials: tuple[DroppedTrialRecord, ...] = ()
+    subject_id_map: dict[str, str] = Field(default_factory=dict)
+    stimulus_id_map: dict[str, int] = Field(default_factory=dict)
 
 
 class DatasetAuditReport(BaseModel):
@@ -158,3 +177,34 @@ class DatasetAuditReport(BaseModel):
     passed: bool
     errors: tuple[str, ...]
     warnings: tuple[str, ...]
+    unique_stimuli: int | None = Field(default=None, ge=0)
+    min_subjects_per_stimulus: int | None = Field(default=None, ge=0)
+    min_trials_per_subject: int | None = Field(default=None, ge=0)
+    max_trials_per_subject: int | None = Field(default=None, ge=0)
+    excluded_subjects_count: int = Field(default=0, ge=0)
+    dropped_trials_count: int = Field(default=0, ge=0)
+
+
+class DensDryRunPlan(BaseModel):
+    """Non-mutating execution plan returned when `run_dens_pipeline(..., dry_run=True)`."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    dataset: str = Field(min_length=1)
+    version: str = Field(min_length=1)
+    source_type: SourceType
+    raw_dir: str = Field(min_length=1)
+    processed_dir: str = Field(min_length=1)
+    s3_uri: str | None = None
+    s3_raw_sync_status: S3SyncStatus
+    expected_subjects: int = Field(ge=2)
+    expected_total_trials: int = Field(ge=1)
+    expected_windows: int = Field(ge=1)
+    excluded_subjects: dict[str, str] = Field(default_factory=dict)
+    dropped_trials_count: int = Field(default=0, ge=0)
+    apply_eeg_car: bool
+    highpass_hz: float | None = Field(default=None, allow_inf_nan=False)
+    raw_sample_rate_hz: int = Field(ge=1)
+    sample_rate_hz: int = Field(ge=1)
+    warnings: tuple[str, ...] = ()

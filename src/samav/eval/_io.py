@@ -423,11 +423,7 @@ def _validate_manifest_counts(
         windows_per_trial = (
             (dataset_cfg.trial_sec - dataset_cfg.window_sec) // dataset_cfg.step_sec
         ) + 1
-        expected_windows = (
-            dataset_cfg.expected_subjects
-            * dataset_cfg.expected_trials_per_subject
-            * windows_per_trial
-        )
+        expected_windows = dataset_cfg.resolved_expected_total_trials * windows_per_trial
         if n_subjects != dataset_cfg.expected_subjects:
             msg = f"Expected {dataset_cfg.expected_subjects} subjects in manifest, got {n_subjects}"
             raise EvaluationError(msg)

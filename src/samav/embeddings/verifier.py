@@ -391,10 +391,8 @@ def evaluate_eeg_embeddings(
     ) + 1
     if strict_full or not is_synthetic:
         expected_subjects = dataset_cfg.expected_subjects
-        expected_windows = (
-            expected_subjects * dataset_cfg.expected_trials_per_subject * expected_windows_per_trial
-        )
-        expected_baselines = expected_subjects * dataset_cfg.expected_trials_per_subject
+        expected_baselines = dataset_cfg.resolved_expected_total_trials
+        expected_windows = expected_baselines * expected_windows_per_trial
     else:
         expected_subjects = len(exp_subjects_list)
         expected_windows = len(exp_wids)

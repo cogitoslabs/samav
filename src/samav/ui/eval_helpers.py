@@ -3,7 +3,6 @@
 from pathlib import Path
 from typing import Any
 
-import plotly.graph_objects as go
 import pyarrow as pa
 
 from samav.compute.runtime import read_bounded_json
@@ -286,13 +285,15 @@ def build_bootstrap_forest_figure(
     protocol: SplitProtocol,
     metric: EvalMetricName,
     reference_model: str,
-) -> go.Figure:
+) -> Any:
     """Build horizontal Plotly Forest Plot of paired bootstrap 95% CIs (vk vs final).
 
     Draws explicit ``[ci_low, ci_high]`` horizontal segments independent of ``delta_obs`` so
     finite-sample cluster-bootstrap bias (``delta_obs`` outside ``[ci_low, ci_high]``) never
     produces negative error-bar lengths.
     """
+    import plotly.graph_objects as go
+
     filtered = [
         r
         for r in rows
@@ -381,8 +382,10 @@ def build_concordance_bar_figure(
     checkpoint_type: str,
     metric: str,
     concordance_min_delta: float,
-) -> go.Figure:
+) -> Any:
     """Build grouped Plotly bar chart comparing Concordant vs Discordant scores."""
+    import plotly.graph_objects as go
+
     filtered = [
         r
         for r in rows

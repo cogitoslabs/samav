@@ -503,9 +503,10 @@ def _stage_and_build_candidate(
         if inputs.raw_base_tbl is None:
             msg = "baseline_embeddings table must be loaded when centering is enabled"
             raise NormalizationError(msg)
+        is_full_check = request.strict_full or not request.synthetic
         expected_baselines = (
             dataset_cfg.expected_trials_per_subject
-            if (request.strict_full or not request.synthetic)
+            if (is_full_check and not dataset_cfg.allow_variable_trials_per_subject)
             else None
         )
         centroids_tbl = compute_subject_centroids(
@@ -514,6 +515,22 @@ def _stage_and_build_candidate(
             min_baselines_per_subject=norm_cfg.min_baselines_per_subject,
             expected_baselines_per_subject=expected_baselines,
         )
+        if is_full_check and dataset_cfg.allow_variable_trials_per_subject:
+            min_b = dataset_cfg.min_trials_per_subject or 1
+            max_b = dataset_cfg.max_trials_per_subject or dataset_cfg.expected_trials_per_subject
+            counts = [int(v) for v in centroids_tbl.column("n_baselines").to_pylist()]
+            if any(not (min_b <= c <= max_b) for c in counts):
+                msg = (
+                    f"Full-dataset baseline count per subject outside [{min_b}, {max_b}]: "
+                    f"min={min(counts)}, max={max(counts)}"
+                )
+                raise NormalizationError(msg)
+            if sum(counts) != dataset_cfg.resolved_expected_total_trials:
+                msg = (
+                    f"Full-dataset total baselines {sum(counts)} != expected "
+                    f"{dataset_cfg.resolved_expected_total_trials}"
+                )
+                raise NormalizationError(msg)
         target_tbl = center_window_embeddings(
             inputs.raw_win_tbl,
             centroids_tbl,

@@ -208,10 +208,48 @@ def _to_canonical_samav_config(
         raise ProvenanceError(msg) from exc
 
 
+_DATASET_P1_S14_DEFAULTS: Final[dict[str, object]] = {
+    "raw_sample_rate_hz": None,
+    "openneuro_dataset_id": None,
+    "license": None,
+    "cardiac_source": "ppg",
+    "apply_eeg_car": False,
+    "highpass_hz": None,
+    "resting_baseline_min_sec": None,
+    "excluded_subjects": (),
+    "allow_variable_trials_per_subject": False,
+    "min_trials_per_subject": None,
+    "max_trials_per_subject": None,
+    "expected_total_trials": None,
+    "expected_unique_stimuli": None,
+    "require_stimulus_bijection": True,
+    "synthetic_stimulus_pool_size": None,
+    "max_raw_files": 512,
+    "max_raw_file_bytes": 536_870_912,
+    "max_raw_total_bytes": 8_589_934_592,
+}
+
+
+def _strip_default_p1_s14_dataset_fields(dumped: dict[str, object]) -> None:
+    """Omit P1-S14 optional DatasetConfig fields at default values to preserve DEAP hashes."""
+    dataset_obj = dumped.get("dataset")
+    if not isinstance(dataset_obj, dict):
+        return
+    for key, default_val in _DATASET_P1_S14_DEFAULTS.items():
+        if key in dataset_obj and dataset_obj[key] == default_val:
+            del dataset_obj[key]
+    channels = dataset_obj.get("channels")
+    if isinstance(channels, (list, tuple)):
+        for ch in channels:
+            if isinstance(ch, dict) and ch.get("raw_name") is None:
+                ch.pop("raw_name", None)
+
+
 def hash_config(cfg: SamavConfig | DictConfig | Mapping[str, object]) -> str:
     """Compute a deterministic cross-platform SHA-256 hex digest for a configuration."""
     canonical_cfg = _to_canonical_samav_config(cfg)
     dumped = canonical_cfg.model_dump(mode="python")
+    _strip_default_p1_s14_dataset_fields(dumped)
     normalized = _canonicalize_value(dumped)
     payload = json.dumps(
         normalized,
