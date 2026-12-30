@@ -15,4 +15,4 @@
 | P1-S11 | Multimodal Teacher Training & Dual Checkpoints | Completed | 2026-12-28 |
 | P1-S12 | Paired Subject-Level Bootstrap CI & DEAP Concordance Audit | Completed | 2026-12-29 |
 | P1-S13 | Frozen EDA Foundation Model Integration | Completed | 2026-12-30 |
-| P1-S14 | DENS (ds003751) Onboarding, Canonicalization & Alignment | Build Completed | 2026-12-30 |
+| P1-S14 | DENS (ds003751) Onboarding, Canonicalization & Alignment | Docs Completed | 2026-12-30 |
