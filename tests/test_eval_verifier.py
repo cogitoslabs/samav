@@ -55,6 +55,10 @@ _SAFE_KEY_RE = re.compile(SAFE_IDENTIFIER_PATTERN)
 @pytest.fixture(scope="module")
 def synthetic_eval_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Build complete synthetic DEAP -> splits -> baselines -> embeddings -> norm -> teacher."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("mne")
+    pytest.importorskip("neurokit2")
+    pytest.importorskip("pyriemann")
     data_dir = tmp_path_factory.mktemp("eval_ws") / "data"
     cfg_base = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR))
     run_deap_pipeline(

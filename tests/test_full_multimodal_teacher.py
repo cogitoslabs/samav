@@ -36,6 +36,10 @@ CONFIG_DIR = resolve_default_config_dir()
 @pytest.fixture(scope="module")
 def full_multimodal_workspace(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """Build synthetic DEAP -> splits -> baselines -> EEG/PPG/EDA mock -> norm -> teachers."""
+    pytest.importorskip("lightgbm")
+    pytest.importorskip("mne")
+    pytest.importorskip("neurokit2")
+    pytest.importorskip("pyriemann")
     data_dir = tmp_path_factory.mktemp("fm_ws") / "data"
     cfg_base = load_config(ConfigLoadRequest(config_dir=CONFIG_DIR))
     run_deap_pipeline(
