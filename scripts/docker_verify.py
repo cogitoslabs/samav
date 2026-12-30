@@ -15,7 +15,7 @@ from samav.errors import ConfigValidationError, SamavError
 from samav.utils.provenance import GIT_SHA_PATTERN, UNKNOWN_GIT_SHA, get_git_sha
 
 DOCKER_BUILD_TIMEOUT_SECONDS: Final[float] = 600.0
-DOCKER_RUN_TIMEOUT_SECONDS: Final[float] = 300.0
+DOCKER_RUN_TIMEOUT_SECONDS: Final[float] = 600.0
 IMAGE_TAG_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$"
 
 OutputFormat = Literal["text", "json"]
