@@ -3,7 +3,8 @@
 from pathlib import Path
 
 import pytest
-from streamlit.testing.v1 import AppTest
+
+pytest.importorskip("plotly")
 
 from samav.eval.schemas import (
     EVAL_AUDIT_FILENAME,
@@ -206,11 +207,12 @@ def test_page10_apptest_empty_and_context_switch(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Page 10 renders st.info when absent and clears stale error/banner on context switch."""
+    st_testing = pytest.importorskip("streamlit.testing.v1")
     monkeypatch.setattr(
         "samav.ui.eeg_embeddings_helpers.resolve_ui_repo_root",
         lambda _p: tmp_path,
     )
-    at = AppTest.from_file(str(PAGE_PATH), default_timeout=15)
+    at = st_testing.AppTest.from_file(str(PAGE_PATH), default_timeout=15)
     at.run()
     assert not at.exception
     assert at.info, "Expected st.info callout when eval_audit.json is absent"
@@ -228,6 +230,7 @@ def test_page10_apptest_corrupt_audit_and_populated_state(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     """Page 10 renders st.error for corrupt JSON and 4 scorecard metrics when populated."""
+    st_testing = pytest.importorskip("streamlit.testing.v1")
     from samav.eval._io import write_bootstrap_parquet, write_concordance_parquet
     from samav.eval.schemas import BOOTSTRAP_FILENAME, CONCORDANCE_FILENAME
     from samav.splits.verifier import compute_file_sha256
@@ -242,7 +245,7 @@ def test_page10_apptest_corrupt_audit_and_populated_state(
     # Corrupt audit -> explicit st.error banner (never swallowed).
     audit_path = eval_dir / EVAL_AUDIT_FILENAME
     audit_path.write_text("{corrupt json", encoding="utf-8")
-    at_bad = AppTest.from_file(str(PAGE_PATH), default_timeout=15)
+    at_bad = st_testing.AppTest.from_file(str(PAGE_PATH), default_timeout=15)
     at_bad.run()
     assert not at_bad.exception
     assert at_bad.error, "Expected st.error when eval_audit.json is corrupt"
@@ -317,7 +320,7 @@ def test_page10_apptest_corrupt_audit_and_populated_state(
     )
     audit_path.write_text(report.model_dump_json(indent=2), encoding="utf-8")
 
-    at_ok = AppTest.from_file(str(PAGE_PATH), default_timeout=15)
+    at_ok = st_testing.AppTest.from_file(str(PAGE_PATH), default_timeout=15)
     at_ok.run()
     assert not at_ok.exception
     assert not at_ok.error

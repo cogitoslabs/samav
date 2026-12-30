@@ -1,0 +1,15 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc P1-S13"
+
+--- OUTPUT ---
+Created task-first documentation for **P1-S13** and updated the change log:
+
+- **[Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md)**: Verified against live configs, CLI commands, embedding/teacher/UI source, `dvc.yaml`, `.github/workflows/ci.yml`, `scripts/audit_deap_eda_polarity.py`, and `git diff --name-only main...HEAD`.
+  - **Overview & Glossary** with an encoder/backend comparison table (`edamame` / UME vs. `mock`, `local` / `colab` / `aws_spot`).
+  - **How to Use** opening with parameters that cannot be auto-set, combined single-command `uv sync --frozen` prerequisites (PowerShell 5.1 & POSIX `bash`), and 6 `--dry-run`-first workflows (synthetic smoke, Geneva polarity audit, real `edamame` extraction, EDA normalization, `full_multimodal` Teacher training, and zero-edit P1-S12 lift evaluation).
+  - **SAMAV Workbench UI — Page 11** detailing launch command, execution guards, exact `eda_int_*` sidebar controls & post-switch defaults, KPIs/charts, action triggers, Pages 08/09 parity, and CLI-only flags.
+  - **Common Operations & Troubleshooting** with day-2 DVC/JSON commands and a symptom → cause → fix table quoting exact source error/warning strings.
+  - **Appendix: Architecture & Reference** covering config profiles/paths, exact env vars (no wildcards; notes no `.env` auto-loading), verified `MAX_RUN_PARAMS` budget (`283 + 8 = 291 / 384`), CLI flags/exit codes, link to [P1-S13.md](file:///E:/dev/samav/.sdlc/test_results/P1-S13.md), and complete changed-files list.
+  - **Limitations & Known Issues** as the standalone final section.
+- **[changes.md](file:///E:/dev/samav/.guidelines/changes.md#L17)**: Updated `P1-S13` status to `Docs Completed` (`2026-12-29`).
+
+STATUS: EXIT 0 (154.8s)

@@ -361,6 +361,8 @@ def evaluate_eeg_embeddings(
     elapsed_sec: float,
     dvc_status: DvcStatus,
     mlflow_run_id: str | None = None,
+    flatline_window_count: int = 0,
+    flatline_baseline_count: int = 0,
     initial_warnings: tuple[str, ...] = (),
     window_path_override: Path | None = None,
     baseline_path_override: Path | None = None,
@@ -557,10 +559,51 @@ def evaluate_eeg_embeddings(
         cos_mean = 0.0
         ratio_mean = 0.0
 
+    actual_windows = len(actual_wids)
+    actual_baselines = len(actual_base_keys)
+    safe_win_flat = max(0, flatline_window_count)
+    safe_base_flat = max(0, flatline_baseline_count)
+    if flatline_window_count < 0 or flatline_window_count > actual_windows:
+        errors.append(
+            f"flatline_window_count ({flatline_window_count}) out of bounds [0, {actual_windows}]"
+        )
+    if flatline_baseline_count < 0 or flatline_baseline_count > actual_baselines:
+        errors.append(
+            f"flatline_baseline_count ({flatline_baseline_count}) out of bounds "
+            f"[0, {actual_baselines}]"
+        )
+    flatline_ratio = (
+        float(safe_win_flat) / float(actual_windows)
+        if actual_windows > 0 and safe_win_flat <= actual_windows
+        else (1.0 if safe_win_flat > actual_windows and actual_windows > 0 else 0.0)
+    )
+    flatline_baseline_ratio = (
+        float(safe_base_flat) / float(actual_baselines)
+        if actual_baselines > 0 and safe_base_flat <= actual_baselines
+        else (1.0 if safe_base_flat > actual_baselines and actual_baselines > 0 else 0.0)
+    )
+    if embeddings_cfg.modality == "eda":
+        if flatline_ratio > embeddings_cfg.max_flatline_ratio:
+            errors.append(
+                f"EDA flatline_ratio ({flatline_ratio:.4f}) exceeds "
+                f"max_flatline_ratio ({embeddings_cfg.max_flatline_ratio:.4f})"
+            )
+        if flatline_baseline_ratio > embeddings_cfg.max_flatline_ratio:
+            errors.append(
+                f"EDA flatline_baseline_ratio ({flatline_baseline_ratio:.4f}) exceeds "
+                f"max_flatline_ratio ({embeddings_cfg.max_flatline_ratio:.4f})"
+            )
+    if safe_win_flat > 0 or safe_base_flat > 0:
+        warnings.append(
+            f"Raw flatline segments detected ({embeddings_cfg.modality.upper()}): "
+            f"windows={safe_win_flat}/{actual_windows} ({flatline_ratio:.2%}), "
+            f"baselines={safe_base_flat}/{actual_baselines} ({flatline_baseline_ratio:.2%})"
+        )
+
     safe_elapsed = elapsed_sec if elapsed_sec > 0.0 else 1e-6
     if elapsed_sec <= 0.0:
         errors.append(f"elapsed_sec must be > 0, got {elapsed_sec}")
-    windows_per_sec = float(len(actual_wids)) / safe_elapsed if safe_elapsed > 0.0 else 0.0
+    windows_per_sec = float(actual_windows) / safe_elapsed if safe_elapsed > 0.0 else 0.0
     total_subjects = computed_subjects + skipped_subjects
 
     return EmbeddingAuditReport(
@@ -584,11 +627,15 @@ def evaluate_eeg_embeddings(
         expected_subjects=expected_subjects,
         actual_subjects=actual_subjects,
         expected_windows=expected_windows,
-        actual_windows=len(actual_wids),
+        actual_windows=actual_windows,
         expected_baselines=expected_baselines,
-        actual_baselines=len(actual_base_keys),
+        actual_baselines=actual_baselines,
         window_nan_inf_count=w_nan,
         baseline_nan_inf_count=b_nan,
+        flatline_window_count=safe_win_flat,
+        flatline_baseline_count=safe_base_flat,
+        flatline_ratio=flatline_ratio,
+        flatline_baseline_ratio=flatline_baseline_ratio,
         window_median_dim_std=w_med_std,
         baseline_median_dim_std=b_med_std,
         min_median_dim_std=embeddings_cfg.min_median_dim_std,
@@ -708,6 +755,8 @@ def verify_eeg_embeddings(
             elapsed_sec=persisted.elapsed_sec,
             dvc_status=dvc_status,
             mlflow_run_id=persisted.mlflow_run_id,
+            flatline_window_count=persisted.flatline_window_count,
+            flatline_baseline_count=persisted.flatline_baseline_count,
             initial_warnings=tuple(warnings),
         )
     except (EmbeddingError, TypeError, ValueError) as exc:
@@ -732,13 +781,24 @@ def verify_eeg_embeddings(
         )
     if persisted.elapsed_sec <= 0.0:
         errors.append(f"Invalid elapsed_sec in audit report: {persisted.elapsed_sec}")
+    if abs(persisted.flatline_ratio - live_report.flatline_ratio) > 1e-9:
+        errors.append(
+            f"flatline_ratio mismatch: audit={persisted.flatline_ratio:.12g}, "
+            f"recomputed={live_report.flatline_ratio:.12g}"
+        )
+    if abs(persisted.flatline_baseline_ratio - live_report.flatline_baseline_ratio) > 1e-9:
+        errors.append(
+            f"flatline_baseline_ratio mismatch: audit={persisted.flatline_baseline_ratio:.12g}, "
+            f"recomputed={live_report.flatline_baseline_ratio:.12g}"
+        )
 
     all_errors = (*errors, *live_report.errors)
+    merged_warnings = tuple(dict.fromkeys((*persisted.warnings, *live_report.warnings)))
     final_report = live_report.model_copy(
         update={
             "passed": len(all_errors) == 0,
             "errors": all_errors,
-            "warnings": (*persisted.warnings, *live_report.warnings),
+            "warnings": merged_warnings,
         }
     )
     return EmbeddingVerificationResult(

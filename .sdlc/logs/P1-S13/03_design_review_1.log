@@ -1,0 +1,22 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions -p "/feature design-review P1-S13"
+
+--- OUTPUT ---
+Read the TS fully, and the rest of the spec.
+I reviewed the P1-S13 design and wrote the findings to [P1-S13.md](file:///E:/dev/samav/.sdlc/design_review/P1-S13.md). I only read the specs and checked them against the live code. I ran no tests or builds. The verdict is **Needs changes**, because the design has three medium-severity issues.
+
+**Medium issues (must be fixed before build):**
+- **D-1:** The design contradicts itself on the lift gate. It says CI must not fail on a neutral lift, but it also asserts `report.passed == True` on the synthetic mock eval. Nothing shows the mock encoder produces a passing report.
+- **D-2:** The parity check of the new backbone against the upstream model is optional. A wrong activation, stride or residual rule would load the weights without error and ship silently. The check needs to be a mandatory build gate with golden outputs.
+- **D-3:** Counting flatlines for every modality changes EEG and PPG behavior. Cached EEG/PPG shards that lack the flatline fields would report 0 flatlines without any warning. The new flatline check could also start failing EEG/PPG verification.
+
+**Low issues (D-4 to D-9):**
+- The flatline ratio limit covers windows only, not baselines.
+- The 0.05 Hz tonic filter has large edge effects on 120-sample windows.
+- The DEAP polarity cutoff at subject 22 has no audit on real data.
+- The encoder config needs explicit equalities between its dimension fields.
+- The weight download should check shapes, not only key names.
+- The `dvc.yaml` dependencies for `eval_deap_r1_3` are unspecified.
+
+The next step is `/feature design-rework P1-S13`.
+
+STATUS: EXIT 0 (91.5s)

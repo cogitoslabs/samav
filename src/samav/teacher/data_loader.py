@@ -64,6 +64,7 @@ class TeacherResolvedDirs:
     embeddings_root: Path
     normalized_root: Path
     teacher_dir: Path
+    embeddings_ro_root: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +160,7 @@ def resolve_encoders_for_mode(
     *,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
 ) -> dict[Modality, EncoderName]:
     """Validate encoder membership and map active teacher modalities to encoders."""
     if eeg_encoder not in MODALITY_ALLOWED_ENCODERS["eeg"]:
@@ -173,6 +175,14 @@ def resolve_encoders_for_mode(
             f"expected one of {sorted(MODALITY_ALLOWED_ENCODERS['ppg'])}"
         )
         raise TeacherError(msg)
+    if "eda" in teacher_cfg.modalities and (
+        eda_encoder is None or eda_encoder not in MODALITY_ALLOWED_ENCODERS["eda"]
+    ):
+        msg = (
+            f"Unsupported EDA encoder {eda_encoder!r}; "
+            f"expected one of {sorted(MODALITY_ALLOWED_ENCODERS['eda'])}"
+        )
+        raise TeacherError(msg)
 
     mapping: dict[Modality, EncoderName] = {}
     for modality in teacher_cfg.modalities:
@@ -180,8 +190,13 @@ def resolve_encoders_for_mode(
             mapping["eeg"] = eeg_encoder
         elif modality == "ppg":
             mapping["ppg"] = ppg_encoder
+        elif modality == "eda":
+            if eda_encoder is None:
+                msg = "eda_encoder is required when 'eda' is in teacher modalities"
+                raise TeacherError(msg)
+            mapping["eda"] = eda_encoder
         else:
-            msg = f"Unsupported teacher modality in R1.2: {modality!r}"
+            msg = f"Unsupported teacher modality: {modality!r}"
             raise TeacherError(msg)
     return mapping
 
@@ -226,10 +241,19 @@ def _has_normalized_sentinel(
 def _has_embeddings_sentinel(
     candidate: Path,
     encoders_by_modality: Mapping[Modality, EncoderName],
+    norm_cfg: NormalizationConfig,
 ) -> bool:
-    return any(
-        (candidate / modality / encoder / WINDOW_EMBEDDINGS_FILENAME).is_file()
+    """Require all uncentered modalities' window_embeddings.parquet under candidate."""
+    uncentered = [
+        (modality, encoder)
         for modality, encoder in encoders_by_modality.items()
+        if not norm_cfg.for_modality(modality).apply_subject_baseline_centering
+    ]
+    if not uncentered:
+        return True
+    return all(
+        (candidate / modality / encoder / WINDOW_EMBEDDINGS_FILENAME).is_file()
+        for modality, encoder in uncentered
     )
 
 
@@ -301,11 +325,14 @@ def resolve_teacher_dirs(
             else ("synthetic/embeddings" if synthetic else "embeddings")
         )
     )
+    embeddings_ro_root = (
+        (ro_root / emb_sub / dataset) if (ro_root is not None and embeddings_dir is None) else None
+    )
     resolved_emb_root = _resolve_with_ro_fallback(
         override=embeddings_dir,
         local_path=base_data_dir / emb_sub / dataset,
-        ro_candidates=(ro_root / emb_sub / dataset,) if ro_root is not None else (),
-        sentinel_fn=lambda p: _has_embeddings_sentinel(p, encoders_by_modality),
+        ro_candidates=(embeddings_ro_root,) if embeddings_ro_root is not None else (),
+        sentinel_fn=lambda p: _has_embeddings_sentinel(p, encoders_by_modality, norm_cfg),
         label="embeddings_dir",
     )
 
@@ -343,6 +370,7 @@ def resolve_teacher_dirs(
         embeddings_root=resolved_emb_root,
         normalized_root=resolved_norm_root,
         teacher_dir=resolved_teacher,
+        embeddings_ro_root=embeddings_ro_root,
     )
 
 
@@ -352,6 +380,7 @@ def resolve_teacher_context(
     dataset: str,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None = None,
     synthetic: bool,
     data_dir: Path | None = None,
     processed_dir: Path | None = None,
@@ -378,6 +407,7 @@ def resolve_teacher_context(
         config.teacher,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
     )
     dirs = resolve_teacher_dirs(
         config=config,
@@ -739,11 +769,21 @@ def _load_single_modality_input(
         raise TeacherError(msg) from exc
     fold_stats_sha = compute_file_sha256(fold_stats_path)
 
-    input_parquet_path = (
-        norm_dir / WINDOW_EMBEDDINGS_CENTERED_FILENAME
-        if norm_audit.centered_artifacts_emitted
-        else emb_dir / WINDOW_EMBEDDINGS_FILENAME
-    )
+    if norm_audit.centered_artifacts_emitted:
+        input_parquet_path = norm_dir / WINDOW_EMBEDDINGS_CENTERED_FILENAME
+    else:
+        local_emb_path = emb_dir / WINDOW_EMBEDDINGS_FILENAME
+        _check_not_symlink(local_emb_path, label=f"{modality}/{encoder_name} embeddings")
+        input_parquet_path = local_emb_path
+        if not local_emb_path.is_file() and not synthetic and dirs.embeddings_ro_root is not None:
+            ro_mod_dir = dirs.embeddings_ro_root / modality
+            _check_not_symlink(ro_mod_dir, label=f"RO embeddings/{modality}")
+            ro_emb_dir = ro_mod_dir / encoder_name
+            _check_not_symlink(ro_emb_dir, label=f"RO embeddings/{modality}/{encoder_name}")
+            ro_emb_path = ro_emb_dir / WINDOW_EMBEDDINGS_FILENAME
+            _check_not_symlink(ro_emb_path, label=f"RO {modality}/{encoder_name} embeddings")
+            if ro_emb_path.is_file():
+                input_parquet_path = ro_emb_path
     _check_not_symlink(input_parquet_path, label=f"{modality}/{encoder_name} embeddings")
 
     try:

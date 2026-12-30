@@ -72,8 +72,8 @@ def load_valid_subject_shards(
     manifest_sha256: str,
     expected_wids: list[int],
     expected_base_keys: list[tuple[str, int]],
-) -> tuple[pa.Table, pa.Table] | None:
-    """Return (win_tbl, base_tbl) iff dual shards + meta match all provenance and key checks."""
+) -> tuple[pa.Table, pa.Table, ShardCheckpointMeta] | None:
+    """Return (win_tbl, base_tbl, meta) iff shards + meta match all provenance and key checks."""
     win_shard, base_shard, meta_path = shard_paths(shards_dir, subject_id)
     if not (win_shard.is_file() and base_shard.is_file() and meta_path.is_file()):
         return None
@@ -85,6 +85,8 @@ def load_valid_subject_shards(
             ShardCheckpointMeta,
             max_bytes=embeddings_cfg.max_audit_json_bytes,
         )
+        if embeddings_cfg.modality == "eda" and not meta.flatline_counted:
+            return None
         if (
             meta.dataset != dataset_cfg.name
             or meta.subject_id != subject_id
@@ -135,7 +137,7 @@ def load_valid_subject_shards(
     except (ComputeError, EmbeddingError, OSError, TypeError, ValueError) as exc:
         logger.warning("Recomputing invalid shard for %s: %s", subject_id, exc)
         return None
-    return win_tbl, base_tbl
+    return win_tbl, base_tbl, meta
 
 
 def merge_subject_tables(

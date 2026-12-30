@@ -104,6 +104,7 @@ class TeacherPipelineRequest(BaseModel):
     trainer: TeacherTrainerName = "torch"
     eeg_encoder: EncoderName = "luna"
     ppg_encoder: EncoderName = "normwear2"
+    eda_encoder: EncoderName | None = "edamame"
     synthetic: bool = False
     strict_full: bool = False
     force: bool = False
@@ -139,6 +140,7 @@ def resolve_dirs_from_request(request: TeacherPipelineRequest) -> TeacherResolve
         dataset=request.dataset,
         eeg_encoder=request.eeg_encoder,
         ppg_encoder=request.ppg_encoder,
+        eda_encoder=request.eda_encoder,
         synthetic=request.synthetic,
         data_dir=request.data_dir,
         processed_dir=request.processed_dir,
@@ -522,6 +524,8 @@ def _build_tracking_params_and_metrics(
     }
     if "ppg" in report.modality_provenance:
         params["teacher_ppg_encoder"] = report.modality_provenance["ppg"].encoder_name
+    if "eda" in report.modality_provenance:
+        params["teacher_eda_encoder"] = report.modality_provenance["eda"].encoder_name
 
     metrics: dict[str, float] = {}
     for m in report.metrics:
@@ -648,6 +652,7 @@ def _is_fresh_cache_hit(
         dataset=request.dataset,
         eeg_encoder=request.eeg_encoder,
         ppg_encoder=request.ppg_encoder,
+        eda_encoder=request.eda_encoder,
         synthetic=request.synthetic,
         strict_full=request.strict_full,
         check_dvc=False,

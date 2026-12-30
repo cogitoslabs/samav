@@ -1,9 +1,9 @@
 ---
 title: SAMAV Solution Specification
 project: SAMAV (Emotion Regulation Support Agent)
-version: "0.4.1"
+version: "0.4.2"
 status: Revised (On-Device, Iterative & 2026 Tech-Aligned)
-date: 2026-11-30
+date: 2026-12-29
 tags:
   - SAMAV
   - affective-computing
@@ -23,12 +23,12 @@ aliases:
 > [!abstract] Document Purpose
 > This document defines the product scope, architecture, technology stack, incremental **MLOps** foundation, and 4-phase delivery plan for **SAMAV**. SAMAV is an on-device wellness agent powered by **Multimodal Latent Distillation (MLD)**. Detailed database schemas, interface contracts, and class designs belong in a separate **Design Specification** document.
 
-> [!info] Summary of Updates in v0.4.1
+> [!info] Summary of Updates in v0.4.1–v0.4.2
 >
 > - **100% On-Device Inference Locked:** All live inference runs locally on the smartphone via **ONNX Runtime**. No cloud serving fleet is used. Raw biosignals never leave the phone.
-> - **Late-2026 Version Alignment:** Standardized on **Python 3.12**, **PostgreSQL 18.7**, **Terraform** ($\ge 1.15.0$, AWS provider `~> 6.0`), **ONNX** opset $18\text{--}20$ (**ONNX Runtime** $\ge 1.32.0$), **EC2** `t4g.medium` (**ARM**) control plane, **SkyPilot** `g6.xlarge`/`g6e.xlarge` Spot **GPUs**, and current Python package floors (**Pydantic** $\ge 2.14$, **MLflow** $\ge 3.18$, **NeuroKit2** $\ge 0.3.0$, **PyTorch** $\ge 2.15$, **Evidently AI** $\ge 0.7.23$).
-> - **DEAP Baseline & Label Rules Fixed:** Pools $3\text{ s}$ pre-trial **EEG** snippets ($120\text{ s}$ total) for EEG centroids. Uses fold-local calibration windows for $30\text{ s}$ peripheral normalization. Defines **SAM** label cutoffs and leave-one-subject-out consensus Concordance audits.
-> - **Bi-Disjoint Evaluation & Leakage Checks:** Pools out-of-fold predictions across folds for paired subject-level bootstrap **CI** tests. Adds a **Track A vs. Track B** leakage check in `R1.1`.
+> - **Late-2026 Version & Hybrid Compute Alignment:** Standardized on **Python 3.12**, **PostgreSQL 18.7**, **Terraform** ($\ge 1.15.0$, AWS provider `~> 6.0`), **ONNX** opset $18\text{--}20$ (**ONNX Runtime** $\ge 1.32.0$), **EC2** `t4g.medium` (**ARM**) control plane, a 3-backend hybrid GPU runner (**Local**, **Colab Pro** CLI / 1-cell `.ipynb` + `rclone`, and **SkyPilot** `g6.xlarge`/`g6e.xlarge` **AWS Spot GPUs**), SHA-pinned `.safetensors` backbones, and current Python package floors (**Pydantic** $\ge 2.14$, **MLflow** $\ge 3.18$, **NeuroKit2** $\ge 0.3.0$, **PyTorch** $\ge 2.15$, **Evidently AI** $\ge 0.7.23$).
+> - **DEAP Baseline, GSR Polarity & Label Rules Fixed:** Pools $3\text{ s}$ pre-trial **EEG** snippets ($120\text{ s}$ total) for EEG centroids (followed by fold-local standardization), uses fold-local calm/neutral calibration windows for $30\text{ s}$ peripheral normalization, harmonizes DEAP Geneva (`s01–s22`) skin-resistance vs. Twente (`s23–s32`) skin-conductance polarity, and clarifies **UME** (trained on the **EDAMAME** archive; config alias `edamame`) as the frozen EDA foundation encoder.
+> - **Locked Gate 1 Protocol & Bi-Disjoint Leakage Checks:** Pools out-of-fold predictions across folds for paired subject-level bootstrap **CI** tests (`AUROC`, trained `Valence`/`Arousal` heads, dual $V_K$ & Fixed Final Epoch checkpoints, $B = 2{,}000$) and target-mean `Balanced Accuracy` Concordance ($> 5\text{ pp}$). Adds a **Track A vs. Track B** leakage check in `R1.1`.
 > - **Runtime JSON & SLM Alignment:** Enforces `null` valence fields whenever SAMAV abstains. Aligns the optional `R4.3` paraphraser strictly to quantized `Qwen3.5-0.8B` (**GGUF**) with deterministic output verification.
 > - **Controlled Phase 4 Pilot:** Defines volunteer size, duration, a within-subject randomized control arm, and user consent/deletion rules.
 
@@ -84,12 +84,12 @@ SAMAV splits heavy offline training from lightweight, $100\%$ local smartphone e
 
 ```text
 +-----------------------------------------------------------------------------+
-| 1. OFFLINE R&D AND DISTILLATION (AWS EC2 t4g.medium / SkyPilot g6 Spot GPU) |
+| 1. OFFLINE R&D AND DISTILLATION (EC2 t4g.medium + Local / Colab / Spot GPU) |
 |                                                                             |
 |  Paired Lab Data (DEAP Primary; MAHNOB-HCI Secondary)                       |
 |        |                                                                    |
 |        v                                                                    |
-|  Frozen Foundation Encoders (LUNA/REVE + NormWear-2/EDAMAME)                |
+|  Frozen Foundation Encoders (LUNA/REVE + NormWear-2 + UME/EDAMAME)          |
 |        |  --> Extract once & cache to S3/DVC (Parquet)                      |
 |        v                                                                    |
 |  Per-Subject Baseline Normalization (EEG 120s pool / Fold-local Periph)     |
@@ -142,7 +142,7 @@ SAMAV splits heavy offline training from lightweight, $100\%$ local smartphone e
 #### Component 1: Multimodal Teacher — Offline Reference ($L_T$)
 
 - **Purpose:** Learn a clean, subject-normalized emotional representation ($L_T$) from paired lab signals (**EEG + PPG + EDA**).
-- **Architecture:** Pairs frozen montage-invariant EEG encoders (**LUNA** or **REVE**) with frozen wearable encoders (**NormWear-2** for cardiac signals and **EDAMAME** for skin conductance). Benchmarked against a classical **MNE-Python** + **pyRiemann** baseline (**rPSD**, **DE**, and Riemannian covariance).
+- **Architecture:** Pairs frozen montage-invariant EEG encoders (**LUNA** or **REVE**) with frozen wearable encoders (**NormWear-2** for cardiac signals and **UME**—trained on the **EDAMAME** archive, config alias `edamame`—for 3-channel `[mixed, phasic, tonic]` skin conductance @ $4\text{ Hz}$). Benchmarked against a classical **MNE-Python** + **pyRiemann** baseline (**rPSD**, **DE**, and Riemannian covariance).
 - **Two Shared Heads & Derived Stress Target:** Trains two binary linear classification heads (`head_valence`, `head_arousal`) on $L_T$—matching Phase 2's shared frozen-head distillation contract—and deterministically derives high-arousal/low-valence stress probability as $P(\text{stress}) = (1 - P(V=1)) \cdot P(A=1)$ at inference. Checkpoints persist strictly in pickle-free `.safetensors` format.
 - **Scope Limit:** Scratch-built graph or state-space networks are excluded to avoid sensor layout rigidity and overfitting on small lab datasets.
 
@@ -213,11 +213,12 @@ Using **DEAP** as the single primary dataset across Phases 1–3 guarantees that
 
 ### 3.2 DEAP Baseline Alignment, Label Mapping, and Concordance Rules
 
-Three explicit rules eliminate hidden dataset traps on **DEAP**:
+Four explicit rules eliminate hidden dataset traps on **DEAP**:
 
 - **DEAP $3\text{ s}$ Baseline vs. $30\text{ s}$ Window Rule:** A single $3\text{ s}$ pre-trial snippet cannot compute $30\text{ s}$ **RMSSD** or feed a $30\text{ s}$ wearable encoder.
-  - _EEG Baseline:_ Pool all $40$ unlabeled $3\text{ s}$ pre-trial EEG snippets per subject ($120\text{ s}$ total) to compute each subject's resting-state EEG latent centroid.
-  - _Peripheral Baseline:_ Normalize $30\text{ s}$ PPG/EDA embeddings strictly using fold-local low-arousal/neutral calibration windows during offline training, and using Day-0 stationary resting collection during Phase 4 runtime.
+  - _EEG Baseline:_ Pool all $40$ unlabeled $3\text{ s}$ pre-trial EEG snippets per subject ($120\text{ s}$ total) to compute each subject's resting-state EEG latent centroid, followed by `all_train` fold-local z-score standardization to remove residual $30\text{ s}$-vs-$3\text{ s}$ activation offsets.
+  - _Peripheral Baseline:_ Normalize $30\text{ s}$ PPG/EDA embeddings strictly using fold-local low-arousal/neutral calibration windows during offline training (`(arousal_bin == 0) | is_neutral_arousal`, with deterministic fallback to `all_train` below `32` windows), and using Day-0 stationary resting collection during Phase 4 runtime.
+- **DEAP Site-Specific GSR Polarity Harmonization (`s01–s22` Resistance vs. `s23–s32` Conductance):** In DEAP's official `data_preprocessed_python` files, Geneva subjects (`s01`–`s22`) store mean-centered skin resistance in Ohms (sympathetic SCR sweat bursts appear as downward drops), whereas Twente subjects (`s23`–`s32`) store skin conductance in nanoSiemens (upward SCR peaks). Conductance-pretrained foundation encoders (**UME/EDAMAME**) and wearable EDA pipelines apply sign negation (`-x`) on the fly for `s01`–`s22` (without modifying canonical `.npz` archives) so all 32 subjects share upward conductance-aligned SCR polarity.
 - **Continuous SAM Label Mapping:** DEAP uses $1\text{--}9$ **SAM** ratings. SAMAV locks the binary cutoff in **Hydra** configuration prior to training (midpoint at $5.0$, with an optional neutral-band $[4.5, 5.5]$ exclusion tested in ablation). Participant self-reports always take priority over intended video labels.
 - **DEAP Concordance Audit Rule:** Because DEAP lacks discrete intended video categories, SAMAV computes each clip's intended quadrant as the **leave-one-subject-out consensus quadrant** across the other $31$ participants. A trial is _concordant_ if the participant's self-reported quadrant matches that consensus, and _discordant_ otherwise.
 
@@ -282,9 +283,9 @@ SAMAV uses an open-source, portable stack with one clear default and explicit mi
 | **Core Runtime & Packaging** | **Python** `3.12.x` (**EOL** Oct 2028), **`uv`** (latest), **Docker** (`python:3.12-slim`), **Ruff**                                                                      | Phase 1 (`R1.1`)                           | Long support runway with full pre-built wheels across core ML and academic BCI libraries.                    |
 | **Data Storage & Lineage**   | **Amazon S3** (**KMS**-encrypted), **DVC** ($\ge 3.67.1$), **Parquet**                                                                                                    | Phase 1 (`R1.1`)                           | Immutable versioning for datasets, split manifests, and cached embeddings.                                   |
 | **Biosignal & Classical ML** | **MNE-Python**, **pyRiemann** ($\ge 0.12$), **NeuroKit2** ($\ge 0.3.0$), **LibEER**, **scikit-learn**, **LightGBM**                                                       | Phase 1 (`R1.1`)                           | Standardized preprocessing, leak-free splits, golden DSP vectors, and classical baselines.                   |
-| **Deep Learning & FMs**      | **PyTorch** ($\ge 2.15.0$), **PyTorch Lightning** ($\ge 2.6.6$), **Hydra** ($\ge 1.3.8$), **LUNA / REVE**, **NormWear-2 / EDAMAME**                                       | Phase 1 (`R1.2`)                           | Config-locked training and frozen EEG/wearable encoders for cache-first distillation.                        |
-| **Experiment Tracking & CI** | **MLflow** ($\ge 3.18.0$, aliases `@candidate`/`@champion`), **PostgreSQL** `18.7`, **GitHub Actions**, **Pytest** ($\ge 8.x$), **Pydantic** ($\ge 2.14$, strict v2)      | Phase 1 (`R1.1`)                           | Tracks configs, dual checkpoints ($V_K$ vs. fixed final epoch), and automated Gate 1–4 checks.               |
-| **Cloud Training Compute**   | Stoppable **AWS EC2** (`t4g.medium` **ARM** control plane), **SkyPilot** Spot **GPUs** (`g6.xlarge` / `g6e.xlarge`; `g5.xlarge` fallback)                                 | Phase 1 (`R1.1` / `R1.2`)                  | Lower-cost Graviton control plane; current-generation L4/L40S Spot GPUs for extraction and sweeps.           |
+| **Deep Learning & FMs**      | **PyTorch** ($\ge 2.15.0$, pure-PyTorch loop), **Safetensors** ($\ge 0.5$), **Hydra** ($\ge 1.3.8$), **LUNA / REVE**, **NormWear-2**, **UME (EDAMAME)**                   | Phase 1 (`R1.2`–`R1.3`)                    | Config-locked training and 40-char SHA-pinned `.safetensors` frozen encoders for cache-first distillation.    |
+| **Experiment Tracking & UI** | **MLflow** ($\ge 3.18.0$, aliases `@candidate`/`@champion`), **PostgreSQL** `18.7`, **GitHub Actions**, **Pytest** ($\ge 8.x$), **Pydantic** ($\ge 2.14$), **Streamlit** + **Plotly** | Phase 1 (`R1.1`–`R1.3`)                    | Tracks configs, dual checkpoints ($V_K$ vs. fixed final epoch), Gate 1–4 checks, and offline **SAMAV Workbench** (`samav ui`). |
+| **Hybrid Training Compute**  | Stoppable **AWS EC2** (`t4g.medium` **ARM** control plane), **Local** / **Colab Pro** (CLI or 1-cell `.ipynb` + `rclone`) / **SkyPilot** **AWS Spot GPUs** (`g6`/`g6e`; `g5` fallback) | Phase 1 (`R1.1` / `R1.2`)                  | Unified 3-backend ephemeral GPU execution with `$SAMAV_COLAB_CACHE_RO` and air-gapped `RunBundle` replay.     |
 | **100% On-Device Runtime**   | **ONNX Runtime** ($\ge 1.32.0$, **ONNX** opset $18$ or $20$), Native Mobile **DSP** (Swift / Kotlin / C++), Native JSON Validation, Encrypted Local Store                 | Phase 3 (`R3.3`) / Phase 4 (`R4.1`)        | Zero-cloud local inference, fast signal gating, and private local baseline storage.                          |
 | **Automation & Pilot Ops**   | **Terraform** ($\ge 1.15.0$, `hashicorp/aws ~> 6.0`), **Prefect** ($\ge 3.6$), **Evidently AI** ($\ge 0.7.23$), **Llama.cpp (GGUF)** + `Qwen3.5-0.8B` _(optional `R4.3`)_ | Phase 3 (`R3.3`) / Phase 4 (`R4.2`–`R4.3`) | Infrastructure as code, scheduled retraining **DAGs**, offline pilot drift checks, and optional guarded SLM. |
 
@@ -298,15 +299,15 @@ SAMAV uses an open-source, portable stack with one clear default and explicit mi
 
 - **Immutable Lineage:** Every dataset, split manifest, and cached embedding shard is versioned in **S3** (**KMS**-encrypted) via **DVC** ($\ge 3.67.1$).
 - **Leak-Free Split Enforcement:** CI runs `assert_no_leakage` on every pull request. Windows from the same recording trial never cross train, validation, and test folds. All scalers fit strictly inside each training fold.
-- **Dual-Checkpoint Reporting ($V_K$ vs. Fixed Final Epoch):** The deterministic **PyTorch** trainer evaluates both the validation-selected checkpoint ($V_K$) and the fixed final training epoch on the untouched test split, persisting pickle-free `.safetensors` checkpoints (`best_val.safetensors` and `final_epoch.safetensors`). This prevents test-peeking inflation ($6\text{--}10\%$).
-- **Pooled Out-of-Fold Statistical Testing:** Under $k=5$ **Bi-Disjoint** splits on DEAP, each fold tests only $\sim 4\%$ of trials. Therefore, Gates 1–3 pool out-of-fold test predictions across all folds before computing **paired subject-level bootstrap $95\%$ CIs**. **LOSO**, **LSO**, and **Bi-Disjoint** metrics are always logged separately alongside **Arousal**, **Valence**, and **Stress**.
+- **Dual-Checkpoint Reporting ($V_K$ vs. Fixed Final Epoch) & Supply-Chain Hardening:** The deterministic pure-**PyTorch** trainer evaluates both the validation-selected checkpoint ($V_K$) and the fixed final training epoch on the untouched test split, persisting pickle-free `.safetensors` checkpoints (`best_val.safetensors` and `final_epoch.safetensors`). All frozen **FM** weights enforce 40-char HuggingFace commit SHA pinning and `.safetensors`-only audited backbones (zero `trust_remote_code`, `torch.load`, or `pickle`), while CPU verification and CI pipelines run $100\%$ `torch`- and `scipy`-free.
+- **Pooled Out-of-Fold Statistical Testing:** Under **Bi-Disjoint** splits on DEAP, single folds hold small test subsets, so Gates 1–3 pool out-of-fold test predictions across all folds before computing **paired subject-level cluster bootstrap $95\%$ CIs** ($B = 2{,}000$ deterministic subject draws, primary gating metric `AUROC` on the two trained shared heads `Valence` and `Arousal` across both $V_K$ and Fixed Final Epoch; derived `Stress` = `HALV` reported diagnostically). **LOSO**, **LSO**, and **Bi-Disjoint** metrics are always logged separately alongside **Arousal**, **Valence**, and **Stress**.
 - **Pre-Registration Freeze:** Split manifests, **Hydra** configs, random seeds, SAM cutoffs, and gate thresholds are locked in **MLflow** ($\ge 3.18.0$) before each training cycle.
 
 ### 6.2 Incremental MLOps Growth Across Phases
 
 | Phase                        | New MLOps Capabilities Added in This Phase                                                                                                                                                                                                                                                                         |
 | :--------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Phase 1 (H1 — Teacher)**   | Encrypted S3 + DVC storage; stoppable `t4g.medium` EC2 MLflow + PostgreSQL `18.7`; GitHub Actions `assert_no_leakage` + Track A/B leakage check; SkyPilot `g6`/`g6e` Spot GPU embedding caching; automated Gate 1 bootstrap CI & Concordance audit.                                                                |
+| **Phase 1 (H1 — Teacher)**   | Encrypted S3 + DVC storage; stoppable `t4g.medium` EC2 MLflow + PostgreSQL `18.7`; GitHub Actions `assert_no_leakage` + Track A/B leakage check; 3-backend (`local` / `colab` / `aws_spot`) GPU embedding caching & active-role `teacher_latents.parquet` cache; automated Gate 1 bootstrap CI & Concordance audit; multi-page offline **SAMAV Workbench** (`samav ui`). |
 | **Phase 2 (H2 — Student)**   | CI trainable parameter cap ($\le 5\text{M}$ params); automated validation quantile calibration for $\sigma^2_{\text{valence}}$; Mahalanobis OOD statistics bundling; automated Gate 2 noise/shuffled-label abstention & coverage-floor checks.                                                                     |
 | **Phase 3 (H3 — Advantage)** | Automated Gate 3 head-to-head comparison against direct wearable baselines; MLflow 3.x Model Registry promotion (`@candidate` $\rightarrow$ `@champion`); automated **ONNX** (opset $18\text{--}20$) export + numerical parity checks; **Terraform** ($\ge 1.15.0$) + **Prefect** ($\ge 3.6$) retraining **DAGs**. |
 | **Phase 4 (H4 — Pilot)**     | CI native mobile **DSP** golden-vector parity tests (`NeuroKit2 >= 0.3.0`); mobile RAM/latency/battery budget gates; **Evidently AI** ($\ge 0.7.23$) offline batch drift & abstention-rate monitoring; CI `verify_paraphrase` hallucination checks (if `R4.3` SLM is enabled).                                     |
@@ -326,15 +327,15 @@ _Goal: Prove a multimodal Teacher decodes real emotional state accurately on uns
   - Run a **Track A (Published Split) vs. Track B (De-Confounded Bi-Disjoint Split)** verification to confirm the harness catches segment-level DEAP leakage.
   - Train classical baselines (**MNE-Python** + **pyRiemann** for EEG; **NeuroKit2** + **LightGBM** for PPG/EDA) on **DEAP** with fold-only scaling.
 - **`R1.2` — Frozen Foundation Multimodal Teacher (DEAP):**
-  - Extract and cache frozen **LUNA** (or **REVE**) EEG embeddings and **NormWear-2** PPG embeddings on SkyPilot `g6.xlarge`/`g6e.xlarge` Spot GPUs.
-  - Apply $120\text{ s}$ pooled pre-trial EEG centroid subtraction and fold-local peripheral normalization.
-  - Train the Teacher fusion network ($L_T$) and split Arousal/Valence heads under dual checkpoints ($V_K$ vs. Fixed Final Epoch).
+  - Extract and cache frozen **LUNA** (or **REVE**) EEG embeddings and **NormWear-2** PPG embeddings via the 3-backend GPU runner (**Local**, **Colab Pro**, or **SkyPilot** `g6.xlarge`/`g6e.xlarge` **AWS Spot GPUs**).
+  - Apply $120\text{ s}$ pooled pre-trial EEG centroid subtraction (+ fold-local standardization) and fold-local calm/neutral peripheral normalization.
+  - Train the Teacher fusion network ($L_T$, `mode="multimodal"`) and split Arousal/Valence heads under dual checkpoints ($V_K$ vs. Fixed Final Epoch).
 - **`R1.3` — Multi-Sensor & Cross-Dataset Teacher (DEAP + MAHNOB-HCI):**
-  - Add frozen **EDAMAME** (EDA) embeddings and validate cross-dataset generalization on **MAHNOB-HCI**.
-  - Run subject-identity linear probe audits to confirm $L_T$ prioritizes emotion over personal identity.
+  - Add frozen **UME** (trained on **EDAMAME**; config alias `edamame`) EDA embeddings in a side-by-side `full_multimodal` (`eeg + ppg + eda`) mode, quantify controlled-ablation marginal EDA lift over `R1.2` `multimodal` (primarily an autonomic arousal signal), and validate cross-dataset generalization on **MAHNOB-HCI**.
+  - Run subject-identity linear probe audits to confirm $L_T$ prioritizes emotion over personal identity, then select and freeze the `@champion` Teacher (`full_multimodal` vs. `multimodal`) for Phase 2.
 - **Phase 1 Exit Gate (Gate 1):**
-  1. Pooled out-of-fold paired **subject-level bootstrap $95\%$ CI** $> 0$ over both the `R1.1` classical baseline and an EEG-only Teacher on LOSO, LSO, and Bi-Disjoint splits (under both $V_K$ and Fixed Final Epoch).
-  2. **DEAP Concordance Audit:** Accuracy on consensus-concordant trials exceeds discordant trials by $> 5$ percentage points.
+  1. Pooled out-of-fold paired **subject-level cluster bootstrap $95\%$ CI** ($B = 2{,}000$, primary metric `AUROC` on trained `Valence` and `Arousal` heads) $> 0$ over both the `R1.1` classical baseline and an EEG-only Teacher across **LOSO**, **LSO**, and **Bi-Disjoint** splits (under both $V_K$ and Fixed Final Epoch).
+  2. **DEAP Concordance Audit:** Target-mean `(Valence, Arousal)` `Balanced Accuracy` on consensus-concordant trials exceeds discordant trials by $> 5$ percentage points (`> 0.05`).
 
 ### Phase 2: Hypothesis 2 — Distillation Fidelity & Safe Abstention ($L_S \approx L_T$)
 
@@ -426,7 +427,7 @@ _(Execution Note: Mobile BLE plumbing, native DSP, and Advisor UI from `R4.1` ca
 | **EC2**         | **Elastic Compute Cloud** — virtual server instances on AWS used for offline MLflow tracking and GPU jobs.                                             |
 | **ECG**         | **Electrocardiography** — electrical heart-rhythm sensor providing gold-standard heartbeat timing.                                                     |
 | **EDA**         | **Electrodermal Activity** — skin electrical conductivity changes driven by microscopic sweat gland activity.                                          |
-| **EDAMAME**     | Pre-trained wearable Foundation Model specialized for electrodermal activity (EDA) signals.                                                            |
+| **EDAMAME**     | **EDA Multi-dataset Archive for Model training and Evaluation** — USI Lugano wearable EDA pretraining archive (used in SAMAV as the config/CLI alias `edamame` for the **UME** EDA foundation encoder). |
 | **EEG**         | **Electroencephalography** — scalp sensors measuring electrical brainwave activity.                                                                    |
 | **EMA**         | **Ecological Momentary Assessment** — brief 1-tap smartphone check-in asking how the user feels in the moment.                                         |
 | **EOL**         | **End of Life** — date when a software version stops receiving official security updates.                                                              |
@@ -474,7 +475,8 @@ _(Execution Note: Mobile BLE plumbing, native DSP, and Advisor UI from `R4.1` ca
 | **SCR**         | **Skin Conductance Response** — rapid phasic sweat peaks per minute measured via EDA during sympathetic arousal.                                       |
 | **SDK**         | **Software Development Kit** — vendor toolkit (such as Polar BLE SDK) enabling raw sensor access from wearables.                                       |
 | **SLM**         | **Small Language Model** — compact local language model ($\le 1\text{B}$ parameters) optionally used for paraphrasing in `R4.3`.                       |
-| **UI**          | **User Interface** — mobile app screens and 1-tap controls presented to the user.                                                                      |
+| **UI**          | **User Interface** — mobile app screens presented to end users, plus the offline **Streamlit + Plotly SAMAV Workbench** (`samav ui`) for R&D visual auditing. |
+| **UME**         | USI Lugano's MIT-licensed 1D `EfficientNetContrastive` Foundation Model for wearable EDA ($D=64$ @ $4\text{ Hz}$, 3-channel `[mixed, phasic, tonic]`), pretrained on **EDAMAME** (`PCC-Lab-USI/UME-eda-foundation-model`). |
 | **UTC**         | **Coordinated Universal Time** — global timestamp standard used across all sensor windows and telemetry logs.                                          |
 | **UX**          | **User Experience** — design of alerts, onboarding, cooldowns, and 1-tap check-ins for daily usability.                                                |
 | **WESAD**       | **Wearable Stress and Affect Detection** — public wrist/chest dataset (no EEG) used for Phase 4 motion and DSP calibration.                            |

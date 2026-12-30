@@ -1,0 +1,35 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions -p "/feature spec-review P1-S13"
+
+--- OUTPUT ---
+Completed **Pass 2 `spec-review`** for **`P1-S13`** (*Frozen EDA Foundation Model Integration*).
+
+- **Input Spec (unchanged):** [P1-S13.md](file:///E:/dev/samav/.specs/features/backlog/P1-S13.md)
+- **Revised Functional Spec (`v0.4`):** [FS-P1-S13.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S13.md)
+- **Spec Review Log (`SPEC-1`–`SPEC-16`):** [P1-S13.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S13.md)
+- **Final Verdict:** **`Ready to proceed`** (`0` rows marked `decision deferred to human`; Pass 1 human resolutions **Option 1A + Option 2A** preserved).
+
+---
+
+### Summary of New Live-Contract Gaps Closed (`SPEC-12` – `SPEC-16`)
+
+1. **`SPEC-12` (`high`) — `(B, 1, T)` $\rightarrow$ `(B, 3, T)` Channel-Expansion Validation, `UME` `366`-Key State-Dict Verifier & Backbone Lazy-Import Alignment:**
+   - Live `_encode_segments_in_batches()` in [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py#L212-L214) passes `channel_names = ("EDA",)` (`len == 1`) to both `preprocess()` and `encode_batch()`. Calling `validate_signal_batch()` inside `EdamameEncoder.encode_batch()` after `preprocess()` expands `(B, 1, T)` into `(B, 3, T)` (`[mixed, phasic, tonic]`) would crash on every batch (`1 != 3`).
+   - Locked direct `(B, 3, T)` input into `_edamame_backbone.py`'s `Conv1d(3, 64)` stem, dedicated `(B, model_in_channels=3, T >= 8)` validation in `encode_batch()`, `EmbeddingsConfig` cross-field invariants for `edamame` (`0.0 < eda_tonic_cutoff_hz < 0.5 * target_sample_rate_hz`), `expected_edamame_encoder_keys(cfg)`, and `_normwear2_backbone.py`-aligned lazy importing inside `eda_edamame.py`.
+2. **`SPEC-13` (`high`) — Read-Only `samav embed verify` Flatline Zero-Reset, Duplicate Warning & `RunBundle.metrics` Parity:**
+   - Live `verify_eeg_embeddings()` in [verifier.py](file:///E:/dev/samav/src/samav/embeddings/verifier.py#L699-L746) rebuilds `live_report` from merged Parquet tables without re-reading raw `.npz` waveforms or `shards/*.meta.json` (which are excluded from remote tarballs). Required `verify_embeddings()` to forward `persisted.flatline_window_count` / `persisted.flatline_baseline_count`, verify ratio parity (`atol=1e-9`) and `flatline_ratio <= max_flatline_ratio`, deduplicate merged warnings via `dict.fromkeys`, display flatlines in `_render_audit_table()`, and log all 4 flatline metrics in both `_emit_mlflow_tracking()` and `_emit_run_bundle_file()`.
+3. **`SPEC-14` (`high`) — `DVC_REGISTERED_TEACHER_PAIRS["full_multimodal"]` & Multi-Uncentered-Modality `$SAMAV_COLAB_CACHE_RO` Sentinel:**
+   - Registered `"full_multimodal": (("eeg", "luna"), ("ppg", "normwear2"), ("eda", "edamame"))` in [job_spec.py](file:///E:/dev/samav/src/samav/teacher/job_spec.py#L27-L30) so remote Colab/Spot runs populate `dvc_targets`.
+   - Hardened `_has_embeddings_sentinel()` in [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py#L217-L225) from `any(...)` to `all(...)` over uncentered modalities (`ppg` + `eda`) plus per-modality `$SAMAV_COLAB_CACHE_RO` fallback when uncentered caches span local `data_dir` and RO Drive cache.
+4. **`SPEC-15` (`med`) — Config-Driven DEAP Geneva Bound (`eda_deap_geneva_max_subject_idx = 22`) & `is_synthetic` Propagation:**
+   - Replaced magic number `22` with `eda_deap_geneva_max_subject_idx: int = 22` in `EmbeddingsConfig` / `_eda_base.yaml` (`270 + 12 + 8 = 290 <= MAX_RUN_PARAMS = 384`, `94` slots headroom) per [coding-standards.md](file:///E:/dev/samav/.specs/coding-standards.md#L4), and required passing `is_synthetic=request.synthetic` explicitly into `_extract_subject_shards()` so synthetic DEAP (`s01`–`s04` upward SCR bumps in [deap_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/deap_synthetic.py#L90-L95)) is never inverted.
+5. **`SPEC-16` (`med`) — Uniform `--format text|json` CLI Parity & 3-Mode Preset Dispatch:**
+   - Added `--format text|json` (default `"text"`) to `_run_embed_command`, `samav norm run`, and `samav teacher train` (matching `verify` and `eval` commands), locked `_TEACHER_PRESET_BY_MODE` in [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L103-L106), and separated `R1_2_TEACHER_MODES` (`--mode all` default) from `ALL_TEACHER_MODES` (`--mode all --eda-encoder <enc>`).
+
+---
+
+### Candidate Enhancements to [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) (`v0.4.2` Untouched — Logged for Human Approval)
+
+1. **§2.2 (*Path A On-Device Backbone*), §3.4 (*Native DSP Parity*), & §7 (*`R2.3` / `R3.1`*):** Update remaining standalone `EDAMAME` references in Mobile Path A and Phase 2/3 releases to `UME (EDAMAME)`, noting that if Mobile Path A is selected for Profile 2 (`PPG + EDA + Motion`), native mobile DSP (§3.4) will also need golden-vector parity for the `4 Hz` `0.05 Hz` Butterworth 3-channel `[mixed, phasic, tonic]` decomposition alongside `hrv_rmssd_ms` and `eda_scr_peaks_per_min`.
+2. **§3.4 (*Signal-Quality Gate*) & §6.1 (*Day-0 Invariants*):** Document SAMAV's offline paired-dataset flatline contract (`std` clamped at `zscore_eps = 1e-6` yielding finite non-zero baseline encoder embeddings that preserve multi-sensor window alignment, paired with shard-persisted `flatline_window_count` and `flatline_ratio <= 0.50` auditing) alongside Phase 4's runtime `"signal_quality": "poor"` contact-flatline gate.
+
+STATUS: EXIT 0 (569.5s)

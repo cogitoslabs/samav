@@ -1,0 +1,24 @@
+defaults:
+  - _eda_base
+  - _self_
+
+encoder_name: edamame
+repo_id: PCC-Lab-USI/UME-eda-foundation-model
+checkpoint_revision: "6ee5a174525487ef8824b35d250f93bd923c74b2"
+checkpoint_filename: model.safetensors
+weights_sha256: "b0907096c896bfb1a4d7a3dfee14f156ce6b59e07a757b071ff7f707a71fa4f9"
+embedding_dim: 64
+target_sample_rate_hz: 4
+patch_size: 1
+model_in_channels: 3
+model_stem_channels: 64
+model_embed_dim: 64
+model_depth: 16
+model_head_channels: 248
+model_kernel_size: 3
+model_stride: 2
+model_expand_ratio: 4
+model_se_ratio: 0.25
+model_dropout: 0.1
+eda_tonic_cutoff_hz: 0.05
+batch_size: 64

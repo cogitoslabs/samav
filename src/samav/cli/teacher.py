@@ -3,7 +3,7 @@
 import json
 import re
 from pathlib import Path
-from typing import Annotated, Final, Literal
+from typing import Annotated, Any, Final, Literal
 
 import typer
 from rich.console import Console
@@ -47,9 +47,10 @@ from samav.teacher.pipeline import (
     run_teacher_pipeline,
 )
 from samav.teacher.schemas import (
+    ALL_TEACHER_MODES,
+    R1_2_TEACHER_MODES,
     TEACHER_AUDIT_FILENAME,
     TEACHER_LOCK_FILENAME,
-    TEACHER_MODES,
     MultiModeTeacherVerificationResult,
     TeacherAuditReport,
     TeacherDryRunPlan,
@@ -59,12 +60,17 @@ from samav.teacher.verifier import verify_teacher
 from samav.utils.locking import pipeline_lock
 
 teacher_app = typer.Typer(
-    help="Multimodal & EEG-only Teacher training and 5-gate verification.",
+    help="Multimodal, Full-Multimodal & EEG-only Teacher training and 5-gate verification.",
     no_args_is_help=True,
 )
 _console = Console()
 _SAFE_ID_RE: Final[re.Pattern[str]] = re.compile(SAFE_IDENTIFIER_PATTERN)
-CliTeacherMode = Literal["multimodal", "eeg_only", "all"]
+CliTeacherMode = Literal["multimodal", "eeg_only", "full_multimodal", "all"]
+_TEACHER_PRESET_BY_MODE: Final[dict[TeacherMode, str]] = {
+    "multimodal": "default",
+    "eeg_only": "eeg_only",
+    "full_multimodal": "full_multimodal",
+}
 
 
 def _resolve_repo_root() -> Path:
@@ -110,7 +116,7 @@ def _load_teacher_config(
 
     base_overrides: list[str] = [f"dataset={dataset}"]
     if not has_teacher_group:
-        preset = "default" if mode == "multimodal" else "eeg_only"
+        preset = _TEACHER_PRESET_BY_MODE[mode]
         base_overrides.append(f"teacher={preset}")
     if trainer == "mock" and not has_teacher_group:
         base_overrides.extend(
@@ -308,6 +314,7 @@ def _submit_remote_teacher(
     no_auto_disconnect: bool,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None,
     synthetic: bool,
     strict_full: bool,
     force: bool,
@@ -322,12 +329,14 @@ def _submit_remote_teacher(
     normalized_dir: Path | None,
     teacher_dir: Path | None,
     override: list[str] | None,
-) -> int:
+    output_format: Literal["text", "json"] = "text",
+) -> tuple[int, dict[str, Any]]:
     ctx = resolve_teacher_context(
         config=cfg,
         dataset=dataset,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
         synthetic=synthetic,
         data_dir=eff_data_dir,
         processed_dir=processed_dir,
@@ -347,6 +356,7 @@ def _submit_remote_teacher(
         teacher_cfg=ctx.teacher_cfg,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
         trainer=trainer,
         backend=backend,
         gpu_type=gpu,
@@ -387,6 +397,9 @@ def _submit_remote_teacher(
             dry_run=dry_run,
         )
         tag = "DRY RUN" if nb_res.dry_run else "EXPORTED"
+        nb_payload = nb_res.model_dump(mode="json")
+        if output_format == "json":
+            return 0, nb_payload
         _console.print(
             f"Notebook Export [{tag}] | job_id={nb_res.job_id} gpu={nb_res.gpu_type} "
             f"output_mode={nb_res.output_mode} embedded={nb_res.source_embedded}"
@@ -397,7 +410,7 @@ def _submit_remote_teacher(
             _console.print(f"  Cache:    {', '.join(nb_res.synced_cache_rel_paths)}")
         for warn in nb_res.warnings:
             _console.print(f"[yellow]WARN:[/yellow] {warn}")
-        return 0
+        return 0, nb_payload
 
     runner = get_compute_backend(
         cfg,
@@ -406,7 +419,9 @@ def _submit_remote_teacher(
         data_dir=eff_data_dir,
     )
     submit_res = runner.submit(spec, dry_run=dry_run)
-    _render_submit_table(submit_res, mode=mode)
+    submit_payload: dict[str, Any] = submit_res.model_dump(mode="json")
+    if output_format != "json":
+        _render_submit_table(submit_res, mode=mode)
     if not dry_run and submit_res.exit_code == 0:
         if submit_res.mlflow_run_id is not None:
             _backfill_remote_mlflow_run_id(
@@ -420,6 +435,7 @@ def _submit_remote_teacher(
             dataset=dataset,
             eeg_encoder=eeg_encoder,
             ppg_encoder=ppg_encoder,
+            eda_encoder=eda_encoder,
             synthetic=synthetic,
             strict_full=strict_full,
             check_dvc=not skip_dvc,
@@ -430,9 +446,11 @@ def _submit_remote_teacher(
             normalized_dir=normalized_dir,
             teacher_dir=teacher_dir,
         )
-        _render_verification_table(ver, title=f"Post-Submit Verification ({dataset}/{mode})")
-        return 0 if ver.passed else 1
-    return submit_res.exit_code
+        submit_payload["verification"] = ver.model_dump(mode="json")
+        if output_format != "json":
+            _render_verification_table(ver, title=f"Post-Submit Verification ({dataset}/{mode})")
+        return (0 if ver.passed else 1), submit_payload
+    return submit_res.exit_code, submit_payload
 
 
 def _run_local_teacher(
@@ -443,6 +461,7 @@ def _run_local_teacher(
     trainer: TeacherTrainerName,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None,
     synthetic: bool,
     strict_full: bool,
     force: bool,
@@ -460,7 +479,8 @@ def _run_local_teacher(
     embeddings_dir: Path | None,
     normalized_dir: Path | None,
     teacher_dir: Path | None,
-) -> int:
+    output_format: Literal["text", "json"] = "text",
+) -> tuple[int, dict[str, Any]]:
     if reported_profile is not None and not _SAFE_ID_RE.fullmatch(reported_profile):
         msg = f"Invalid --reported-profile value {reported_profile!r}"
         raise TeacherError(msg)
@@ -472,6 +492,7 @@ def _run_local_teacher(
         trainer=trainer,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
         synthetic=synthetic,
         strict_full=strict_full,
         force=force,
@@ -491,12 +512,17 @@ def _run_local_teacher(
         bundle_dvc_targets=validated_dvc_targets,
     )
     if dry_run:
-        _render_dry_run_plan(plan_teacher_dry_run(req))
-        return 0
+        plan = plan_teacher_dry_run(req)
+        plan_payload = plan.model_dump(mode="json")
+        if output_format != "json":
+            _render_dry_run_plan(plan)
+        return 0, plan_payload
 
     report = run_teacher_pipeline(req)
-    _render_audit_leaderboard(report, title=f"Teacher Training Summary ({dataset} / {mode})")
-    return 0 if report.passed else 1
+    report_payload = report.model_dump(mode="json")
+    if output_format != "json":
+        _render_audit_leaderboard(report, title=f"Teacher Training Summary ({dataset} / {mode})")
+    return (0 if report.passed else 1), report_payload
 
 
 def _train_single_mode(
@@ -516,6 +542,7 @@ def _train_single_mode(
     no_auto_disconnect: bool,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None,
     synthetic: bool,
     strict_full: bool,
     force: bool,
@@ -534,7 +561,8 @@ def _train_single_mode(
     teacher_dir: Path | None,
     config_dir: Path | None,
     override: list[str] | None,
-) -> int:
+    output_format: Literal["text", "json"] = "text",
+) -> tuple[int, dict[str, Any]]:
     cfg, _, _ = _load_teacher_config(
         dataset=dataset,
         mode=mode,
@@ -570,6 +598,7 @@ def _train_single_mode(
             no_auto_disconnect=no_auto_disconnect,
             eeg_encoder=eeg_encoder,
             ppg_encoder=ppg_encoder,
+            eda_encoder=eda_encoder,
             synthetic=synthetic,
             strict_full=strict_full,
             force=force,
@@ -584,6 +613,7 @@ def _train_single_mode(
             normalized_dir=normalized_dir,
             teacher_dir=teacher_dir,
             override=override,
+            output_format=output_format,
         )
 
     return _run_local_teacher(
@@ -593,6 +623,7 @@ def _train_single_mode(
         trainer=trainer,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
         synthetic=synthetic,
         strict_full=strict_full,
         force=force,
@@ -610,6 +641,7 @@ def _train_single_mode(
         embeddings_dir=embeddings_dir,
         normalized_dir=normalized_dir,
         teacher_dir=teacher_dir,
+        output_format=output_format,
     )
 
 
@@ -640,6 +672,7 @@ def _verify_single_mode(
     mode: TeacherMode,
     eeg_encoder: EncoderName,
     ppg_encoder: EncoderName,
+    eda_encoder: EncoderName | None,
     synthetic: bool,
     strict_full: bool,
     skip_dvc: bool,
@@ -664,6 +697,7 @@ def _verify_single_mode(
         dataset=dataset,
         eeg_encoder=eeg_encoder,
         ppg_encoder=ppg_encoder,
+        eda_encoder=eda_encoder,
         synthetic=synthetic,
         strict_full=strict_full,
         check_dvc=not skip_dvc,
@@ -681,7 +715,7 @@ def teacher_train_cmd(
     dataset: Annotated[str, typer.Argument(help="Dataset identifier (e.g., deap).")],
     mode: Annotated[
         CliTeacherMode,
-        typer.Option("--mode", help="Teacher mode: multimodal, eeg_only, or all."),
+        typer.Option("--mode", help="Teacher mode: multimodal, eeg_only, full_multimodal, or all."),
     ] = "multimodal",
     trainer: Annotated[
         TeacherTrainerName,
@@ -737,6 +771,16 @@ def teacher_train_cmd(
         EncoderName,
         typer.Option("--ppg-encoder", help="Upstream PPG foundation encoder (normwear2|mock)."),
     ] = "normwear2",
+    eda_encoder: Annotated[
+        EncoderName | None,
+        typer.Option(
+            "--eda-encoder",
+            help=(
+                "Upstream EDA foundation encoder (edamame|mock); "
+                "enables full_multimodal on --mode all."
+            ),
+        ),
+    ] = None,
     synthetic: Annotated[
         bool,
         typer.Option("--synthetic", help="Train on isolated synthetic dataset artifacts."),
@@ -809,8 +853,12 @@ def teacher_train_cmd(
         list[str] | None,
         typer.Option("--bundle-dvc-target", hidden=True),
     ] = None,
+    output_format: Annotated[
+        Literal["text", "json"],
+        typer.Option("--format", help="Output format: text or json."),
+    ] = "text",
 ) -> None:
-    """Train and verify the Multimodal and/or EEG-Only Teacher across P1-S04 splits."""
+    """Train and verify the Multimodal, Full-Multimodal, and/or EEG-Only Teacher."""
     try:
         if mode == "all":
             _validate_mode_all_flags(
@@ -819,13 +867,22 @@ def teacher_train_cmd(
                 export_notebook=export_notebook,
                 emit_bundle=emit_bundle,
             )
-            modes_to_run: tuple[TeacherMode, ...] = TEACHER_MODES
+            modes_to_run: tuple[TeacherMode, ...] = (
+                ALL_TEACHER_MODES if eda_encoder is not None else R1_2_TEACHER_MODES
+            )
         else:
             modes_to_run = (mode,)
 
+        resolved_eda_enc: EncoderName | None = (
+            eda_encoder
+            if eda_encoder is not None
+            else ("edamame" if "full_multimodal" in modes_to_run else None)
+        )
+
         exit_code = 0
+        payloads: list[dict[str, Any]] = []
         for single_mode in modes_to_run:
-            code = _train_single_mode(
+            code, payload = _train_single_mode(
                 dataset=dataset,
                 mode=single_mode,
                 trainer=trainer,
@@ -841,6 +898,7 @@ def teacher_train_cmd(
                 no_auto_disconnect=no_auto_disconnect,
                 eeg_encoder=eeg_encoder,
                 ppg_encoder=ppg_encoder,
+                eda_encoder=resolved_eda_enc,
                 synthetic=synthetic,
                 strict_full=strict_full,
                 force=force,
@@ -859,14 +917,24 @@ def teacher_train_cmd(
                 teacher_dir=teacher_dir,
                 config_dir=config_dir,
                 override=override,
+                output_format=output_format,
             )
+            payloads.append(payload)
             if code != 0:
                 exit_code = code
+        if output_format == "json":
+            json_out: dict[str, Any] | list[dict[str, Any]] = (
+                payloads if mode == "all" else payloads[0]
+            )
+            typer.echo(json.dumps(json_out, indent=2, sort_keys=True))
         raise typer.Exit(code=exit_code)
     except typer.Exit:
         raise
     except SamavError as exc:
-        _console.print(f"[red]ERROR:[/red] {exc}")
+        if output_format == "json":
+            typer.echo(json.dumps({"passed": False, "errors": [str(exc)]}, indent=2))
+        else:
+            _console.print(f"[red]ERROR:[/red] {exc}")
         raise typer.Exit(code=1) from None
 
 
@@ -875,7 +943,7 @@ def teacher_verify_cmd(
     dataset: Annotated[str, typer.Argument(help="Dataset identifier (e.g., deap).")],
     mode: Annotated[
         CliTeacherMode,
-        typer.Option("--mode", help="Teacher mode: multimodal, eeg_only, or all."),
+        typer.Option("--mode", help="Teacher mode: multimodal, eeg_only, full_multimodal, or all."),
     ] = "multimodal",
     eeg_encoder: Annotated[
         EncoderName,
@@ -885,6 +953,13 @@ def teacher_verify_cmd(
         EncoderName,
         typer.Option("--ppg-encoder", help="Upstream PPG encoder (normwear2|mock)."),
     ] = "normwear2",
+    eda_encoder: Annotated[
+        EncoderName | None,
+        typer.Option(
+            "--eda-encoder",
+            help="Upstream EDA encoder (edamame|mock); enables full_multimodal on --mode all.",
+        ),
+    ] = None,
     synthetic: Annotated[
         bool,
         typer.Option("--synthetic", help="Verify isolated synthetic teacher outputs."),
@@ -938,12 +1013,21 @@ def teacher_verify_cmd(
     try:
         if mode == "all":
             _validate_mode_all_flags(teacher_dir=teacher_dir, override=override)
+            modes_to_verify: tuple[TeacherMode, ...] = (
+                ALL_TEACHER_MODES if eda_encoder is not None else R1_2_TEACHER_MODES
+            )
+            resolved_eda_v: EncoderName | None = (
+                eda_encoder
+                if eda_encoder is not None
+                else ("edamame" if "full_multimodal" in modes_to_verify else None)
+            )
             results: dict[TeacherMode, TeacherVerificationResult] = {
                 single_mode: _verify_single_mode(
                     dataset=dataset,
                     mode=single_mode,
                     eeg_encoder=eeg_encoder,
                     ppg_encoder=ppg_encoder,
+                    eda_encoder=resolved_eda_v,
                     synthetic=synthetic,
                     strict_full=strict_full,
                     skip_dvc=skip_dvc,
@@ -956,7 +1040,7 @@ def teacher_verify_cmd(
                     config_dir=config_dir,
                     override=override,
                 )
-                for single_mode in TEACHER_MODES
+                for single_mode in modes_to_verify
             }
             envelope = MultiModeTeacherVerificationResult(
                 passed=all(r.passed for r in results.values()),
@@ -973,11 +1057,17 @@ def teacher_verify_cmd(
                     )
             raise typer.Exit(code=0 if envelope.passed else 1)
 
+        resolved_eda_single: EncoderName | None = (
+            eda_encoder
+            if eda_encoder is not None
+            else ("edamame" if mode == "full_multimodal" else None)
+        )
         res = _verify_single_mode(
             dataset=dataset,
             mode=mode,
             eeg_encoder=eeg_encoder,
             ppg_encoder=ppg_encoder,
+            eda_encoder=resolved_eda_single,
             synthetic=synthetic,
             strict_full=strict_full,
             skip_dvc=skip_dvc,

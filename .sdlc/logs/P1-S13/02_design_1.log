@@ -1,0 +1,14 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design P1-S13"
+
+--- OUTPUT ---
+Design specification completed for **P1-S13: Frozen EDA Foundation Model Integration**:
+
+- Created [TS-P1-S13.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S13.md) covering:
+  - **Verified External Contracts & Provenance:** Confirmed `PCC-Lab-USI/UME-eda-foundation-model` @ commit `6ee5a174525487ef8824b35d250f93bd923c74b2` (`config.json` and exact `366`-tensor `model.safetensors` layout across `stem_conv`, `16` `MBConv1D` blocks, `head_conv`, and `embedding`), DEAP canonical `"EDA"` channel config, MLflow param headroom (`290 / 384`), and 3-modality `TeacherFusionNet` param count (`239,746 <= 1,000,000`).
+  - **Data Contracts & EDA Physics:** 12 bounded `EmbeddingsConfig` fields (`allow_inf_nan=False`), backward-compatible `flatline_*` fields on `ShardCheckpointMeta` / `EmbeddingAuditReport` with shard-resume & read-only verifier parity, `modality="eda"` hash isolation, config-driven DEAP Geneva `s01–s22` polarity negation (real only), amplitude-preserving `0.05 Hz` Butterworth SOS `(mixed, phasic, tonic)` split with `< 20 s` short-baseline fallback, audited pure-PyTorch `_edamame_backbone.py` + `eda_edamame.py`, and flatline-safe pure-NumPy `eda_mock.py`.
+  - **Zero-Edit Reuse & Integration:** Thin `eda_pipeline.py` facade, zero edits to `src/samav/normalization/` and `src/samav/eval/`, `full_multimodal` Teacher mode with multi-uncentered-modality (`ppg` + `eda`) `$SAMAV_COLAB_CACHE_RO` fallback and dual `normalized` + `embeddings` remote staging, CLI `--format text|json` parity across `embed`/`norm`/`teacher`, Page 11 (`11_eda_integration.py` + `eda_helpers.py`) with Pages 8/9 selector parity, 4 disjoint `dvc.yaml` stages, AST/subprocess boundary updates, and offline CI tests.
+- Updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) setting `P1-S13` status to `Design Completed` (`2026-12-29`).
+
+Next step: run `/feature design-review P1-S13` (or proceed directly to `/feature build P1-S13`).
+
+STATUS: EXIT 0 (241.9s)

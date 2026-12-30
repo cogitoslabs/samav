@@ -126,6 +126,27 @@ jobs:
           uv run samav eval run deap --synthetic --skip-cloud --skip-dvc -o eval=fast_ci
           uv run samav eval verify deap --synthetic --skip-dvc -o eval=fast_ci
 
+      - name: Run synthetic EDA embedding, norm, full-multimodal teacher & lift eval smoke checks
+        run: |
+          uv run samav embed eda deap --encoder mock --synthetic --backend local --skip-cloud --skip-dvc
+          uv run samav embed verify deap --modality eda --encoder mock --synthetic --skip-dvc
+          SMOKE_TMP_DIR="$(mktemp -d)"
+          uv run samav embed eda deap --encoder edamame --backend colab --dry-run --data-dir "${SMOKE_TMP_DIR}" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav embed eda deap --encoder edamame --backend colab --export-notebook --dry-run --data-dir "${SMOKE_TMP_DIR}" --out-dir "${SMOKE_TMP_DIR}/nb" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav embed eda deap --encoder edamame --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          rm -rf "${SMOKE_TMP_DIR}"
+          uv run samav norm run deap --modality eda --eda-encoder mock --synthetic --skip-cloud --skip-dvc
+          uv run samav norm verify deap --modality eda --eda-encoder mock --synthetic --skip-dvc
+          uv run samav teacher train deap --mode full_multimodal --trainer mock --eeg-encoder mock --ppg-encoder mock --eda-encoder mock --synthetic --backend local --skip-cloud --skip-dvc
+          uv run samav teacher verify deap --mode full_multimodal --eeg-encoder mock --ppg-encoder mock --eda-encoder mock --synthetic --skip-dvc
+          SMOKE_TMP_DIR="$(mktemp -d)"
+          uv run samav teacher train deap --mode full_multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend colab --dry-run --data-dir "${SMOKE_TMP_DIR}" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav teacher train deap --mode full_multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend colab --export-notebook --dry-run --data-dir "${SMOKE_TMP_DIR}" --out-dir "${SMOKE_TMP_DIR}/nb" -o compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache
+          uv run samav teacher train deap --mode full_multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend aws_spot --dry-run --data-dir "${SMOKE_TMP_DIR}"
+          rm -rf "${SMOKE_TMP_DIR}"
+          uv run samav eval run deap --candidate-mode full_multimodal --synthetic --skip-cloud --skip-dvc -o eval.n_bootstrap=200
+          uv run samav eval verify deap --candidate-mode full_multimodal --synthetic --skip-dvc -o eval.n_bootstrap=200
+
   terraform-validate:
     runs-on: ubuntu-latest
     timeout-minutes: 10

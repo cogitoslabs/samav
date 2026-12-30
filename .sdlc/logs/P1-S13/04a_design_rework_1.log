@@ -1,0 +1,17 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions -p "/feature design-rework P1-S13"
+
+--- OUTPUT ---
+Design rework for **P1-S13** is complete. All 9 review comments (`D-1`–`D-9`) in [P1-S13.md](file:///E:/dev/samav/.sdlc/design_review/P1-S13.md) were accepted and addressed in [TS-P1-S13.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S13.md), and [changes.md](file:///E:/dev/samav/.guidelines/changes.md) was updated to `Design Updated` (`2026-12-29`).
+
+### Summary of Changes
+- **D-1 (Lift vs. integrity gate):** Clarified in Decision D-6 and §8.1 that `report.passed == True` (`len(errors) == 0`) checks 4-gate artifact/recomputation integrity (162/126 row counts, schema, SHA-256, canonical sort, `eval verify` parity), while scientific lift `report.gate1_overall_passed` is **not** asserted in CI or synthetic mock-encoder tests (`--fail-on-gate` defaults to `False`).
+- **D-2 (Mandatory UME parity gate):** Upgraded the upstream UME numerical parity check (§2) to a mandatory build gate (`max_abs_diff <= 1e-5` on fixed seeded `(2, 3, 240)` input with real weights), committing `tests/fixtures/edamame_golden_output.json` for `torch`-gated verification, and clarified §5.3's stride/residual schedule as the baseline hypothesis to be confirmed by that gate.
+- **D-3 & D-4 (Flatline compatibility & baseline bound):** Added `flatline_counted: bool = False` to `ShardCheckpointMeta` (§4.2) so `modality == "eda"` recomputes legacy shards without altering `encoder_config_hash`, while `eeg`/`ppg` legacy shards remain cache-valid with a warning. Scoped flatline ratio errors in `verifier.py` (§5.1) to `modality == "eda"` only, bounding **both** `flatline_ratio` and `flatline_baseline_ratio` against `max_flatline_ratio`, with legacy-meta and baseline-threshold regression tests (§8.1).
+- **D-5 (Tonic filter edge behavior):** Documented the 120-sample `sosfiltfilt` edge limitation in §5.2, tied UME preprocessing alignment to the mandatory parity gate, and added a ramp/step edge-error unit test in §8.1.
+- **D-6 (Geneva polarity auditability):** Added `scripts/audit_deap_eda_polarity.py` (`--dry-run`, `--format json`) to §3.1, §5.1, and §8.1 to empirically report per-subject SCR/derivative polarity signs on DEAP.
+- **D-7 & D-8 (Encoder invariants & weight provenance):** Specified exact cross-field equalities in §4.1 (`model_stem_channels == model_embed_dim`, odd `model_kernel_size`, `model_depth`, `model_head_channels`, `embedding_dim`), added `weights_sha256` (`291 <= MAX_RUN_PARAMS`), and added `expected_edamame_encoder_specs(cfg)` for key/shape/dtype verification alongside SHA-256 checking in `EdamameEncoder.load_weights()`.
+- **D-9 (`dvc.yaml` dependencies):** Explicitly specified `deps` for all 4 new stages in §6.4, including `eval_deap_r1_3` depending on `full_multimodal`, `multimodal`, and `eeg_only` teacher outputs (mirroring `eval_deap_r1_2`).
+
+Ready for `/feature design-rework-verify P1-S13`.
+
+STATUS: EXIT 0 (152.1s)

@@ -1,0 +1,25 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-rework-verify P1-S13"
+
+--- OUTPUT ---
+Verified all 10 doc review items for **P1-S13** against commit `59450f2` ([Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md)) and live source files (`git diff docs/Doc-P1-S13.md` was empty because the rework fixes were already committed in `59450f2`), and updated [P1-S13.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S13.md) with all `DOC-*` columns and IDs preserved.
+
+| ID | Verification | Status |
+| :--- | :--- | :--- |
+| `DOC-1` | `cur_ctx` tuple (`dataset`, `synthetic`, `step_scope`, `eda_encoder`, `backend`), `eda_int_dry_run` reset on any `cur_ctx` change, and non-`cur_ctx` behavior for EEG/PPG/Trainer match [11_eda_integration.py](file:///E:/dev/samav/src/samav/ui/pages/11_eda_integration.py#L143-L150). | `closed` |
+| `DOC-2` | `SAMAV_SKIP_CLOUD`, `SAMAV_BUNDLE_ID`, `SAMAV_COLAB_CACHE_RO`, and `HF_TOKEN` (Colab CLI block vs. `--export-notebook` `userdata.get("HF_TOKEN")`) match [colab.py](file:///E:/dev/samav/src/samav/compute/colab.py#L381-L384), [aws_spot.py](file:///E:/dev/samav/src/samav/compute/aws_spot.py#L304-L373), [eeg_pipeline.py](file:///E:/dev/samav/src/samav/embeddings/eeg_pipeline.py#L133-L141), [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py#L210-L221), [job_spec.py](file:///E:/dev/samav/src/samav/embeddings/job_spec.py#L60-L66), and [colab_notebook.py](file:///E:/dev/samav/src/samav/compute/colab_notebook.py#L269-L276). | `closed` |
+| `DOC-3` | Missing-extras troubleshooting row now specifies installing `--extra gpu` (preserving other groups) and running `uv run --frozen --extra gpu samav embed eda ...`. | `closed` |
+| `DOC-4` | Workflows 3 (Options A & B) and 5 now include PowerShell 5.1 (`` ` `` continuations + `$LASTEXITCODE` checks) alongside bash blocks. | `closed` |
+| `DOC-5` | `--format json` error-envelope note matches `SamavError` handling in [embed.py](file:///E:/dev/samav/src/samav/cli/embed.py#L519-L524), [norm.py](file:///E:/dev/samav/src/samav/cli/norm.py#L507-L510), [norm.py](file:///E:/dev/samav/src/samav/cli/norm.py#L638-L640), [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L933-L936), [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L1090-L1092), and [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py#L540-L614); `eval run`/`eval verify` rows and CLI-Only Flags list now include `--strict-full`, `--force` (`eval`), `--baselines-dir`, `--teacher-root`, `--eval-dir`, etc. | `closed` |
+| `DOC-6` | Marginal EDA lift KPI cards are documented as fixed to `checkpoint_type="vk"` and `reference_model="multimodal_teacher"`, matching [11_eda_integration.py](file:///E:/dev/samav/src/samav/ui/pages/11_eda_integration.py#L538-L544). | `closed` |
+| `DOC-7` | Exact `2099.52s` timing removed from [Doc-P1-S13.md](file:///E:/dev/samav/docs/Doc-P1-S13.md) and generalized to `~35 min (varies by host CPU/cache; see test report for run timing)`. | `closed` |
+| `DOC-8` | `docs/Doc-P1-S13.md` added under **Docs, Specs, Logs & Project Tracking** in Changed Files. | `closed` |
+| `DOC-9` | Page 09 note clarifies `build_comparison_rows` excludes `full_multimodal`, matching [09_teacher_training.py](file:///E:/dev/samav/src/samav/ui/pages/09_teacher_training.py#L401-L407). | `closed` |
+| `DOC-10` | `colab_gdrive:` placeholder / `--output-mode download` note, `--eda-encoder` default (`edamame`) for `norm run` and `teacher train` (matching [norm.py](file:///E:/dev/samav/src/samav/cli/norm.py#L105-L106) and [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py#L879-L880)), and `audit_deap_eda_polarity.py` stderr/`ValueError` behavior (matching [audit_deap_eda_polarity.py](file:///E:/dev/samav/scripts/audit_deap_eda_polarity.py#L20-L128)) are all accurately documented. | `closed` |
+
+**Counts:** `10 closed` / `0 open`
+
+Docs verified — ready to complete
+
+*(Minor non-blocking note: `.sdlc/doc_review/P1-S13.md` itself is not listed alongside the other `.sdlc/*` files in `Changed Files` because it was created during `doc-review` after `DOC-8` was filed, and the `Final Verdict` footer in `.sdlc/doc_review/P1-S13.md` was left untouched to keep the rework-verify edit minimal.)*
+
+STATUS: EXIT 0 (59.3s)

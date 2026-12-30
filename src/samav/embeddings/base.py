@@ -97,7 +97,28 @@ class PPGEncoder(Protocol):
     ) -> NDArray[np.float32]: ...
 
 
-SignalEncoder = EEGEncoder | PPGEncoder
+class EDAEncoder(Protocol):
+    """Thin NumPy-boundary protocol implemented by EDAMAME/UME and Mock EDA encoders."""
+
+    def metadata(self) -> EncoderMetadata: ...
+
+    def load_weights(self) -> None: ...
+
+    def preprocess(
+        self,
+        eda_signals: NDArray[np.float32],
+        sample_rate_hz: int,
+        channel_names: tuple[str, ...],
+    ) -> NDArray[np.float32]: ...
+
+    def encode_batch(
+        self,
+        preprocessed_batch: NDArray[np.float32],
+        channel_names: tuple[str, ...],
+    ) -> NDArray[np.float32]: ...
+
+
+SignalEncoder = EEGEncoder | PPGEncoder | EDAEncoder
 
 
 class ShardCheckpointMeta(BaseModel):
@@ -114,6 +135,9 @@ class ShardCheckpointMeta(BaseModel):
     embedding_dim: int = Field(ge=1)
     window_count: int = Field(ge=1)
     baseline_count: int = Field(ge=1)
+    flatline_window_count: int = Field(default=0, ge=0)
+    flatline_baseline_count: int = Field(default=0, ge=0)
+    flatline_counted: bool = Field(default=False)
     generated_at_utc: str = Field(min_length=1, max_length=64)
 
 
@@ -165,6 +189,10 @@ class EmbeddingAuditReport(BaseModel):
     actual_baselines: int = Field(ge=0)
     window_nan_inf_count: int = Field(ge=0)
     baseline_nan_inf_count: int = Field(ge=0)
+    flatline_window_count: int = Field(default=0, ge=0)
+    flatline_baseline_count: int = Field(default=0, ge=0)
+    flatline_ratio: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    flatline_baseline_ratio: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
     window_median_dim_std: float = Field(ge=0.0)
     baseline_median_dim_std: float = Field(ge=0.0)
     min_median_dim_std: float = Field(gt=0.0)
@@ -256,6 +284,25 @@ def compute_encoder_config_hash(cfg: EmbeddingsConfig) -> str:
     ):
         if val is not None:
             payload[key] = val
+    if cfg.modality == "eda":
+        # Append EDA/UME fields only for modality='eda' so P1-S08/P1-S09 hashes stay bit-identical.
+        payload["eda_deap_invert_geneva_resistance"] = cfg.eda_deap_invert_geneva_resistance
+        payload["eda_deap_geneva_max_subject_idx"] = cfg.eda_deap_geneva_max_subject_idx
+        eda_extra: tuple[tuple[str, str | int | float | bool | None], ...] = (
+            ("model_in_channels", cfg.model_in_channels),
+            ("model_stem_channels", cfg.model_stem_channels),
+            ("model_head_channels", cfg.model_head_channels),
+            ("model_kernel_size", cfg.model_kernel_size),
+            ("model_stride", cfg.model_stride),
+            ("model_expand_ratio", cfg.model_expand_ratio),
+            ("model_se_ratio", cfg.model_se_ratio),
+            ("model_dropout", cfg.model_dropout),
+            ("eda_tonic_cutoff_hz", cfg.eda_tonic_cutoff_hz),
+            ("weights_sha256", cfg.weights_sha256),
+        )
+        for key, eda_val in eda_extra:
+            if eda_val is not None:
+                payload[key] = eda_val
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -315,11 +362,30 @@ def create_ppg_encoder(cfg: EmbeddingsConfig) -> PPGEncoder:
     raise EmbeddingError(msg)
 
 
+def create_eda_encoder(cfg: EmbeddingsConfig) -> EDAEncoder:
+    """Instantiate the configured EDA encoder, lazily importing GPU adapters only on demand."""
+    if cfg.modality != "eda":
+        msg = f"create_eda_encoder requires modality='eda', got {cfg.modality!r}"
+        raise EmbeddingError(msg)
+    if cfg.encoder_name == "mock":
+        from samav.embeddings.eda_mock import MockEDAEncoder
+
+        return MockEDAEncoder(cfg)
+    if cfg.encoder_name == "edamame":
+        from samav.embeddings.eda_edamame import EdamameEncoder
+
+        return EdamameEncoder(cfg)
+    msg = f"Unsupported EDA encoder_name: {cfg.encoder_name!r}"
+    raise EmbeddingError(msg)
+
+
 def create_encoder(cfg: EmbeddingsConfig) -> SignalEncoder:
     """Instantiate the configured foundation encoder for cfg.modality."""
     if cfg.modality == "eeg":
         return create_eeg_encoder(cfg)
     if cfg.modality == "ppg":
         return create_ppg_encoder(cfg)
+    if cfg.modality == "eda":
+        return create_eda_encoder(cfg)
     msg = f"Unsupported embedding modality: {cfg.modality!r}"
     raise EmbeddingError(msg)

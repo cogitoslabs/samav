@@ -172,6 +172,141 @@ def bandpass_sos_batch(
     return out
 
 
+def decompose_eda_tonic_phasic(
+    z: NDArray[np.float32],
+    *,
+    sample_rate_hz: int,
+    tonic_cutoff_hz: float,
+    order: int = 2,
+) -> NDArray[np.float32]:
+    """Decompose (B, 1, T) EDA into UME's 3-channel (mixed, phasic, tonic) float32 array.
+
+    For segments shorter than one full low-pass period (ceil(sr / cutoff), e.g., 3 s baselines
+    at 4 Hz), uses the segment mean as the tonic baseline to avoid sub-cycle IIR ringing.
+    """
+    if sample_rate_hz <= 0:
+        msg = f"sample_rate_hz must be positive, got {sample_rate_hz}"
+        raise EmbeddingError(msg)
+    nyquist_hz = 0.5 * float(sample_rate_hz)
+    if not (0.0 < tonic_cutoff_hz < nyquist_hz):
+        msg = (
+            f"Invalid tonic_cutoff_hz={tonic_cutoff_hz} for "
+            f"sample_rate_hz={sample_rate_hz} (Nyquist={nyquist_hz} Hz)"
+        )
+        raise EmbeddingError(msg)
+    if order < 1:
+        msg = f"Filter order must be >= 1, got {order}"
+        raise EmbeddingError(msg)
+    if z.ndim != 3 or z.shape[1] != 1 or not np.all(np.isfinite(z)):
+        msg = f"decompose_eda_tonic_phasic requires finite 3D input (B, 1, T), got {z.shape}"
+        raise EmbeddingError(msg)
+
+    z64 = z.astype(np.float64, copy=False)
+    n_samples = int(z64.shape[-1])
+    min_filter_samples = math.ceil(float(sample_rate_hz) / tonic_cutoff_hz)
+
+    if n_samples >= min_filter_samples:
+        from scipy.signal import butter, sosfiltfilt
+
+        sos = butter(
+            order,
+            tonic_cutoff_hz,
+            btype="lowpass",
+            fs=float(sample_rate_hz),
+            output="sos",
+        )
+        default_padlen = 3 * (2 * int(sos.shape[0]) + 1)
+        padlen = min(default_padlen, n_samples - 2) if n_samples <= default_padlen else None
+        tonic64 = sosfiltfilt(sos, z64, axis=-1, padlen=padlen)
+    else:
+        tonic64 = np.broadcast_to(np.mean(z64, axis=-1, keepdims=True), z64.shape)
+
+    phasic64 = z64 - tonic64
+    out = np.ascontiguousarray(
+        np.concatenate(
+            (z64, phasic64, tonic64),
+            axis=1,
+        ),
+        dtype=np.float32,
+    )
+    if not np.all(np.isfinite(out)):
+        msg = "decompose_eda_tonic_phasic produced non-finite values"
+        raise EmbeddingError(msg)
+    return out
+
+
+def _add_bn_specs(
+    specs: dict[str, tuple[tuple[int, ...], str]],
+    prefix: str,
+    channels: int,
+) -> None:
+    specs[f"{prefix}.weight"] = ((channels,), "float32")
+    specs[f"{prefix}.bias"] = ((channels,), "float32")
+    specs[f"{prefix}.running_mean"] = ((channels,), "float32")
+    specs[f"{prefix}.running_var"] = ((channels,), "float32")
+    specs[f"{prefix}.num_batches_tracked"] = ((), "int64")
+
+
+def expected_edamame_encoder_specs(
+    cfg: EmbeddingsConfig,
+) -> dict[str, tuple[tuple[int, ...], str]]:
+    """Compute exact expected {key: (shape, dtype_name)} inventory for UME safetensors."""
+    if (
+        cfg.model_in_channels is None
+        or cfg.model_stem_channels is None
+        or cfg.model_embed_dim is None
+        or cfg.model_depth is None
+        or cfg.model_head_channels is None
+        or cfg.model_kernel_size is None
+        or cfg.model_expand_ratio is None
+        or cfg.model_se_ratio is None
+    ):
+        msg = "expected_edamame_encoder_specs requires all UME architecture fields in config"
+        raise EmbeddingError(msg)
+
+    in_ch = cfg.model_in_channels
+    stem_ch = cfg.model_stem_channels
+    emb_ch = cfg.model_embed_dim
+    depth = cfg.model_depth
+    head_ch = cfg.model_head_channels
+    k = cfg.model_kernel_size
+    expand_ratio = cfg.model_expand_ratio
+    se_ratio = cfg.model_se_ratio
+
+    specs: dict[str, tuple[tuple[int, ...], str]] = {}
+    specs["stem_conv.weight"] = ((stem_ch, in_ch, k), "float32")
+    _add_bn_specs(specs, "stem_bn", stem_ch)
+
+    current_ch = stem_ch
+    for idx in range(depth):
+        out_ch = emb_ch if idx == 0 else current_ch
+        hidden_dim = int(current_ch * expand_ratio)
+        se_ch = max(1, int(current_ch * se_ratio))
+        p = f"mbconv_blocks.{idx}"
+        specs[f"{p}.expand_conv.weight"] = ((hidden_dim, current_ch, 1), "float32")
+        _add_bn_specs(specs, f"{p}.expand_bn", hidden_dim)
+        specs[f"{p}.depthwise_conv.weight"] = ((hidden_dim, 1, k), "float32")
+        _add_bn_specs(specs, f"{p}.depthwise_bn", hidden_dim)
+        specs[f"{p}.se_conv1.weight"] = ((se_ch, hidden_dim, 1), "float32")
+        specs[f"{p}.se_conv1.bias"] = ((se_ch,), "float32")
+        specs[f"{p}.se_conv2.weight"] = ((hidden_dim, se_ch, 1), "float32")
+        specs[f"{p}.se_conv2.bias"] = ((hidden_dim,), "float32")
+        specs[f"{p}.project_conv.weight"] = ((out_ch, hidden_dim, 1), "float32")
+        _add_bn_specs(specs, f"{p}.project_bn", out_ch)
+        current_ch = out_ch
+
+    specs["head_conv.weight"] = ((head_ch, current_ch, 1), "float32")
+    _add_bn_specs(specs, "head_bn", head_ch)
+    specs["embedding.weight"] = ((cfg.embedding_dim, head_ch), "float32")
+    specs["embedding.bias"] = ((cfg.embedding_dim,), "float32")
+    return specs
+
+
+def expected_edamame_encoder_keys(cfg: EmbeddingsConfig) -> frozenset[str]:
+    """Compute the exact expected encoder state-dict key set for a UME/EDAMAME config."""
+    return frozenset(expected_edamame_encoder_specs(cfg).keys())
+
+
 def expected_normwear2_encoder_keys(cfg: EmbeddingsConfig) -> frozenset[str]:
     """Compute the exact expected encoder state-dict key set for a NormWear-2 config."""
     if cfg.model_depth is None or cfg.model_fuse_freq is None or cfg.model_trainable_pe is None:
@@ -230,11 +365,35 @@ def load_safetensors_backbone(
     encoder_name: str,
     allowed_unexpected_keys: frozenset[str] = frozenset(),
     allowed_unexpected_prefixes: tuple[str, ...] = (),
+    expected_specs: dict[str, tuple[tuple[int, ...], str]] | None = None,
 ) -> None:
-    """Load safetensors weights while rejecting any missing/unexpected non-head backbone key."""
+    """Load safetensors weights while rejecting any missing/unexpected/mismatched backbone key."""
     from safetensors.torch import load_file
 
     state_dict = load_file(weights_path, device="cpu")
+    if expected_specs is not None:
+        actual_keys = set(state_dict.keys())
+        expected_keys = set(expected_specs.keys())
+        missing_exp = sorted(expected_keys - actual_keys)
+        extra_exp = sorted(actual_keys - expected_keys)
+        if missing_exp or extra_exp:
+            msg = (
+                f"{encoder_name} checkpoint key inventory mismatch: "
+                f"missing={missing_exp[:16]}, unexpected={extra_exp[:16]}"
+            )
+            raise EmbeddingError(msg)
+        for key, (exp_shape, exp_dtype_name) in expected_specs.items():
+            tensor = state_dict[key]
+            actual_shape = tuple(int(d) for d in tensor.shape)
+            actual_dtype = str(tensor.dtype).replace("torch.", "")
+            if actual_shape != exp_shape or actual_dtype != exp_dtype_name:
+                msg = (
+                    f"{encoder_name} checkpoint tensor {key!r} mismatch: "
+                    f"got shape={actual_shape}, dtype={actual_dtype}; "
+                    f"expected shape={exp_shape}, dtype={exp_dtype_name}"
+                )
+                raise EmbeddingError(msg)
+
     incompatible = model.load_state_dict(state_dict, strict=False)
     missing_backbone = [
         key for key in incompatible.missing_keys if not key.startswith(ALLOWED_HEAD_PREFIXES)

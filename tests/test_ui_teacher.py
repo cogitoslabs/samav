@@ -350,8 +350,13 @@ def test_page_09_populated_and_missing_torch_warning(
     assert "teacher_mode" in at.session_state
     assert "teacher_backend" in at.session_state
     # Selecting a different encoder warns that the loaded artifact came from mock
+    # and clears any stale banner/error from the previous context.
+    at.session_state["teacher_last_banner"] = "stale banner"
+    at.session_state["teacher_last_error"] = "stale error"
     at.selectbox(key="teacher_eeg_encoder").set_value("reve").run()
     assert not at.exception
+    assert at.session_state["teacher_last_banner"] is None
+    assert at.session_state["teacher_last_error"] is None
     assert any("eeg: loaded `mock`, selected `reve`" in w.value for w in at.warning)
     # Trigger torch trainer on lean CPU env without torch installed -> clean warning, no exception
     monkeypatch.setattr("samav.ui.teacher_helpers.load_optional_torch", lambda: None)

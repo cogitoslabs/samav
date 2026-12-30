@@ -35,7 +35,13 @@ SHA256_HEX_PATTERN: Final[str] = r"^[0-9a-f]{64}$"
 TEACHER_TARGETS: Final[tuple[BaselineTarget, ...]] = ("valence", "arousal", "stress")
 CHECKPOINT_TYPES: Final[tuple[CheckpointType, ...]] = ("vk", "final")
 ACTIVE_LATENT_ROLES: Final[tuple[str, ...]] = ("train", "val", "test")
-TEACHER_MODES: Final[tuple[TeacherMode, ...]] = ("multimodal", "eeg_only")
+R1_2_TEACHER_MODES: Final[tuple[TeacherMode, ...]] = ("multimodal", "eeg_only")
+ALL_TEACHER_MODES: Final[tuple[TeacherMode, ...]] = (
+    "multimodal",
+    "eeg_only",
+    "full_multimodal",
+)
+TEACHER_MODES: Final[tuple[TeacherMode, ...]] = R1_2_TEACHER_MODES
 
 
 def _is_sha256_hex(value: str) -> bool:
