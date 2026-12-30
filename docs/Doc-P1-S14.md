@@ -22,14 +22,14 @@ What it delivers:
 | **Cardiac (`"ppg"`) slot** | SAMAV's canonical cardiac modality label. DENS stores chest `ECG` at channel index `32` with `modality: "ppg"` and records `cardiac_source: "chest_ecg"` in `provenance.json`. |
 | **`stimulus_id` stem map** | Maps canonical DENS stimulus stems (`events.tsv` `label.rsplit("_", 1)[0]` matched to `beh.tsv` `stimuliName.rsplit(".", 1)[0]`) to integer IDs `1..M` in `provenance.json`. |
 | **LOSO concordance** | Leave-One-Subject-Out peer agreement columns (`audit_*`) stored in `manifest.parquet` for evaluation only (never model inputs). |
-| **Zero-Manual-Lookup** | CLI automatically resolves `(bucket, kms_key_arn, region)` from CLI flags → `SAMAV_RAW_*`/`SAMAV_AWS_REGION` env vars → `terraform -chdir=infra/bootstrap output -json`. |
+| **Zero-Manual-Lookup** | CLI automatically resolves `(bucket, kms_key_arn, region)` from CLI flags → `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, `SAMAV_AWS_REGION` env vars → `terraform -chdir=infra/bootstrap output -json`. |
 
 ### Input Mode Comparison
 
 | Mode | Flag | Dependencies | Network / AWS | Typical Use |
 | :--- | :--- | :--- | :--- | :--- |
 | **Synthetic** | `--synthetic [--subjects N]` | Core CPU only (pure NumPy + stdlib; zero `mne`/`scipy`) | None (never uploads to S3 or logs to MLflow) | CI, offline development, UI previews (`4..34` subjects, default `4`) |
-| **Local BIDS** | `--source <path>` | `--group biosignal` (`mne`, `scipy`) for real `.set`/`.fdt` | Optional S3/MLflow (bypass with `--skip-cloud`) | Pre-downloaded `ds003751` folder or DVC `canonicalize_dens` |
+| **Local BIDS** | `--source <path>` *(or default when no flag given)* | `--group biosignal` (`mne`, `scipy`) for real `.set`/`.fdt` | Optional S3/MLflow (bypass with `--skip-cloud`) | Pre-downloaded `ds003751` folder (defaults to `data/raw/dens/` if omitted) or DVC `canonicalize_dens` |
 | **OpenNeuro HTTPS** | `--fetch-openneuro` | `--group biosignal` (`mne`, `scipy`) for real `.set`/`.fdt` | Public HTTPS (`openneuro.org`, `s3.amazonaws.com`) + optional S3/MLflow | Automated snapshot download of `ds003751@1.0.6` |
 
 ---
@@ -77,9 +77,9 @@ What it delivers:
 - **PowerShell 5.1 note:** Do not use `&&` or `||`; separate commands with `;` and check `$LASTEXITCODE`.
 - **Windows symlink note:** `test_datfile_traversal_and_symlink_rejected` skips its symlink sub-check on unprivileged Windows hosts; all traversal and separator checks run everywhere.
 
-### Workflow 1: Synthetic Offline Smoke & Downstream Verification (Zero Cost, `< 5 s`)
+### Workflow 1: Synthetic Offline Smoke & Downstream Verification (Zero Cost)
 
-Lead with `--dry-run` to confirm planned counts and paths without writing files.
+Lead with `--dry-run` to confirm planned counts and paths without writing canonical artifacts. The measured `< 5 s` warm CPU target applies specifically to `samav data run dens --synthetic --subjects 4 --skip-cloud --skip-dvc` (`4.60–4.77 s` warm; `5.43 s` cold) and `verify` (`2.23–2.32 s` warm), not to the full chained downstream smoke sequence below.
 
 ```powershell
 # PowerShell 5.1
@@ -216,11 +216,11 @@ uv run samav ui --host 127.0.0.1 --port 8501
 
 Select **12 DENS Inspector** in the sidebar.
 
-- **OS / host limits:** The **Local DENS BIDS dir (workspace-confined)** input is enabled **only** when `SAMAV_UI_HOST` is loopback (`127.0.0.1`, `localhost`, or `::1`) and rejects symlinks or paths outside the repo root / `data_dir`. On non-loopback hosts, the page displays `"Local path input disabled on non-loopback host."`
+- **OS / host limits:** The **Local DENS BIDS dir (workspace-confined)** input is enabled **only** when `SAMAV_UI_HOST` is loopback (`127.0.0.1`, `localhost`, or `::1`) and rejects symlinks or paths outside the repo root / `data_dir`. On non-loopback hosts, when `Real DENS` scope is selected, the page displays `"Local path input disabled on non-loopback host."`
 - **Sidebar controls & post-switch defaults (`dens_*` keys):**
   - **Dataset Scope** (`dens_scope`): `Synthetic DENS` / `Real DENS`. Switching scope clears `dens_last_error` and `dens_last_banner`, and sets `dens_skip_cloud` to `True` for `Synthetic DENS` or `False` for `Real DENS` (preserving `dens_exclude_neutral`).
   - **Synthetic Subjects** (`dens_synth_subjects`): Slider `4..34` (default `4`), disabled on `Real DENS`.
-  - **Local DENS BIDS dir** (`dens_local_bids_dir`): Optional workspace-confined directory path (loopback + `Real DENS` only).
+  - **Local DENS BIDS dir** (`dens_local_bids_dir`): Optional workspace-confined directory path (loopback + `Real DENS` only). Leaving it blank under `Real DENS` defaults to `source_type="local_bids"` reading `data/raw/dens/` (does not fetch from OpenNeuro).
   - **Skip Cloud (S3 / MLflow)** (`dens_skip_cloud`): Defaults to `True` on `Synthetic DENS`, `False` on `Real DENS`.
   - **Run DENS Canonicalization** (`dens_run_btn`): Runs `run_dens_pipeline(...)` synchronously inside `st.status(...)` and clears `st.cache_data` on completion.
 - **Artifact states:** Missing `audit_report.json` shows `st.info` with the synthetic CLI command. Corrupt, oversized, or symlinked `audit_report.json` or `provenance.json` shows `st.error` without a `PASSED` banner.
@@ -230,7 +230,7 @@ Select **12 DENS Inspector** in the sidebar.
 - **Tabs & charts:**
   - **Label & Concordance Audit:** Non-destructive `Preview excluding neutral-band rows (non-destructive)` checkbox (`dens_exclude_neutral`), Valence–Arousal scatter (`5.0` cutoffs, `[4.5, 5.5]` shaded neutral band), 4-quadrant bar chart, and Concordant vs. Discordant table by `stimulus_id` (showing canonical `stimulus_stem` from `provenance.json` when present).
   - **Waveform Sanity Inspector:** `Subject` (`dens_subject_id`), `Stimulus ID` (`dens_stimulus_id`), and `Window Index` (`dens_window_idx`) selectors plotting `-3..0 s` resting baseline vs. `30 s` stimulus window (`Fp1`, `Fp2`, `Cz`, `ECG`).
-- **CLI-only flags (not exposed on Page 12):** `--fetch-openneuro`, `--dry-run`, `--skip-dvc`, `--allow-source-type-change`, `--allow-invalid-windows`, `--strict-full`, `--raw-dir`, `--processed-dir`, `--data-dir`, `--config-dir`, `-o/--override`, `--raw-bucket`, `--kms-key-arn`, `--region`, `--format json`.
+- **CLI-only flags (not exposed on Page 12):** `--fetch-openneuro`, `--dry-run`, `--skip-dvc`, `--allow-source-type-change`, `--allow-invalid-windows`, `--strict-full`, `--raw-dir`, `--processed-dir`, `--data-dir`, `--config-dir`, `-o/--override`, `--raw-bucket`, `--kms-key-arn`, `--region`, `--format text|json` (default `text`).
 
 ---
 
@@ -255,7 +255,7 @@ Select **12 DENS Inspector** in the sidebar.
 | :--- | :--- | :--- |
 | `Specify at most one of --source, --fetch-openneuro, or --synthetic.` | Combined two or more mutually exclusive input flags. | Pass only one of `--source`, `--fetch-openneuro`, or `--synthetic`. |
 | `Real DENS EEGLAB .set/.fdt ingestion requires the optional 'biosignal' group (mne, scipy). Install with: uv sync --group biosignal` | Ran real BIDS ingestion without `mne`/`scipy` installed. | Re-sync in one command including all needed groups (e.g., `uv sync --frozen --group dev --group ui --group mlops --group biosignal`). |
-| `Could not resolve raw S3 bucket/KMS config: terraform binary not found on PATH. Set SAMAV_RAW_S3_BUCKET, SAMAV_RAW_KMS_KEY_ARN, SAMAV_AWS_REGION or pass --skip-cloud.` | Omitted `--skip-cloud` on a host without `terraform` or `SAMAV_RAW_*` env vars. | Pass `--skip-cloud` for offline runs, install/initialize Terraform, or set the three env vars / CLI overrides. |
+| `Could not resolve raw S3 bucket/KMS config: terraform binary not found on PATH. Set SAMAV_RAW_S3_BUCKET, SAMAV_RAW_KMS_KEY_ARN, SAMAV_AWS_REGION or pass --skip-cloud.` | Omitted `--skip-cloud` on a host without `terraform` or `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, `SAMAV_AWS_REGION` env vars. | Pass `--skip-cloud` for offline runs, install/initialize Terraform, or set the three env vars / CLI overrides. |
 | `OpenNeuro GraphQL query failed for ds003751@1.0.6: ... Use --source <local_bids_dir> if OpenNeuro is unreachable.` | Network/proxy blocked `openneuro.org`, timeout, or upstream outage. | Retry when reachable or download manually and pass `--source <local_bids_dir>`. |
 | `Event onset <N> out of recording bounds [0, <total>) in ... (onsets must be in 250 Hz samples)` | Custom/edited `_events.tsv` contains seconds or out-of-range sample indices. | Ensure `_events.tsv` `onset` uses `250 Hz` sample indices in `[0, total_samples)`. |
 | `Missing or invalid base/bend resting baseline markers` or `Resting baseline too short` | `_events.tsv` lacks `base`/`bend` or `bend - base < 35.0 * 250` samples. | Verify `base`/`bend` markers cover at least `35.0 s` (`8,750` samples @ `250 Hz`). |
@@ -309,7 +309,7 @@ OpenNeuro ds003751@1.0.6 (allowlisted HTTPS)  OR  Local BIDS (--source)
   - Real raw / processed: `data/raw/dens/` (includes `provenance.json`) and `data/processed/dens/`.
   - Synthetic raw / processed: `data/synthetic/raw/dens/` and `data/synthetic/processed/dens/`.
   - Lock file: `<processed_dir>/.pipeline.lock`.
-- **MLflow lineage (non-synthetic runs with cloud enabled):** Run name `dens-canon-<source_type>`, tags `dataset_name`, `dataset_version`, `dataset_source_type`, `dataset_license`, `cardiac_source`; metrics include integrity/quadrant/neutral/concordance counts plus `unique_stimuli`, `min_subjects_per_stimulus`, `min_trials_per_subject`, `max_trials_per_subject`, `excluded_subjects_count`, `dropped_trials_count`; artifacts `audit/audit_report.json` and `audit/provenance.json` (preserving full `channel_map` without 500-char param truncation).
+- **MLflow lineage (non-synthetic runs with cloud enabled):** Run name `dens-canon-<source_type>`, tags `dataset_name`, `dataset_version`, `dataset_source_type`, `dataset_license`, `cardiac_source`; metrics include integrity/quadrant counts, ratios (`neutral_valence_ratio`, `neutral_arousal_ratio`, `concordant_ratio`), `unique_stimuli`, `min_subjects_per_stimulus`, `min_trials_per_subject`, `max_trials_per_subject`, and (logged only when `> 0`) `excluded_subjects_count` and `dropped_trials_count`; artifacts `audit/audit_report.json` and `audit/provenance.json` (preserving full `channel_map` without 500-char param truncation).
 - **DEAP `config_hash` stability:** `hash_config()` strips the 18 new `DatasetConfig` fields and `DatasetChannelSpec.raw_name` whenever they hold DEAP-preserving defaults so existing DEAP digests remain unchanged.
 - **DVC stage (`dvc.yaml`):** `canonicalize_dens` (`cmd: uv run samav data run dens --source data/raw/dens --skip-cloud --skip-dvc`, `outs: [data/processed/dens]`).
 
@@ -319,19 +319,19 @@ OpenNeuro ds003751@1.0.6 (allowlisted HTTPS)  OR  Local BIDS (--source)
 
 | Variable | Scope | Purpose |
 | :--- | :--- | :--- |
-| `SAMAV_RAW_S3_BUCKET` | Local / CI / worker | Optional override for the shared encrypted raw S3 bucket (normally auto-resolved from Terraform outputs). |
-| `SAMAV_RAW_KMS_KEY_ARN` | Local / CI / worker | Optional override for the SSE-KMS key ARN used on raw S3 uploads. |
-| `SAMAV_AWS_REGION` | Local / CI / worker | Optional override for the AWS region used by raw S3 sync. |
-| `SAMAV_SKIP_CLOUD` | Local / CI / container / worker | Truthy value forces `--skip-cloud` across `samav` commands. |
+| `SAMAV_RAW_S3_BUCKET` | Local / CI (`samav data run`) | Optional override for the shared encrypted raw S3 bucket (normally auto-resolved from Terraform outputs). Not forwarded by remote workers (`aws_spot.py`, `colab.py`) or `docker-compose.yml`. |
+| `SAMAV_RAW_KMS_KEY_ARN` | Local / CI (`samav data run`) | Optional override for the SSE-KMS key ARN used on raw S3 uploads. Not forwarded by remote workers (`aws_spot.py`, `colab.py`) or `docker-compose.yml`. |
+| `SAMAV_AWS_REGION` | Local / CI / AWS Spot worker | Optional override for the AWS region used by raw S3 sync; also exported by `aws_spot.py` for Spot storage operations and read by `samav compute` for `--backend aws_spot`. |
+| `SAMAV_SKIP_CLOUD` | Local / CI / worker | Accepted values `1`, `true`, `yes` (case-insensitive, stripped) force `--skip-cloud` across `samav` commands. Not forwarded by `infra/control-plane/docker-compose.yml`. |
 | `SAMAV_UI_HOST` | Local UI server | Set automatically by `samav ui --host <addr>`; Page 12 enables the local BIDS path input only for `127.0.0.1`, `localhost`, or `::1`. |
-| `SAMAV_COLAB_CACHE_RO` | Remote Colab worker | Read-only cached canonical dataset root used by downstream `samav embed` when non-synthetic. |
+| `SAMAV_COLAB_CACHE_RO` | Remote Colab worker | Read-only cached canonical dataset root used by downstream `samav embed` and `src/samav/teacher/data_loader.py` when non-synthetic. |
 
 ### CLI Reference & Exit Codes
 
 #### `uv run samav data run dens`
-- Input modes (at most one): `--source PATH`, `--fetch-openneuro`, `--synthetic` (`--subjects INT`, default `4`, range `4..34`).
+- Input modes (at most one; omitting all three defaults to `source_type="local_bids"` reading `raw_dir`, i.e., `data/raw/dens/`): `--source PATH`, `--fetch-openneuro`, `--synthetic` (`--subjects INT`, default `4`, valid range `4..34`; validated in `DensPipelineRequest` / `run_dens_pipeline`, not as a Typer `min`/`max` bound).
 - Paths & config: `--raw-dir PATH`, `--processed-dir PATH`, `--data-dir PATH`, `--config-dir PATH`, `-o/--override TEXT` (repeatable).
-- Behavior: `--allow-source-type-change`, `--allow-invalid-windows`, `--skip-cloud`, `--skip-dvc`, `--dry-run` (returns `DensDryRunPlan`, no writes to `processed_dir`).
+- Behavior: `--allow-source-type-change`, `--allow-invalid-windows`, `--skip-cloud`, `--skip-dvc`, `--dry-run` (returns `DensDryRunPlan`; enters `pipeline_lock()`, which creates `processed_dir` if missing and creates/unlinks `<processed_dir>/.pipeline.lock`, writing no canonical artifacts or `provenance.json`).
 - Cloud overrides: `--raw-bucket TEXT`, `--kms-key-arn TEXT`, `--region TEXT`.
 - Output: `--format text|json` (default `text`).
 
@@ -345,8 +345,8 @@ OpenNeuro ds003751@1.0.6 (allowlisted HTTPS)  OR  Local BIDS (--source)
 
 #### Exit Codes
 - **`0`:** Command succeeded (including passing verification or `--dry-run`).
-- **`1`:** `SamavError` (ingestion, validation, cloud, config, or missing `biosignal`/`ui` extras), mutually exclusive flag conflict, or failed verification gate (`report.passed == False`).
-- **`2`:** Typer/Click CLI argument/option syntax error (unknown flag, invalid choice, out-of-range integer).
+- **`1`:** `SamavError` (ingestion, validation, cloud, config, or missing `biosignal`/`ui` extras), mutually exclusive flag conflict, failed verification gate (`report.passed == False`), or out-of-range `--subjects` on `samav data run dens` (uncaught Pydantic `ValidationError` for `< 2` or `> 34`; `DataIngestionError` for `2` or `3`).
+- **`2`:** Typer/Click CLI argument/option syntax error (unknown flag, invalid choice, or out-of-range integer on bounds-checked options such as `splits generate --k-folds` or `samav ui --port`).
 
 ### Changed Files (`git diff --name-only main...HEAD`)
 
@@ -358,7 +358,7 @@ Core implementation, config, CI, and tests:
 - **CLI & UI:** `src/samav/cli/main.py`, `src/samav/ui/app.py`, `src/samav/ui/_stat_token.py`, `src/samav/ui/eeg_embeddings_helpers.py`, `src/samav/ui/dens_inspector_helpers.py`, `src/samav/ui/pages/12_dens_inspector.py`
 - **Tests:** `tests/test_boundaries.py`, `tests/test_dens_adapter.py`, `tests/test_dens_ingest.py`, `tests/test_ui_dens_inspector.py`
 
-Non-code spec/SDLC tracking files also modified on this branch: `.agents/skills/feature/actions/retest.md`, `.guidelines/changes.md`, `.sdlc/*`, `.specs/*`.
+Non-code doc/spec/SDLC tracking files also modified or added on this branch: `docs/Doc-P1-S14.md`, `.agents/skills/feature/actions/retest.md`, `.guidelines/changes.md`, `.sdlc/*`, `.specs/*`.
 
 ### Verification Results
 

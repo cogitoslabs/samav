@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions -p "/feature doc-review P1-S14"
+
+--- OUTPUT ---
+Completed the documentation review for **P1-S14** and wrote findings to [P1-S14.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S14.md).
+
+- **Reviewed:** [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md) against [current-feature.md](file:///E:/dev/samav/.specs/current-feature.md), [TS-P1-S14.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S14.md), [P1-S14.md](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md), `git diff --name-only main...HEAD`, configs, CI, DVC, `uv.lock`, `docker-compose.yml`, and live `src/` / `tests/` code.
+- **Findings (`3` `med`, `5` `low`):**
+  - `DOC-1` (`med`): Replace wildcard `SAMAV_RAW_*` ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L25), [L258](file:///E:/dev/samav/docs/Doc-P1-S14.md#L258)) with exact names `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, and `SAMAV_AWS_REGION`.
+  - `DOC-2` (`med`): Tighten Environment Variables scopes/values ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L322-L327)) — `SAMAV_RAW_S3_BUCKET` and `SAMAV_RAW_KMS_KEY_ARN` are not forwarded to remote workers or `docker-compose.yml`; `SAMAV_AWS_REGION` is also used by `aws_spot.py` / `cli/compute.py`; `SAMAV_SKIP_CLOUD` is not forwarded by `docker-compose.yml` and accepts only `1`/`true`/`yes`; `SAMAV_COLAB_CACHE_RO` is also read by [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py#L54).
+  - `DOC-3` (`med`): Clarify exit code `2` vs. `1` ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L332), [L349](file:///E:/dev/samav/docs/Doc-P1-S14.md#L349)) — `run_dens_cmd`'s `--subjects` lacks Typer `min`/`max`, so out-of-range values exit `1` (`ValidationError` / `DataIngestionError`), not `2`.
+  - `DOC-4`–`DOC-8` (`low`): Workflow 1 `< 5 s` heading scope, default `local_bids` behavior when no input flag/UI path is given, `--dry-run` `.pipeline.lock` creation/unlink & MLflow ratios/conditional counts, Page 12 non-loopback message scope & `--format text|json`, and listing `docs/Doc-P1-S14.md` in the tracking note.
+- **Passing checks:** Required section ordering, zero-manual-lookup compliance, config/channel/DVC/CI/test-count exactness (`400 passed, 6 skipped, 1 warning`, `18/18` rows), `28/28` core changed files, quoted error strings, and relative link resolution.
+- **Final Verdict:** **Needs changes** (`DOC-1`–`DOC-8` open).
+
+Next step: run `/feature doc-rework P1-S14`.
+
+STATUS: EXIT 0 (148.1s)

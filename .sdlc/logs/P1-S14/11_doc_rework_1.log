@@ -1,0 +1,23 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions -p "/feature doc-rework P1-S14"
+
+--- OUTPUT ---
+Applied all 8 minimal documentation fixes to [Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md) and updated [P1-S14.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S14.md) (all `DOC-1`–`DOC-8` rows set to `acceptance status: accepted`, `action status: open`; existing columns and IDs preserved). No `scripts/` changes were needed because no manual-lookup gap was flagged.
+
+### Summary of Changes
+
+- **DOC-1** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L25), [troubleshooting](file:///E:/dev/samav/docs/Doc-P1-S14.md#L258)): Replaced `SAMAV_RAW_*` with the exact env var names `SAMAV_RAW_S3_BUCKET`, `SAMAV_RAW_KMS_KEY_ARN`, and `SAMAV_AWS_REGION`.
+- **DOC-2** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L320-L327)): Narrowed `SAMAV_RAW_S3_BUCKET`/`SAMAV_RAW_KMS_KEY_ARN` scope to local/CI `samav data run` (not forwarded by `aws_spot.py`, `colab.py`, or `docker-compose.yml`); noted `SAMAV_AWS_REGION` usage in `aws_spot.py` and `samav compute`; scoped `SAMAV_SKIP_CLOUD` without `container` and listed exact values `1`, `true`, `yes` (case-insensitive, stripped); added `src/samav/teacher/data_loader.py` for `SAMAV_COLAB_CACHE_RO`.
+- **DOC-3** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L332), [exit codes](file:///E:/dev/samav/docs/Doc-P1-S14.md#L347-L349)): Clarified that `--subjects` on `samav data run dens` has no Typer `min`/`max` bound and exits `1` (uncaught Pydantic `ValidationError` for `< 2` or `> 34`; `DataIngestionError` for `2` or `3`), while Typer returns exit `2` on bounds-checked options such as `splits generate --k-folds` and `samav ui --port`.
+- **DOC-4** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L80-L82)): Narrowed the `< 5 s` warm CPU timing claim to `samav data run dens --synthetic --subjects 4 --skip-cloud --skip-dvc` (`4.60–4.77 s` warm; `5.43 s` cold; `verify` `2.23–2.32 s` warm), rather than the full chained smoke sequence.
+- **DOC-5** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L32), [Page 12](file:///E:/dev/samav/docs/Doc-P1-S14.md#L223), [CLI](file:///E:/dev/samav/docs/Doc-P1-S14.md#L332)): Documented that omitting `--source`/`--fetch-openneuro`/`--synthetic` (or leaving `Local DENS BIDS dir` blank under `Real DENS`) defaults to `source_type="local_bids"` reading `data/raw/dens/` (`raw_dir`).
+- **DOC-6** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L312), [dry-run](file:///E:/dev/samav/docs/Doc-P1-S14.md#L334)): Clarified that MLflow logs `neutral_valence_ratio`, `neutral_arousal_ratio`, and `concordant_ratio` as ratios and logs `excluded_subjects_count` / `dropped_trials_count` only when `> 0`; clarified that `--dry-run` enters `pipeline_lock()` (creates `processed_dir` if missing and creates/unlinks `.pipeline.lock`) while writing no canonical artifacts or `provenance.json`.
+- **DOC-7** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L219), [CLI-only flags](file:///E:/dev/samav/docs/Doc-P1-S14.md#L233)): Specified that `"Local path input disabled on non-loopback host."` appears only when `Real DENS` scope is selected on a non-loopback host, and changed `--format json` to `--format text|json` (default `text`).
+- **DOC-8** ([Doc-P1-S14.md](file:///E:/dev/samav/docs/Doc-P1-S14.md#L361)): Added `docs/Doc-P1-S14.md` to the non-code tracking files note.
+
+### Verification
+
+All edits were checked directly against `src/samav/data/adapters/deap.py`, `src/samav/compute/aws_spot.py`, `src/samav/compute/colab.py`, `src/samav/cli/compute.py`, `src/samav/config/loader.py`, `src/samav/teacher/data_loader.py`, `src/samav/cli/main.py`, `src/samav/data/pipeline.py`, `src/samav/ui/pages/12_dens_inspector.py`, `infra/control-plane/docker-compose.yml`, and [P1-S14.md test results](file:///E:/dev/samav/.sdlc/test_results/P1-S14.md). No tests were run since only markdown documentation was modified.
+
+Next step: run `/feature doc-rework-verify P1-S14` when ready.
+
+STATUS: EXIT 0 (64.1s)
