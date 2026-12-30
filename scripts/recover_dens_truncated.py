@@ -162,6 +162,9 @@ def main() -> int:
     cfg = load_config(
         ConfigLoadRequest(config_dir=args.config_dir, overrides=("dataset=dens",))
     ).dataset
+    if cfg is None:
+        print("ERROR: dataset=dens config did not resolve a DatasetConfig", file=sys.stderr)
+        return 1
     raw_dir: Path = args.raw_dir
     if not raw_dir.is_dir():
         print(f"ERROR: raw_dir not found: {raw_dir}", file=sys.stderr)
@@ -326,9 +329,7 @@ def main() -> int:
                 ev_kept, ev_orig = _rewrite_set_atomic(info["set_path"], info["avail_t"])
                 action["set_events_kept"] = f"{ev_kept}/{ev_orig}"
             if info["needs_events_rewrite"]:
-                _rewrite_events_tsv_atomic(
-                    info["ev_path"], info["fieldnames"], info["final_rows"]
-                )
+                _rewrite_events_tsv_atomic(info["ev_path"], info["fieldnames"], info["final_rows"])
         actions.append(action)
 
     trial_counts = [len(info["final_stems"]) for info in final_subjects.values()]
