@@ -1,6 +1,7 @@
 """AST and subprocess runtime boundary tests enforcing SAMAV layer isolation."""
 
 import ast
+import importlib.util
 import subprocess
 import sys
 import tokenize
@@ -1092,32 +1093,38 @@ def test_runtime_import_isolation_subprocesses() -> None:
     )
     assert eval_probe.returncode == 0, eval_probe.stderr
 
-    ui_eda_probe = subprocess.run(
-        [
-            sys.executable,
-            "-c",
-            (
-                "import sys, samav.ui.eda_helpers; "
-                "assert 'torch' not in sys.modules; "
-                "assert 'safetensors' not in sys.modules; "
-                "assert 'huggingface_hub' not in sys.modules; "
-                "assert 'boto3' not in sys.modules; "
-                "assert 'mlflow' not in sys.modules"
-            ),
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert ui_eda_probe.returncode == 0, ui_eda_probe.stderr
+    has_plotly = importlib.util.find_spec("plotly") is not None
+    if has_plotly:
+        ui_eda_probe = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                (
+                    "import sys, samav.ui.eda_helpers; "
+                    "assert 'torch' not in sys.modules; "
+                    "assert 'safetensors' not in sys.modules; "
+                    "assert 'huggingface_hub' not in sys.modules; "
+                    "assert 'boto3' not in sys.modules; "
+                    "assert 'mlflow' not in sys.modules"
+                ),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert ui_eda_probe.returncode == 0, ui_eda_probe.stderr
 
+    dens_imports = (
+        "samav.data.adapters.dens, samav.data.adapters.dens_synthetic, samav.data.pipeline"
+    )
+    if has_plotly:
+        dens_imports += ", samav.ui.dens_inspector_helpers"
     dens_probe = subprocess.run(
         [
             sys.executable,
             "-c",
             (
-                "import sys, samav.data.adapters.dens, samav.data.adapters.dens_synthetic, "
-                "samav.data.pipeline, samav.ui.dens_inspector_helpers; "
+                f"import sys, {dens_imports}; "
                 "assert 'mne' not in sys.modules; "
                 "assert 'scipy' not in sys.modules; "
                 "assert 'torch' not in sys.modules; "

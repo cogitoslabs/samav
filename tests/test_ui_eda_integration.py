@@ -4,6 +4,8 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("plotly")
+
 from samav.eval.schemas import BootstrapComparisonResult
 from samav.ui.eda_helpers import (
     check_eda_local_execution_policy,

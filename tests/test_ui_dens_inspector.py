@@ -4,6 +4,9 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+pytest.importorskip("plotly")
+pytest.importorskip("streamlit.testing.v1")
 from streamlit.testing.v1 import AppTest
 
 from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir

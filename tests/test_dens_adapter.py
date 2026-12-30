@@ -1,5 +1,6 @@
 """Tests for DENS CAR/Cz reconstruction, schema parity, variable-trial checks & downstream smoke."""
 
+import importlib.util
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +16,6 @@ from samav.data.adapters.dens import _condition_and_resample_real
 from samav.data.concordance import TrialLabelInput, compute_loso_concordance
 from samav.data.pipeline import DensPipelineRequest, run_dens_pipeline
 from samav.data.verifier import MANIFEST_ARROW_SCHEMA, verify_dataset
-from samav.ui.dens_inspector_helpers import build_concordance_table
 
 
 def _load_cfg(dataset: str) -> tuple[SamavConfig, DatasetConfig]:
@@ -99,8 +99,11 @@ def test_synthetic_dens_car_cz_parity_and_strict_full_guard(tmp_path: Path) -> N
     )
     conc_map = compute_loso_concordance(trial_inputs, cutoff=5.0, high_inclusive=True)
     assert any(stim_id == 12 for _, stim_id in conc_map)
-    conc_table = build_concordance_table(rows, result.provenance.stimulus_id_map)
-    assert any(int(str(entry["stimulus_id"])) == 12 for entry in conc_table)
+    if importlib.util.find_spec("plotly") is not None:
+        from samav.ui.dens_inspector_helpers import build_concordance_table
+
+        conc_table = build_concordance_table(rows, result.provenance.stimulus_id_map)
+        assert any(int(str(entry["stimulus_id"])) == 12 for entry in conc_table)
 
     # strict_full=True must reject synthetic audit_report.json.
     strict_report = verify_dataset(proc_dir, dens_cfg, strict_full=True, check_dvc=False)
