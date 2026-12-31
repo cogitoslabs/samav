@@ -61,7 +61,7 @@ from samav.eval.schemas import (
     UpstreamChampionTeacherAudit,
 )
 from samav.eval.verifier import compute_eval_config_hash
-from samav.splits.verifier import compute_file_sha256
+from samav.splits.verifier import compute_file_sha256, compute_split_sha256
 from samav.tracking.mlflow_client import (
     MAX_RUN_PARAMS,
     TrackedRunRecord,
@@ -110,6 +110,20 @@ def _write_f32_safetensors(path: Path, shapes: Mapping[str, tuple[int, ...]]) ->
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(struct.pack("<Q", len(header_bytes)) + header_bytes + b"".join(blobs))
     return compute_file_sha256(path)
+
+
+def _write_dummy_split_parquet(path: Path, protocol: str) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.table(
+        {
+            "protocol": [protocol, protocol],
+            "fold_id": [0, 0],
+            "window_id": [0, 1],
+            "role": ["train", "test"],
+        }
+    )
+    pq.write_table(table, path)
+    return compute_split_sha256(table)
 
 
 def _write_dummy_parquet(path: Path, tag: str) -> str:
@@ -205,8 +219,8 @@ def _make_phase1_stack(
     deap_manifest_sha = _write_dummy_parquet(paths.deap_manifest_path, "deap_manifest")
     deap_splits_sha: dict[SplitProtocol, str] = {}
     for proto in EVAL_PROTOCOLS:
-        deap_splits_sha[proto] = _write_dummy_parquet(
-            paths.deap_splits_dir / f"{proto}.parquet", f"deap_split_{proto}"
+        deap_splits_sha[proto] = _write_dummy_split_parquet(
+            paths.deap_splits_dir / f"{proto}.parquet", proto
         )
 
     mod_info: dict[Modality, dict[str, Any]] = {}
@@ -1811,3 +1825,64 @@ def test_rework_traversal_budget_lineage_cap_and_parity(tmp_path: Path) -> None:
         champion_audit_sha=t_sha,
     )
     assert frozen.verified_checkpoint_count == 6
+
+
+def test_resolve_gate1_paths_does_not_double_deap_processed_subdir(tmp_path: Path) -> None:
+    cfg = _load_gate1_cfg()
+    real_paths = resolve_gate1_paths(config=cfg, synthetic=False, data_dir=tmp_path)
+    syn_paths = resolve_gate1_paths(config=cfg, synthetic=True, data_dir=tmp_path)
+    assert real_paths.deap_manifest_path == tmp_path / "processed" / "deap" / "manifest.parquet"
+    assert (
+        syn_paths.deap_manifest_path
+        == tmp_path / "synthetic" / "processed" / "deap" / "manifest.parquet"
+    )
+
+
+def test_verify_and_collect_frozen_bundle_uses_logical_split_sha(tmp_path: Path) -> None:
+    from samav.eval._gate1_lineage import verify_and_collect_frozen_bundle
+
+    cfg = _load_gate1_cfg()
+    assert cfg.eval is not None
+    paths = _make_phase1_stack(tmp_path, cfg=cfg, synthetic=True, trainer="mock")
+    t_audit_path = paths.deap_teacher_root / "full_multimodal" / "teacher_audit.json"
+    t_audit = UpstreamChampionTeacherAudit.model_validate_json(
+        t_audit_path.read_text(encoding="utf-8")
+    )
+    t_sha = compute_file_sha256(t_audit_path)
+
+    # Rewrite loso.parquet with reversed row order (different raw file bytes, same logical split).
+    loso_path = paths.deap_splits_dir / "loso.parquet"
+    orig_bytes_sha = compute_file_sha256(loso_path)
+    orig_tbl = pq.read_table(loso_path)
+    reversed_tbl = orig_tbl.take(pa.array([1, 0]))
+    pq.write_table(reversed_tbl, loso_path)
+    assert compute_file_sha256(loso_path) != orig_bytes_sha
+    assert compute_split_sha256(reversed_tbl) == t_audit.split_sha256_by_protocol["loso"]
+
+    frozen = verify_and_collect_frozen_bundle(
+        paths=paths,
+        eval_cfg=cfg.eval,
+        champion_audit=t_audit,
+        champion_audit_path=t_audit_path,
+        champion_audit_sha=t_sha,
+    )
+    assert frozen.split_sha256_by_protocol["loso"] == t_audit.split_sha256_by_protocol["loso"]
+
+    # Mutating a role MUST fail verification even with identical schema and row count.
+    tampered_tbl = pa.table(
+        {
+            "protocol": ["loso", "loso"],
+            "fold_id": [0, 0],
+            "window_id": [0, 1],
+            "role": ["test", "train"],
+        }
+    )
+    pq.write_table(tampered_tbl, loso_path)
+    with pytest.raises(EvaluationError, match=r"SHA-256 mismatch.*loso\.parquet"):
+        verify_and_collect_frozen_bundle(
+            paths=paths,
+            eval_cfg=cfg.eval,
+            champion_audit=t_audit,
+            champion_audit_path=t_audit_path,
+            champion_audit_sha=t_sha,
+        )

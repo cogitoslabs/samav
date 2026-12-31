@@ -57,7 +57,7 @@ from samav.eval.schemas import (
     TransferAuditReport,
     UpstreamChampionTeacherAudit,
 )
-from samav.splits.verifier import compute_file_sha256
+from samav.splits.verifier import compute_file_sha256, compute_split_sha256
 
 _MAX_LINEAGE_ERRORS: Final[int] = 64
 _OOF_FILENAME: Final[str] = "oof_predictions.parquet"
@@ -260,10 +260,16 @@ def resolve_gate1_paths(
     )
     out_registry = registry_dir if registry_dir is not None else base_data / gate1_sub
 
+    deap_processed_dir = (
+        deap_base / processed_sub
+        if Path(processed_sub).name == _DEAP_DATASET
+        else deap_base / processed_sub / _DEAP_DATASET
+    )
+
     return Gate1Paths(
         deap_data_dir=deap_base,
         dens_data_dir=dens_base,
-        deap_processed_dir=deap_base / processed_sub / _DEAP_DATASET,
+        deap_processed_dir=deap_processed_dir,
         deap_splits_dir=deap_base / splits_sub / _DEAP_DATASET,
         deap_normalized_root=deap_base / norm_sub / _DEAP_DATASET,
         deap_embeddings_root=deap_base / emb_sub / _DEAP_DATASET,
@@ -1240,6 +1246,7 @@ def verify_and_collect_frozen_bundle(
         label="deap manifest.parquet",
     )
 
+    split_cols = ("protocol", "fold_id", "window_id", "role")
     split_rel_paths: dict[SplitProtocol, str] = {}
     split_shas: dict[SplitProtocol, str] = {}
     for proto in EVAL_PROTOCOLS:
@@ -1248,12 +1255,33 @@ def verify_and_collect_frozen_bundle(
             msg = f"Champion teacher_audit missing split_sha256 for protocol {proto!r}"
             raise EvaluationError(msg)
         sp_path = paths.deap_splits_dir / f"{proto}.parquet"
-        split_rel_paths[proto] = _verify_file_sha(
+        label = f"deap splits/{proto}.parquet"
+        rel_path = _rel_posix_under(sp_path, paths.deap_data_dir, label=label)
+        size = check_regular_bounded_file(
             sp_path,
-            expected_split_sha,
             max_bytes=eval_cfg.max_parquet_bytes,
-            label=f"deap splits/{proto}.parquet",
+            label=label,
         )
+        bytes_used = _charge_bytes(bytes_used, size, budget=byte_budget, label=label)
+        split_table, _ = read_bounded_eval_parquet_and_sha256(
+            sp_path,
+            max_bytes=eval_cfg.max_parquet_bytes,
+            label=label,
+            columns=split_cols,
+        )
+        try:
+            actual_split_sha = compute_split_sha256(split_table)
+        except (KeyError, ValueError) as exc:
+            msg = f"Invalid split table for {label} ({sp_path}): {exc}"
+            raise EvaluationError(msg) from exc
+        if actual_split_sha != expected_split_sha:
+            msg = (
+                f"Frozen artifact SHA-256 mismatch for {label} ({sp_path}): "
+                f"expected {expected_split_sha[:12]}, got {actual_split_sha[:12]}"
+            )
+            raise EvaluationError(msg)
+        artifact_count += 1
+        split_rel_paths[proto] = rel_path
         split_shas[proto] = expected_split_sha
 
     teacher_dir = champion_audit_path.parent
