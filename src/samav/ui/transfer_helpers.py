@@ -13,6 +13,7 @@ from samav.eval._io import (
     check_not_symlink_dir,
     check_regular_bounded_file,
     read_bounded_eval_parquet_and_sha256,
+    validate_arrow_schema_strict,
 )
 from samav.eval.schemas import (
     TRANSFER_AUDIT_FILENAME,
@@ -71,26 +72,6 @@ def format_transfer_cli_command(
     if n_bootstrap is not None:
         parts.extend(["-o", f"eval.n_bootstrap={n_bootstrap}"])
     return " ".join(parts)
-
-
-def _validate_arrow_schema_strict(table: pa.Table, expected: pa.Schema, *, label: str) -> None:
-    if len(table.schema) != len(expected):
-        msg = f"{label} schema column count mismatch: {len(table.schema)} != {len(expected)}"
-        raise EvaluationError(msg)
-    for actual_f, exp_f in zip(table.schema, expected, strict=True):
-        if (
-            actual_f.name != exp_f.name
-            or actual_f.type != exp_f.type
-            or actual_f.nullable != exp_f.nullable
-        ):
-            msg = (
-                f"{label} schema mismatch for {exp_f.name!r}: "
-                f"got ({actual_f.name}, {actual_f.type}, nullable={actual_f.nullable})"
-            )
-            raise EvaluationError(msg)
-        if table.column(actual_f.name).null_count > 0:
-            msg = f"{label} contains null values in column {actual_f.name!r}"
-            raise EvaluationError(msg)
 
 
 def load_transfer_artifacts(
@@ -161,10 +142,10 @@ def load_transfer_artifacts(
         if conc_sha != report.concordance_parquet_sha256:
             msg = f"{TRANSFER_CONCORDANCE_FILENAME} SHA-256 mismatch"
             raise EvaluationError(msg)
-        _validate_arrow_schema_strict(
+        validate_arrow_schema_strict(
             boot_table, TRANSFER_BOOTSTRAP_ARROW_SCHEMA, label=TRANSFER_BOOTSTRAP_FILENAME
         )
-        _validate_arrow_schema_strict(
+        validate_arrow_schema_strict(
             conc_table, CONCORDANCE_ARROW_SCHEMA, label=TRANSFER_CONCORDANCE_FILENAME
         )
         boot_rows = tuple(TransferBootstrapResult.model_validate(r) for r in boot_table.to_pylist())

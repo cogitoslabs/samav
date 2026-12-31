@@ -282,6 +282,8 @@ stages:
   eval_transfer_deap_to_dens:
     cmd: uv run samav eval transfer --source deap --target dens --modes all --expected-trainer torch --skip-cloud --skip-dvc
     deps:
+      - configs/dataset/dens.yaml
+      - configs/splits/dens.yaml
       - configs/eval/default.yaml
       - configs/eval/transfer.yaml
       - src/samav/eval

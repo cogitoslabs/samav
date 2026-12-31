@@ -112,6 +112,7 @@ overrides = build_eval_config_overrides(
     dataset="dens",
     candidate_mode="multimodal",
     extra_overrides=("eval=transfer", f"eval.n_bootstrap={n_bootstrap}"),
+    config_dir=config_dir,
 )
 cfg = load_config(ConfigLoadRequest(config_dir=config_dir, overrides=overrides))
 if cfg.eval is None or cfg.dataset is None or cfg.splits is None:
@@ -162,7 +163,7 @@ if run_clicked:
             )
         except SamavError as exc:
             err_text = str(exc)
-            if "lock" in err_text.lower() or "busy" in err_text.lower():
+            if "pipeline is locked by another process" in err_text.lower():
                 st.session_state["xds_last_warning"] = f"Transfer runner busy: {err_text}"
             else:
                 st.session_state["xds_last_error"] = err_text
@@ -259,7 +260,7 @@ t_status, t_rep_dict, t_boot_dicts, t_conc_dicts, t_err = _cached_load_transfer(
 )
 
 # Top KPI summary header
-k1, k2, k3, k4 = st.columns(4)
+k1, k2, k3, k4, k5 = st.columns(5)
 if n_status == "ok" and n_rep_dict is not None:
     n_rep = EvalAuditReport.model_validate(n_rep_dict)
     k1.metric(
@@ -277,16 +278,21 @@ if t_status == "ok" and t_rep_dict is not None:
     t_rep = TransferAuditReport.model_validate(t_rep_dict)
     ts = t_rep.gate_summary
     k2.metric(
+        "Zero-Shot Overall",
+        "PASS" if t_rep.transfer_overall_passed else "FAIL",
+        f"integrity={'PASS' if t_rep.passed else 'FAIL'}",
+    )
+    k3.metric(
         "Zero-Shot vs Chance 0.50",
         f"{ts.vs_chance_checks_passed}/{ts.vs_chance_checks_total}",
         "PASS" if t_rep.transfer_vs_chance_passed else "FAIL",
     )
-    k3.metric(
+    k4.metric(
         "Zero-Shot vs EEG-Only",
         f"{ts.vs_eeg_only_checks_passed}/{ts.vs_eeg_only_checks_total}",
         "PASS" if t_rep.transfer_vs_eeg_only_passed else "FAIL",
     )
-    k4.metric(
+    k5.metric(
         "DENS Concordance (>5 pp)",
         f"{ts.concordance_checks_passed}/{ts.concordance_checks_total}",
         f"min Δ={ts.min_concordance_delta:+.4f}",
@@ -294,14 +300,22 @@ if t_status == "ok" and t_rep_dict is not None:
     enc_badge = ", ".join(f"{m}={r.encoder_name}" for m, r in sorted(t_rep.modality_parity.items()))
     st.caption(
         f"Transfer encoders: `{enc_badge}` | Trainer: `{t_rep.trainer}` | "
+        f"Modes: `{', '.join(t_rep.evaluated_modes)}` | "
         f"Target: `{t_rep.target_n_subjects}` subj / `{t_rep.target_n_windows}` win | "
         f"Synthetic: `{t_rep.is_synthetic}`"
     )
+    if set(t_rep.evaluated_modes) != set(resolved_modes):
+        st.info(
+            f"Showing cached transfer artifacts evaluated for modes "
+            f"`{', '.join(t_rep.evaluated_modes)}` (selected: `{modes_choice}`). "
+            "Re-run transfer to update for the selected modes."
+        )
 else:
     label = "ERROR" if t_status == "error" else "MISSING"
-    k2.metric("Zero-Shot vs Chance 0.50", label)
-    k3.metric("Zero-Shot vs EEG-Only", label)
-    k4.metric("DENS Concordance (>5 pp)", label)
+    k2.metric("Zero-Shot Overall", label)
+    k3.metric("Zero-Shot vs Chance 0.50", label)
+    k4.metric("Zero-Shot vs EEG-Only", label)
+    k5.metric("DENS Concordance (>5 pp)", label)
 
 tab_native, tab_transfer = st.tabs(
     ["Tab 1 — Native DENS Scorecard", "Tab 2 — Zero-Shot DEAP -> DENS Transfer"]
@@ -325,7 +339,7 @@ with tab_native:
         n_rep = EvalAuditReport.model_validate(n_rep_dict)
         n_boot = tuple(BootstrapComparisonResult.model_validate(r) for r in n_boot_dicts)
         n_conc = tuple(ConcordanceAuditResult.model_validate(r) for r in n_conc_dicts)
-        c_p, c_m, c_r = st.columns(3)
+        c_p, c_m, c_r, c_ck = st.columns(4)
         n_proto: SplitProtocol = c_p.selectbox(
             "Protocol", options=list(EVAL_PROTOCOLS), key="xds_native_proto"
         )
@@ -338,6 +352,10 @@ with tab_native:
             "Reference model",
             options=sorted({r.reference_model for r in n_boot}),
             key="xds_native_ref",
+        )
+        n_ckpt_opts = sorted({r.checkpoint_type for r in n_conc}) or ["vk"]
+        n_ckpt: str = c_ck.selectbox(
+            "Concordance checkpoint", options=n_ckpt_opts, key="xds_native_ckpt"
         )
         st.plotly_chart(
             build_bootstrap_forest_figure(
@@ -354,7 +372,7 @@ with tab_native:
                     rows=n_conc,
                     protocol=n_proto,
                     model_name=n_rep.candidate_model,
-                    checkpoint_type="vk",
+                    checkpoint_type=n_ckpt,
                     metric=n_rep.concordance_metric,
                     concordance_min_delta=n_rep.concordance_min_delta,
                 ),
@@ -380,7 +398,7 @@ with tab_transfer:
         t_boot = tuple(TransferBootstrapResult.model_validate(r) for r in t_boot_dicts)
         t_conc = tuple(ConcRow.model_validate(r) for r in t_conc_dicts)
 
-        fc1, fc2, fc3, fc4 = st.columns(4)
+        fc1, fc2, fc3, fc4, fc5 = st.columns(5)
         t_proto: SplitProtocol = fc1.selectbox(
             "Source protocol", options=list(EVAL_PROTOCOLS), key="xds_tr_proto"
         )
@@ -394,6 +412,26 @@ with tab_transfer:
         )
         ref_opts = sorted({r.reference_model for r in t_boot if r.candidate_model == t_cand})
         t_ref: str = fc4.selectbox("Reference model", options=ref_opts, key="xds_tr_ref")
+        t_ckpt_opts = sorted({r.checkpoint_type for r in t_boot}) or ["vk"]
+        t_ckpt: str = fc5.selectbox("Checkpoint", options=t_ckpt_opts, key="xds_tr_ckpt")
+
+        abs_rows = [
+            r
+            for r in t_boot
+            if r.source_protocol == t_proto
+            and r.candidate_model == t_cand
+            and r.reference_model == t_ref
+            and r.checkpoint_type == t_ckpt
+            and r.metric == t_metric
+        ]
+        if abs_rows:
+            abs_cols = st.columns(len(abs_rows))
+            for col, row in zip(abs_cols, sorted(abs_rows, key=lambda r: r.target), strict=True):
+                col.metric(
+                    f"{row.target.capitalize()} {t_metric.upper()} ({t_ckpt})",
+                    f"{row.candidate_score:.3f}",
+                    f"95% CI [{row.candidate_ci_low:.3f}, {row.candidate_ci_high:.3f}]",
+                )
 
         st.plotly_chart(
             build_transfer_forest_figure(
@@ -411,7 +449,7 @@ with tab_transfer:
                     rows=t_conc,
                     source_protocol=t_proto,
                     model_name=t_cand,
-                    checkpoint_type="vk",
+                    checkpoint_type=t_ckpt,
                     metric=t_rep.concordance_metric,
                     concordance_min_delta=t_rep.concordance_min_delta,
                 ),

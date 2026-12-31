@@ -311,6 +311,94 @@ def test_safetensors_reader_security_guards(tmp_path: Path) -> None:
             expected_shapes=shapes,
         )
 
+    # Extra safetensors header validation checks (B-9c):
+    # 1. Trailing unreferenced bytes
+    trailing_raw = valid_path.read_bytes() + b"\x00\x00\x00\x00"
+    trailing_path = tmp_path / "trailing.safetensors"
+    trailing_path.write_bytes(trailing_raw)
+    with pytest.raises(EvaluationError, match="Trailing"):
+        read_verified_f32_safetensors(
+            trailing_path,
+            expected_sha256=hashlib.sha256(trailing_raw).hexdigest(),
+            max_bytes=65_536,
+            expected_shapes=shapes,
+        )
+
+    # 2. Missing/extra keys
+    extra_hdr = json.dumps(
+        {"extra_key": {"dtype": "F32", "shape": [1], "data_offsets": [0, 4]}}
+    ).encode("utf-8")
+    extra_raw = struct.pack("<Q", len(extra_hdr)) + extra_hdr + b"\x00" * 4
+    extra_path = tmp_path / "extra.safetensors"
+    extra_path.write_bytes(extra_raw)
+    with pytest.raises(EvaluationError, match="key mismatch"):
+        read_verified_f32_safetensors(
+            extra_path,
+            expected_sha256=hashlib.sha256(extra_raw).hexdigest(),
+            max_bytes=65_536,
+            expected_shapes=shapes,
+        )
+
+    # 3. Non-F32 dtype & bool-in-shape & non-contiguous/overlapping offsets
+    def _build_raw_st(hdr_obj: dict[str, Any], payload: bytes) -> bytes:
+        hb = json.dumps(hdr_obj).encode("utf-8")
+        return struct.pack("<Q", len(hb)) + hb + payload
+
+    base_hdr: dict[str, Any] = {}
+    base_blobs: list[bytes] = []
+    off = 0
+    for k in sorted(valid_state):
+        b = np.ascontiguousarray(valid_state[k], dtype="<f4").tobytes()
+        base_hdr[k] = {
+            "dtype": "F32",
+            "shape": list(valid_state[k].shape),
+            "data_offsets": [off, off + len(b)],
+        }
+        base_blobs.append(b)
+        off += len(b)
+    base_payload = b"".join(base_blobs)
+
+    f16_hdr = {k: dict(v) for k, v in base_hdr.items()}
+    f16_hdr["head_valence.bias"]["dtype"] = "F16"
+    f16_raw = _build_raw_st(f16_hdr, base_payload)
+    f16_path = tmp_path / "f16.safetensors"
+    f16_path.write_bytes(f16_raw)
+    with pytest.raises(EvaluationError, match="dtype='F32'"):
+        read_verified_f32_safetensors(
+            f16_path,
+            expected_sha256=hashlib.sha256(f16_raw).hexdigest(),
+            max_bytes=65_536,
+            expected_shapes=shapes,
+        )
+
+    bool_hdr = {k: dict(v) for k, v in base_hdr.items()}
+    bool_hdr["head_valence.bias"]["shape"] = [True]
+    bool_raw = _build_raw_st(bool_hdr, base_payload)
+    bool_path = tmp_path / "bool_shape.safetensors"
+    bool_path.write_bytes(bool_raw)
+    with pytest.raises(EvaluationError, match="invalid shape"):
+        read_verified_f32_safetensors(
+            bool_path,
+            expected_sha256=hashlib.sha256(bool_raw).hexdigest(),
+            max_bytes=65_536,
+            expected_shapes=shapes,
+        )
+
+    gap_hdr = {k: dict(v) for k, v in base_hdr.items()}
+    last_k = max(valid_state)
+    s_off, e_off = gap_hdr[last_k]["data_offsets"]
+    gap_hdr[last_k]["data_offsets"] = [s_off + 4, e_off + 4]
+    gap_raw = _build_raw_st(gap_hdr, base_payload + b"\x00" * 4)
+    gap_path = tmp_path / "gap.safetensors"
+    gap_path.write_bytes(gap_raw)
+    with pytest.raises(EvaluationError, match="Non-contiguous"):
+        read_verified_f32_safetensors(
+            gap_path,
+            expected_sha256=hashlib.sha256(gap_raw).hexdigest(),
+            max_bytes=65_536,
+            expected_shapes=shapes,
+        )
+
     # Symlink rejection (skip cleanly if OS forbids unprivileged symlink creation)
     sym_path = tmp_path / "sym.safetensors"
     try:
@@ -321,6 +409,44 @@ def test_safetensors_reader_security_guards(tmp_path: Path) -> None:
         read_verified_f32_safetensors(
             sym_path, expected_sha256=valid_sha, max_bytes=65_536, expected_shapes=shapes
         )
+    # B-3: validate_safe_checkpoint_path rejects symlink inside teacher_dir BEFORE .resolve()
+    from samav.eval._transfer_io import validate_safe_checkpoint_path
+
+    with pytest.raises(EvaluationError, match="symlink"):
+        validate_safe_checkpoint_path(tmp_path, "sym.safetensors")
+
+
+def test_validate_safe_checkpoint_path_rejects_symlink_before_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B-3: reject symlink component inside teacher_dir before calling .resolve()."""
+    from samav.eval._safetensors_infer import _check_no_symlink_chain
+    from samav.eval._transfer_io import validate_safe_checkpoint_path
+
+    teacher_dir = tmp_path / "teacher"
+    ckpt = teacher_dir / "checkpoints" / "loso" / "fold_0" / "best_val.safetensors"
+    ckpt.parent.mkdir(parents=True)
+    ckpt.write_bytes(b"ok")
+
+    orig_is_symlink = Path.is_symlink
+
+    def _fake_is_symlink(self: Path) -> bool:
+        if self == ckpt:
+            return True
+        return orig_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
+    with pytest.raises(EvaluationError, match="symlink"):
+        validate_safe_checkpoint_path(teacher_dir, "checkpoints/loso/fold_0/best_val.safetensors")
+
+    # Parent symlink OUTSIDE trusted_root must not false-positive when stop_at=teacher_dir.
+    def _fake_os_root_symlink(self: Path) -> bool:
+        if self == tmp_path:
+            return True
+        return orig_is_symlink(self)
+
+    monkeypatch.setattr(Path, "is_symlink", _fake_os_root_symlink)
+    _check_no_symlink_chain(ckpt, label="checkpoint", stop_at=teacher_dir)
 
 
 def test_paired_subject_bootstrap_regression_bit_identical() -> None:
@@ -675,7 +801,7 @@ def test_end_to_end_transfer_zero_leakage_cache_and_tamper(
 
     # Gate 4 spy proves paired_subject_bootstrap_with_candidate_ci() is invoked during verify
     # and catches numerical drift even when parquet SHA-256 is re-stamped.
-    import samav.eval.transfer as transfer_mod
+    import samav.eval._transfer_verifier as transfer_ver_mod
 
     boot_calls = 0
     orig_boot_fn = paired_subject_bootstrap_with_candidate_ci
@@ -685,10 +811,12 @@ def test_end_to_end_transfer_zero_leakage_cache_and_tamper(
         boot_calls += 1
         return orig_boot_fn(*args, **kwargs)
 
-    monkeypatch.setattr(transfer_mod, "paired_subject_bootstrap_with_candidate_ci", _spy_boot)
+    monkeypatch.setattr(transfer_ver_mod, "paired_subject_bootstrap_with_candidate_ci", _spy_boot)
     assert verify_transfer(req, check_dvc=False).passed
     assert boot_calls > 0
-    monkeypatch.setattr(transfer_mod, "paired_subject_bootstrap_with_candidate_ci", orig_boot_fn)
+    monkeypatch.setattr(
+        transfer_ver_mod, "paired_subject_bootstrap_with_candidate_ci", orig_boot_fn
+    )
 
     # Re-stamp SHA-256 after perturbing candidate_score -> Gate 1 passes, Gate 4 catches drift.
     audit_path = transfer_dir / TRANSFER_AUDIT_FILENAME
@@ -863,6 +991,121 @@ def test_end_to_end_transfer_zero_leakage_cache_and_tamper(
     )
     expected_fog_code = 0 if cli_rep["transfer_overall_passed"] else 1
     assert res_fog.exit_code == expected_fog_code, res_fog.output
+
+    # B-1: 0-row valid-schema Parquet tampering with re-stamped SHA-256 & row_count must FAIL.
+    for target_fname, count_field, sha_field in (
+        (TRANSFER_BOOTSTRAP_FILENAME, "bootstrap_row_count", "bootstrap_parquet_sha256"),
+        ("transfer_concordance.parquet", "concordance_row_count", "concordance_parquet_sha256"),
+        (TRANSFER_PREDICTIONS_FILENAME, "predictions_row_count", "predictions_parquet_sha256"),
+    ):
+        t_path = transfer_dir / target_fname
+        orig_bytes = t_path.read_bytes()
+        try:
+            empty_tbl = pq.read_table(t_path).slice(0, 0)
+            pq.write_table(empty_tbl, t_path, compression="zstd")
+            rep_zero = json.loads(orig_audit_bytes.decode("utf-8"))
+            rep_zero[sha_field] = compute_file_sha256(t_path)
+            rep_zero[count_field] = 0
+            audit_path.write_text(json.dumps(rep_zero), encoding="utf-8")
+            ver_zero = verify_transfer(req, check_dvc=False)
+            assert not ver_zero.passed, f"Expected 0-row {target_fname} to fail verification"
+            assert any("Gate 2" in e for e in ver_zero.errors)
+        finally:
+            t_path.write_bytes(orig_bytes)
+            audit_path.write_bytes(orig_audit_bytes)
+
+    # B-4: --target dens -o dataset=deap must fail fast (CLI, dry-run, and verify).
+    mismatch_cfg = _load_cfg("dataset=deap", "eval=transfer")
+    mismatch_req = TransferPipelineRequest(
+        config=mismatch_cfg,
+        source_dataset="deap",
+        target_dataset="dens",
+        synthetic=True,
+        data_dir=data_dir,
+        transfer_dir=transfer_dir,
+    )
+    with pytest.raises(EvaluationError, match="does not match target_dataset"):
+        plan_transfer_dry_run(mismatch_req)
+    ver_mismatch = verify_transfer(mismatch_req, check_dvc=False)
+    assert not ver_mismatch.passed
+    assert any("does not match target_dataset" in e for e in ver_mismatch.errors)
+    res_ds_mismatch = _RUNNER.invoke(
+        app,
+        [
+            "eval",
+            "transfer",
+            "--source",
+            "deap",
+            "--target",
+            "dens",
+            "--synthetic",
+            "--skip-cloud",
+            "--skip-dvc",
+            "-o",
+            "dataset=deap",
+            "-o",
+            "eval=full_multimodal",
+        ],
+    )
+    assert res_ds_mismatch.exit_code == 1
+    assert "does not match" in res_ds_mismatch.output
+
+    # B-5: Tampered n_source_folds & concordance valid_replicates (re-stamped SHA-256) must fail.
+    orig_pred_b5 = pred_path.read_bytes()
+    try:
+        ptbl = pq.read_table(pred_path)
+        bad_nf = [int(v) + 1 for v in ptbl.column("n_source_folds").to_pylist()]
+        ptbl_bad = ptbl.set_column(
+            ptbl.column_names.index("n_source_folds"),
+            pa.field("n_source_folds", pa.int64(), nullable=False),
+            pa.array(bad_nf, type=pa.int64()),
+        )
+        pq.write_table(ptbl_bad, pred_path, compression="zstd")
+        rep_b5 = json.loads(orig_audit_bytes.decode("utf-8"))
+        rep_b5["predictions_parquet_sha256"] = compute_file_sha256(pred_path)
+        audit_path.write_text(json.dumps(rep_b5), encoding="utf-8")
+        ver_b5 = verify_transfer(req, check_dvc=False)
+        assert not ver_b5.passed
+        assert any("n_source_folds" in e for e in ver_b5.errors)
+    finally:
+        pred_path.write_bytes(orig_pred_b5)
+        audit_path.write_bytes(orig_audit_bytes)
+
+    conc_path = transfer_dir / "transfer_concordance.parquet"
+    orig_conc_b5 = conc_path.read_bytes()
+    try:
+        ctbl = pq.read_table(conc_path)
+        vr_list = [int(v) for v in ctbl.column("valid_replicates").to_pylist()]
+        vr_list[0] = max(1, vr_list[0] - 1) if vr_list[0] > 1 else vr_list[0] + 1
+        ctbl_bad = ctbl.set_column(
+            ctbl.column_names.index("valid_replicates"),
+            pa.field("valid_replicates", pa.int64(), nullable=False),
+            pa.array(vr_list, type=pa.int64()),
+        )
+        pq.write_table(ctbl_bad, conc_path, compression="zstd")
+        rep_cb5 = json.loads(orig_audit_bytes.decode("utf-8"))
+        rep_cb5["concordance_parquet_sha256"] = compute_file_sha256(conc_path)
+        audit_path.write_text(json.dumps(rep_cb5), encoding="utf-8")
+        ver_cb5 = verify_transfer(req, check_dvc=False)
+        assert not ver_cb5.passed
+        assert any("Gate 4 concordance" in e for e in ver_cb5.errors)
+    finally:
+        conc_path.write_bytes(orig_conc_b5)
+        audit_path.write_bytes(orig_audit_bytes)
+
+    # B-9b: Unexpected modality ('eda') in source teacher audit rejected.
+    mm_audit_path = (
+        data_dir / "synthetic" / "teacher" / "deap" / "multimodal" / "teacher_audit.json"
+    )
+    orig_mm_bytes = mm_audit_path.read_bytes()
+    try:
+        mm_bad = json.loads(orig_mm_bytes.decode("utf-8"))
+        mm_bad["modalities"] = ["eeg", "ppg", "eda"]
+        mm_audit_path.write_text(json.dumps(mm_bad), encoding="utf-8")
+        with pytest.raises(EvaluationError, match="modalities"):
+            plan_transfer_dry_run(req)
+    finally:
+        mm_audit_path.write_bytes(orig_mm_bytes)
 
     # CLI full_multimodal rejection on 0-EDA target
     res_bad = _RUNNER.invoke(

@@ -675,6 +675,9 @@ def _load_transfer_config(
     if cfg.eval is None or cfg.dataset is None:
         msg = "SamavConfig requires dataset and eval sections for transfer"
         raise EvaluationError(msg)
+    if cfg.dataset.name != target:
+        msg = f"Loaded dataset config {cfg.dataset.name!r} does not match target dataset {target!r}"
+        raise EvaluationError(msg)
     if cfg.eval.candidate_mode == "full_multimodal" and not any(
         ch.modality == "eda" for ch in cfg.dataset.channels
     ):

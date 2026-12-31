@@ -167,7 +167,7 @@ def load_concordance_manifest(
     )
 
 
-def _compute_subset_counts_and_deltas(
+def compute_subset_counts_and_deltas(
     *,
     y_true: NDArray[np.int64],
     y_pred: NDArray[np.int64],
@@ -315,7 +315,7 @@ def compute_concordance_slice(
         is_gating = (
             True if request.is_gating_slice is None else bool(request.is_gating_slice[metric_idx])
         )
-        score_conc, score_disc, valid_mask, deltas = _compute_subset_counts_and_deltas(
+        score_conc, score_disc, valid_mask, deltas = compute_subset_counts_and_deltas(
             y_true=request.y_true,
             y_pred=request.y_pred,
             subj_idx=subj_idx,
@@ -446,6 +446,54 @@ def _extract_aligned_slice(
     return fold_ids, wids, subjs, y_true, y_pred, np.asarray(flags, dtype=np.bool_)
 
 
+def compute_joint_concordance_ci_low(
+    *,
+    slices: list[tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.bool_]]],
+    n_subjects: int,
+    weights: NDArray[np.int64],
+    metric: ConcordanceMetricName,
+    n_bootstrap: int,
+    min_valid_replicate_ratio: float,
+    ci_level: float,
+    label: str,
+) -> float:
+    """Compute lower percentile CI bound for the target-mean concordance gap across slices."""
+    if not slices:
+        msg = f"concordance_gating_targets is empty for target_mean CI on {label}"
+        raise EvaluationError(msg)
+    joint_valid: NDArray[np.bool_] | None = None
+    full_deltas_list: list[NDArray[np.float64]] = []
+    for y_true, y_pred, subj_idx, flags in slices:
+        _, _, valid_mask, deltas_valid = compute_subset_counts_and_deltas(
+            y_true=y_true,
+            y_pred=y_pred,
+            subj_idx=subj_idx,
+            is_concordant=flags,
+            n_subjects=n_subjects,
+            weights=weights,
+            metric=metric,
+        )
+        full_deltas = np.full(n_bootstrap, np.nan, dtype=np.float64)
+        full_deltas[valid_mask] = deltas_valid
+        full_deltas_list.append(full_deltas)
+        joint_valid = valid_mask if joint_valid is None else (joint_valid & valid_mask)
+    if joint_valid is None:
+        msg = f"concordance_gating_targets is empty for target_mean CI on {label}"
+        raise EvaluationError(msg)
+    valid_joint_count = int(np.sum(joint_valid))
+    min_valid_req = math.ceil(min_valid_replicate_ratio * n_bootstrap)
+    if valid_joint_count < min_valid_req:
+        msg = (
+            f"Low joint valid concordance replicates ({valid_joint_count}/{n_bootstrap} "
+            f"< {min_valid_req}) for target_mean CI on {label}"
+        )
+        raise EvaluationError(msg)
+    stacked = np.vstack([arr[joint_valid] for arr in full_deltas_list])
+    mean_deltas = np.mean(stacked, axis=0)
+    alpha_half = 50.0 * (1.0 - ci_level)
+    return float(np.percentile(mean_deltas, alpha_half, method="linear"))
+
+
 def _compute_target_mean_joint_ci_low(
     *,
     protocol: SplitProtocol,
@@ -457,8 +505,6 @@ def _compute_target_mean_joint_ci_low(
     weights: NDArray[np.int64],
 ) -> float:
     candidate_model = eval_cfg.candidate_model_name
-    joint_valid: NDArray[np.bool_] | None = None
-    full_deltas_list: list[NDArray[np.float64]] = []
     n_subjects = weights.shape[1]
     if len(proto_subjects) != n_subjects or proto_subjects != tuple(sorted(set(proto_subjects))):
         msg = (
@@ -469,6 +515,9 @@ def _compute_target_mean_joint_ci_low(
     subj_to_idx = {s: idx for idx, s in enumerate(proto_subjects)}
     expected_subj_set = set(proto_subjects)
     test_pairs = inputs.test_pairs_by_protocol[protocol]
+    slices: list[
+        tuple[NDArray[np.int64], NDArray[np.int64], NDArray[np.int64], NDArray[np.bool_]]
+    ] = []
 
     for target in eval_cfg.concordance_gating_targets:
         _, _, subjs, y_true, y_pred, flags = _extract_aligned_slice(
@@ -486,39 +535,18 @@ def _compute_target_mean_joint_ci_low(
             )
             raise EvaluationError(msg)
         subj_idx = np.array([subj_to_idx[s] for s in subjs], dtype=np.int64)
-        _, _, valid_mask, deltas_valid = _compute_subset_counts_and_deltas(
-            y_true=y_true,
-            y_pred=y_pred,
-            subj_idx=subj_idx,
-            is_concordant=flags,
-            n_subjects=n_subjects,
-            weights=weights,
-            metric=eval_cfg.concordance_metric,
-        )
-        full_deltas = np.full(eval_cfg.n_bootstrap, np.nan, dtype=np.float64)
-        full_deltas[valid_mask] = deltas_valid
-        full_deltas_list.append(full_deltas)
-        joint_valid = valid_mask if joint_valid is None else (joint_valid & valid_mask)
+        slices.append((y_true, y_pred, subj_idx, flags))
 
-    if joint_valid is None:
-        msg = (
-            "concordance_gating_targets is empty for target_mean CI on "
-            f"{protocol}/{checkpoint_type}"
-        )
-        raise EvaluationError(msg)
-    valid_joint_count = int(np.sum(joint_valid))
-    min_valid_req = math.ceil(eval_cfg.min_valid_replicate_ratio * eval_cfg.n_bootstrap)
-    if valid_joint_count < min_valid_req:
-        msg = (
-            f"Low joint valid concordance replicates ({valid_joint_count}/{eval_cfg.n_bootstrap} "
-            f"< {min_valid_req}) for target_mean CI on {protocol}/{checkpoint_type}"
-        )
-        raise EvaluationError(msg)
-
-    stacked = np.vstack([arr[joint_valid] for arr in full_deltas_list])
-    mean_deltas = np.mean(stacked, axis=0)
-    alpha_half = 50.0 * (1.0 - eval_cfg.ci_level)
-    return float(np.percentile(mean_deltas, alpha_half, method="linear"))
+    return compute_joint_concordance_ci_low(
+        slices=slices,
+        n_subjects=n_subjects,
+        weights=weights,
+        metric=eval_cfg.concordance_metric,
+        n_bootstrap=eval_cfg.n_bootstrap,
+        min_valid_replicate_ratio=eval_cfg.min_valid_replicate_ratio,
+        ci_level=eval_cfg.ci_level,
+        label=f"{protocol}/{checkpoint_type}",
+    )
 
 
 def compute_concordance_audit(

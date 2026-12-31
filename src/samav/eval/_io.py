@@ -289,6 +289,27 @@ def check_not_symlink_dir(path: Path, *, label: str) -> None:
         raise EvaluationError(msg)
 
 
+def validate_arrow_schema_strict(table: pa.Table, expected: pa.Schema, *, label: str) -> None:
+    """Raise EvaluationError if table schema name/dtype/nullability or null counts mismatch."""
+    if len(table.schema) != len(expected):
+        msg = f"{label} schema column count mismatch: {len(table.schema)} != {len(expected)}"
+        raise EvaluationError(msg)
+    for actual_field, exp_field in zip(table.schema, expected, strict=True):
+        if (
+            actual_field.name != exp_field.name
+            or actual_field.type != exp_field.type
+            or actual_field.nullable != exp_field.nullable
+        ):
+            msg = (
+                f"{label} schema mismatch for {exp_field.name!r}: "
+                f"got ({actual_field.name}, {actual_field.type}, nullable={actual_field.nullable})"
+            )
+            raise EvaluationError(msg)
+        if table.column(actual_field.name).null_count > 0:
+            msg = f"{label} contains null values in column {actual_field.name!r}"
+            raise EvaluationError(msg)
+
+
 def check_eval_dir_hierarchy(eval_dir: Path) -> None:
     """Reject symlinks on eval_dir or its immediate parent before locking, staging, or writing."""
     check_not_symlink_dir(eval_dir.parent, label="eval_dir parent")

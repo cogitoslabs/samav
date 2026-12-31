@@ -76,22 +76,7 @@ def _extract_ppg_features(
         if peaks is None or len(peaks) < 2:
             return (hr_mean, float("nan"), float("nan"), float("nan"))
 
-        hrv_df = nk.hrv_time(peaks, sampling_rate=sample_rate_hz, show=False)
-        rmssd = (
-            float(hrv_df["HRV_RMSSD"].iloc[0])
-            if "HRV_RMSSD" in hrv_df.columns and not hrv_df.empty
-            else float("nan")
-        )
-        sdnn = (
-            float(hrv_df["HRV_SDNN"].iloc[0])
-            if "HRV_SDNN" in hrv_df.columns and not hrv_df.empty
-            else float("nan")
-        )
-        pnn50 = (
-            float(hrv_df["HRV_pNN50"].iloc[0])
-            if "HRV_pNN50" in hrv_df.columns and not hrv_df.empty
-            else float("nan")
-        )
+        rmssd, sdnn, pnn50 = _extract_hrv_time_metrics(peaks, sample_rate_hz)
         return (hr_mean, rmssd, sdnn, pnn50)
     except _NK_RECOVERABLE_ERRORS:
         return (float("nan"), float("nan"), float("nan"), float("nan"))

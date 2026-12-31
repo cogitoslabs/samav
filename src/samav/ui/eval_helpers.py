@@ -22,6 +22,7 @@ from samav.eval._io import (
     check_eval_dir_hierarchy,
     check_regular_bounded_file,
     read_bounded_eval_parquet_and_sha256,
+    validate_arrow_schema_strict,
 )
 from samav.eval.schemas import (
     BOOTSTRAP_FILENAME,
@@ -101,26 +102,6 @@ def format_eval_cli_command(
     if n_bootstrap is not None:
         parts.extend(["-o", f"eval.n_bootstrap={n_bootstrap}"])
     return " ".join(parts)
-
-
-def _validate_arrow_schema_strict(table: pa.Table, expected: pa.Schema, *, label: str) -> None:
-    if len(table.schema) != len(expected):
-        msg = f"{label} schema column count mismatch: {len(table.schema)} != {len(expected)}"
-        raise EvaluationError(msg)
-    for actual_field, exp_field in zip(table.schema, expected, strict=True):
-        if (
-            actual_field.name != exp_field.name
-            or actual_field.type != exp_field.type
-            or actual_field.nullable != exp_field.nullable
-        ):
-            msg = (
-                f"{label} schema mismatch for {exp_field.name!r}: "
-                f"got ({actual_field.name}, {actual_field.type}, nullable={actual_field.nullable})"
-            )
-            raise EvaluationError(msg)
-        if table.column(actual_field.name).null_count > 0:
-            msg = f"{label} contains null values in column {actual_field.name!r}"
-            raise EvaluationError(msg)
 
 
 def load_eval_artifacts(
@@ -203,8 +184,8 @@ def load_eval_artifacts(
         if conc_sha != report.concordance_parquet_sha256:
             msg = f"{CONCORDANCE_FILENAME} SHA-256 mismatch against {EVAL_AUDIT_FILENAME}"
             raise EvaluationError(msg)
-        _validate_arrow_schema_strict(boot_table, BOOTSTRAP_ARROW_SCHEMA, label=BOOTSTRAP_FILENAME)
-        _validate_arrow_schema_strict(
+        validate_arrow_schema_strict(boot_table, BOOTSTRAP_ARROW_SCHEMA, label=BOOTSTRAP_FILENAME)
+        validate_arrow_schema_strict(
             conc_table, CONCORDANCE_ARROW_SCHEMA, label=CONCORDANCE_FILENAME
         )
         boot_rows = tuple(

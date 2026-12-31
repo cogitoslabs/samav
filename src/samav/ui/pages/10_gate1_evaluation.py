@@ -64,12 +64,28 @@ for key, default in (
     if key not in st.session_state:
         st.session_state[key] = default
 
+config_dir = resolve_default_config_dir()
+repo_root = resolve_ui_repo_root(Path(__file__))
+
 with st.sidebar:
     st.header("Gate 1 eval controls")
     dataset: str = st.selectbox("Dataset", options=["deap", "dens"], key="eval_dataset")
     synthetic: bool = st.toggle("Synthetic mode", key="eval_synthetic")
+    ds_probe_cfg = load_config(
+        ConfigLoadRequest(
+            config_dir=config_dir,
+            overrides=build_eval_config_overrides(
+                dataset=dataset,
+                candidate_mode=None,
+                config_dir=config_dir,
+            ),
+        )
+    )
+    has_eda = ds_probe_cfg.dataset is not None and any(
+        ch.modality == "eda" for ch in ds_probe_cfg.dataset.channels
+    )
     allowed_modes: list[EvalCandidateMode] = (
-        ["multimodal"] if dataset == "dens" else ["multimodal", "full_multimodal"]
+        ["multimodal", "full_multimodal"] if has_eda else ["multimodal"]
     )
     if st.session_state.get("eval_candidate_mode") not in allowed_modes:
         st.session_state["eval_candidate_mode"] = "multimodal"
@@ -105,8 +121,6 @@ with st.sidebar:
     )
     run_clicked = st.button("Run Gate 1 evaluation", width="stretch", key="eval_run_btn")
 
-config_dir = resolve_default_config_dir()
-repo_root = resolve_ui_repo_root(Path(__file__))
 overrides = build_eval_config_overrides(
     dataset=dataset,
     candidate_mode=candidate_mode,

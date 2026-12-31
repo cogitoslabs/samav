@@ -60,14 +60,24 @@ def _is_strict_int(value: object) -> bool:
     return isinstance(value, int) and not isinstance(value, bool)
 
 
-def _check_no_symlink_chain(path: Path, *, label: str) -> None:
+def _check_no_symlink_chain(
+    path: Path,
+    *,
+    label: str,
+    stop_at: Path | None = None,
+) -> None:
     if path.is_symlink():
         msg = f"Refusing symlink {label}: {path}"
         raise EvaluationError(msg)
+    if stop_at is None:
+        return
+    resolved_stop = stop_at.resolve()
     for parent in path.parents:
         if parent.is_symlink():
             msg = f"Refusing symlink parent in {label}: {parent}"
             raise EvaluationError(msg)
+        if parent.resolve() == resolved_stop:
+            break
 
 
 def read_verified_f32_safetensors(
@@ -76,9 +86,10 @@ def read_verified_f32_safetensors(
     expected_sha256: str,
     max_bytes: int,
     expected_shapes: Mapping[str, tuple[int, ...]],
+    trusted_root: Path | None = None,
 ) -> dict[str, NDArray[np.float32]]:
     """Read, SHA-256-verify, and strictly validate a float32 .safetensors checkpoint."""
-    _check_no_symlink_chain(path, label="checkpoint")
+    _check_no_symlink_chain(path, label="checkpoint", stop_at=trusted_root)
     if not path.is_file():
         msg = f"Missing checkpoint file: {path}"
         raise EvaluationError(msg)

@@ -1,0 +1,26 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json -p "/feature build-review P1-S15"
+
+--- OUTPUT ---
+Build review for **P1-S15** is complete and written to [.sdlc/build_review/P1-S15.md](file:///E:/dev/samav/.sdlc/build_review/P1-S15.md).
+
+### Summary of Findings (`Needs changes`)
+
+- **`B-1` (`high`):** Empty-table Gate 2/4 bypass in `verify_transfer()` — [transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py#L2050-L2158) skips `_verify_transfer_gate2_gate3()` when `pred_rows`, `boot_rows`, or `conc_rows` is empty (`()`), allowing valid-schema 0-row re-stamped bootstrap/concordance Parquets to pass all 4 gates (and crashing Gate 4 with `KeyError` on 0-row predictions).
+- **`B-2` (`med`):** Page 13 omits `config_dir=config_dir` in `build_eval_config_overrides()` — [13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py#L111-L116) loads `splits=default` (`bi_disjoint_folds=5`) instead of `splits=dens` (`bi_disjoint_folds=4`).
+- **`B-3` (`med`):** `_validate_safe_checkpoint_path()` calls `.resolve()` before symlink checking — [transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py#L596-L610) hides symlinks inside `teacher_dir` from `_check_no_symlink_chain()`, while [\_safetensors_infer.py](file:///E:/dev/samav/src/samav/eval/_safetensors_infer.py#L62-L69) walks `path.parents` to filesystem root (risking macOS `/var` false positives).
+- **`B-4` (`med`):** Missing `cfg.dataset.name == target` assertion in [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py#L649-L683) and [transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py#L408-L418) allows `-o dataset=deap -o eval=full_multimodal` to bypass the `0`-EDA rejection when targeting `dens`.
+- **`B-5` (`med`):** Gate 2 and Gate 4 omit parity checks on `n_source_folds`, `n_subjects`, `n_windows`, `n_concordant`, `n_discordant`, and concordance `valid_replicates` in [transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py#L1760-L1872).
+- **`B-6` (`med`):** Oversized monolithic [transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py) (`2,624` lines) with private import `_compute_subset_counts_and_deltas` and duplicated `target_mean` joint-CI logic from [concordance.py](file:///E:/dev/samav/src/samav/eval/concordance.py).
+- **`B-7`–`B-10` (`low`):** Page 13 FR-5 UI parity gaps & overly broad `"lock"` substring match, duplicated HRV/Arrow helpers & hardcoded `134_217_728` fallback & no-op CLI wrapper, missing `dvc.yaml` config deps / mode-modality check / `.safetensors` security test cases / TS sync, and eager per-row `TransferPredictionRow` Pydantic validation at scale.
+
+**Verification checks run during review:**
+- `tests/fixtures/teacher_torch_golden.safetensors`: SHA-256 matches `teacher_torch_golden_expected.json` (`af5cc0542a86d9f167f39651a6e229106e7833331438893c5e8090ea69947012`, `3248` bytes).
+- `uv run dvc dag`: succeeded (acyclic).
+- Pre-review test run recorded in [.sdlc/test_results/P1-S15.md](file:///E:/dev/samav/.sdlc/test_results/P1-S15.md) (`414 passed, 8 skipped, 1 warning`).
+
+**Final Verdict:** `Needs changes` (`1 high`, `5 med`, `4 low`). No source files were modified.
+
+SESSION: 57cbf0d8-eab5-4a11-8345-5dcf96ab03e1
+[USAGE] 07_build_review: in=270141 cache_read=2496965 out=33984 total=304125
+
+STATUS: EXIT 0 (184.3s)

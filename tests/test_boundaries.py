@@ -1077,7 +1077,8 @@ def test_runtime_import_isolation_subprocesses() -> None:
             "-c",
             (
                 "import sys, samav.eval, samav.eval.schemas, samav.eval._metrics, "
-                "samav.eval._safetensors_infer, samav.eval.transfer, "
+                "samav.eval._safetensors_infer, samav.eval._transfer_io, "
+                "samav.eval._transfer_verifier, samav.eval.transfer, "
                 "samav.eval.bootstrap, samav.eval.concordance, samav.eval.pipeline, "
                 "samav.eval.verifier, samav.cli.eval; "
                 "assert 'scipy' not in sys.modules; "

@@ -110,7 +110,7 @@ fs_ref: ".specs/features/FS/FS-P1-S15.md (v0.3)"
 5. **`src/samav/data/adapters/dens_synthetic.py` (see TD-8):**
    - Bump `_SYNTHETIC_SET_FORMAT` to `"samav_synthetic_fdt_v2"` (backward-compatible reader in `dens.py` accepts `samav_synthetic_fdt_v1` and `v2`).
    - Update `_generate_subject_ratings()` to inject deterministic minority-subject quadrant discordance without breaking balanced 4-quadrant split classes:
-     - When `(subj_idx % 4) == 3`, flip `base_v` across `5.0` (`10.0 - base_v`) for `stim_id % 2 == 0` and flip `base_a` across `5.0` (`10.0 - base_a`) for `stim_id % 2 == 1`, keeping 3/4 subjects concordant and 1/4 subjects discordant.
+     - When `(subj_idx % 4) == 3`, flip both axes across `5.0` (`base_v = 10.0 - base_v`, `base_a = 10.0 - base_a`) — an antipodal quadrant-preserving bijection keeping 3/4 subjects concordant and 1/4 subjects discordant while preserving balanced `valence`/`arousal` classes across all `bi_disjoint` folds.
      - Verified in unit tests across `--subjects 4` and `--subjects 8` for `loso`, `lso`, and `bi_disjoint` across `("valence", "arousal", "stress")`: both `audit_is_concordant == True` and `False` subsets retain both binary classes `{0, 1}`, and `splits` `require_both_classes=True` passes cleanly.
 
 6. **CLI Dataset/Splits Auto-Composition & 0-EDA Guard (see TD-3):**

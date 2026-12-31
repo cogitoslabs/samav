@@ -132,15 +132,6 @@ def _render_dens_dry_run_table(plan: DensDryRunPlan) -> None:
         _console.print(f"[yellow]WARN:[/yellow] {warning}")
 
 
-def _compose_dataset_split_overrides(
-    config_dir: Path,
-    dataset: str,
-    user_overrides: list[str] | None,
-) -> tuple[str, ...]:
-    """Delegate to shared compose_dataset_split_overrides helper."""
-    return compose_dataset_split_overrides(config_dir, dataset, user_overrides or ())
-
-
 @run_app.command("deap")
 def run_deap_cmd(
     source: Annotated[
@@ -674,7 +665,11 @@ def splits_generate_cmd(
     """Generate and verify leak-free LOSO, LSO, and Bi-Disjoint split manifests."""
     _validate_dataset_arg(dataset)
     resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
-    composed_overrides = _compose_dataset_split_overrides(resolved_config_dir, dataset, override)
+    composed_overrides = compose_dataset_split_overrides(
+        resolved_config_dir,
+        dataset,
+        override or (),
+    )
     try:
         config = load_config(
             ConfigLoadRequest(
@@ -752,7 +747,11 @@ def splits_verify_cmd(
     """Read-only leakage gate verification across generated split manifests."""
     _validate_dataset_arg(dataset)
     resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
-    composed_overrides = _compose_dataset_split_overrides(resolved_config_dir, dataset, override)
+    composed_overrides = compose_dataset_split_overrides(
+        resolved_config_dir,
+        dataset,
+        override or (),
+    )
     try:
         config = load_config(
             ConfigLoadRequest(
@@ -1123,7 +1122,7 @@ def baselines_run_cmd(
         overrides = list(override or ())
         if data_dir is not None:
             overrides.append(f"paths.data_dir={data_dir.as_posix()}")
-        composed_overrides = _compose_dataset_split_overrides(
+        composed_overrides = compose_dataset_split_overrides(
             resolved_cfg_dir,
             dataset,
             overrides,
@@ -1223,7 +1222,7 @@ def baselines_verify_cmd(
     try:
         resolved_cfg_dir = config_dir if config_dir is not None else resolve_default_config_dir()
         raw_overrides = [f"paths.data_dir={data_dir.as_posix()}"] if data_dir is not None else []
-        overrides = _compose_dataset_split_overrides(resolved_cfg_dir, dataset, raw_overrides)
+        overrides = compose_dataset_split_overrides(resolved_cfg_dir, dataset, raw_overrides)
         config = load_config(ConfigLoadRequest(config_dir=resolved_cfg_dir, overrides=overrides))
         if config.baselines is None or config.splits is None:
             _console.print("[red]ERROR:[/red] config.baselines and config.splits are required")

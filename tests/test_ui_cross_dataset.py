@@ -297,19 +297,45 @@ def test_page_13_apptest_corrupt_populated_and_lock_warning(
     at_ok = AppTest.from_file(str(page_path), default_timeout=30).run()
     assert not at_ok.exception
     assert not at_ok.error
-    assert len(at_ok.metric) == 4
+    assert len(at_ok.metric) >= 5
     assert any("1/1" in m.value for m in at_ok.metric)
+    assert any(m.label == "Zero-Shot Overall" for m in at_ok.metric)
+    assert any(sb.key == "xds_tr_ckpt" for sb in at_ok.selectbox)
 
-    # Lock-contention busy warning (D-12): button click warns cleanly without crashing.
-    def _busy_transfer(*_args: object, **_kwargs: object) -> None:
-        msg = "Could not acquire pipeline lock (busy)"
+    # B-2: Page 13 composes splits=dens (bi_disjoint_folds=4) when loading config.
+    from samav.eval.transfer import TransferPipelineRequest
+
+    captured_cfgs: list[TransferPipelineRequest] = []
+    orig_run_transfer = __import__(
+        "samav.eval.transfer", fromlist=["run_transfer_pipeline"]
+    ).run_transfer_pipeline
+
+    def _busy_transfer(req: TransferPipelineRequest, **_kwargs: object) -> None:
+        captured_cfgs.append(req)
+        msg = "Pipeline is locked by another process (mock.lock)."
         raise EvaluationError(msg)
 
     monkeypatch.setattr("samav.eval.transfer.run_transfer_pipeline", _busy_transfer)
     at_busy = AppTest.from_file(str(page_path), default_timeout=30).run()
     at_busy.button(key="xds_run_btn").click().run()
     assert not at_busy.exception
-    assert at_busy.warning, "Expected st.warning on lock-contention busy error"
+    assert at_busy.warning, "Expected st.warning on real lock-contention message"
+    assert len(captured_cfgs) == 1
+    assert captured_cfgs[0].config.splits is not None
+    assert captured_cfgs[0].config.splits.bi_disjoint_folds == 4
+
+    # B-7c: Unrelated error containing 'block' must render st.error, NOT st.warning.
+    def _block_error(*_args: object, **_kwargs: object) -> None:
+        msg = "Target resting-block alignment mismatch"
+        raise EvaluationError(msg)
+
+    monkeypatch.setattr("samav.eval.transfer.run_transfer_pipeline", _block_error)
+    at_err = AppTest.from_file(str(page_path), default_timeout=30).run()
+    at_err.button(key="xds_run_btn").click().run()
+    assert not at_err.exception
+    assert at_err.error, "Expected st.error on non-lock error containing 'block'"
+    assert not at_err.warning
+    monkeypatch.setattr("samav.eval.transfer.run_transfer_pipeline", orig_run_transfer)
 
 
 def test_page_13_apptest_renders_and_clears_context() -> None:
