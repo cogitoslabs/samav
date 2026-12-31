@@ -1,0 +1,25 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json --conversation 57cbf0d8-eab5-4a11-8345-5dcf96ab03e1 -p "/feature build-rework-verify P1-S15"
+
+--- OUTPUT ---
+Verified rework commit `a5c2c82` against every open row in [.sdlc/build_review/P1-S15.md](file:///E:/dev/samav/.sdlc/build_review/P1-S15.md) and updated all rows accordingly:
+
+- **`B-1` (`closed`):** [_transfer_verifier.py](file:///E:/dev/samav/src/samav/eval/_transfer_verifier.py#L1107-L1127) gates `_verify_transfer_gate2_gate3()` on explicit schema-valid booleans (catches 0-row valid-schema Parquets), uses `.get()` guards instead of raw indexing, and adds 0-row tamper tests for all three Parquets in [test_cross_dataset_transfer.py](file:///E:/dev/samav/tests/test_cross_dataset_transfer.py#L995-L1016).
+- **`B-2` (`closed`):** [13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py#L111-L116) now passes `config_dir=config_dir` (`splits=dens`, `bi_disjoint_folds == 4`), asserted in [test_ui_cross_dataset.py](file:///E:/dev/samav/tests/test_ui_cross_dataset.py#L305-L325).
+- **`B-3` (`closed`):** `validate_safe_checkpoint_path()` in [_transfer_io.py](file:///E:/dev/samav/src/samav/eval/_transfer_io.py#L222-L243) checks `is_symlink()` on every relative component before `.resolve()`, and `_check_no_symlink_chain()` in [_safetensors_infer.py](file:///E:/dev/samav/src/samav/eval/_safetensors_infer.py#L63-L80) stops at `trusted_root`.
+- **`B-4` (`closed`):** `cfg.dataset.name == target` is enforced in both [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py#L678-L680) and `assert_target_dataset_config()` ([_transfer_io.py](file:///E:/dev/samav/src/samav/eval/_transfer_io.py#L210-L220)).
+- **`B-5` (`closed`):** Gate 2 and Gate 4 in [_transfer_verifier.py](file:///E:/dev/samav/src/samav/eval/_transfer_verifier.py#L714-L909) verify `n_source_folds`, `n_subjects`, `n_windows`, `n_concordant`, `n_discordant`, and concordance `valid_replicates`, covered by negative re-stamped tamper tests.
+- **`B-6` (`closed`):** [transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py) is down to `669` lines, split cleanly with [_transfer_io.py](file:///E:/dev/samav/src/samav/eval/_transfer_io.py) (`1,103` lines) and [_transfer_verifier.py](file:///E:/dev/samav/src/samav/eval/_transfer_verifier.py) (`1,156` lines), with shared public `compute_subset_counts_and_deltas()` and `compute_joint_concordance_ci_low()` in [concordance.py](file:///E:/dev/samav/src/samav/eval/concordance.py#L170-L495) and updated isolation checks in [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py#L1077-L1086).
+- **`B-7` (`closed`):** Page 13 adds the `Zero-Shot Overall` KPI with integrity subtitle, absolute metric cards with 95% CIs, `xds_native_ckpt`/`xds_tr_ckpt` selectors, cached-mode mismatch info banner, and exact `"pipeline is locked by another process"` matching (verified with non-lock `"resting-block"` error test).
+- **`B-8` (`closed`):** Removed duplicate HRV block in [peripheral.py](file:///E:/dev/samav/src/samav/features/peripheral.py#L79), hardcoded `134_217_728` fallback, no-op `_compose_dataset_split_overrides` wrapper in [main.py](file:///E:/dev/samav/src/samav/cli/main.py), and duplicate Arrow schema validators (consolidated into `validate_arrow_schema_strict()` in [_io.py](file:///E:/dev/samav/src/samav/eval/_io.py#L292)).
+- **`B-9` (`closed`):** Added `configs/dataset/dens.yaml` and `configs/splits/dens.yaml` to [dvc.yaml](file:///E:/dev/samav/dvc.yaml#L285-L286), `EXPECTED_MODALITIES_BY_MODE` check in [_transfer_io.py](file:///E:/dev/samav/src/samav/eval/_transfer_io.py#L55-L58), dynamic `0`-EDA check in [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py#L74-L89), `actual_baselines` row count assertion, extra `.safetensors` security tests, and [TS-P1-S15.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S15.md#L113) sync.
+- **`B-10` (`closed`):** Prediction table creation ([transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py#L101-L235)), indexing, and Gate 2/3 checks are vectorized in PyArrow/NumPy with zero per-row `TransferPredictionRow` Pydantic validation.
+
+Confirmed clean leftover scan (zero hits for `134_217_728`, `_compute_subset_counts_and_deltas`, or `TransferPredictionRow.model_validate` under `src/samav/eval/*.py`) and passing rework verification log [.sdlc/logs/P1-S15/08c_verify_fixes_1.log](file:///E:/dev/samav/.sdlc/logs/P1-S15/08c_verify_fixes_1.log) (`415 passed, 8 skipped, 1 warning`, `STATUS: EXIT 0`).
+
+**Counts:** `10 closed`, `0 open`
+**Verdict:** Fixes verified
+
+SESSION: 57cbf0d8-eab5-4a11-8345-5dcf96ab03e1
+[USAGE] 08d_build_review_rework_verify: in=348085 cache_read=4269629 out=47047 total=395132
+
+STATUS: EXIT 0 (71.5s)

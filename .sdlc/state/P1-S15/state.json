@@ -2,7 +2,7 @@
   "feature": "P1-S15",
   "dry_run": false,
   "log_dir": "E:/dev/samav/.sdlc/logs/P1-S15",
-  "current_step": "08b_retest",
+  "current_step": "09_doc",
   "status": "running",
   "visit_counts": {
     "00_spec_review": 1,
@@ -18,7 +18,9 @@
     "06b_verify_build": 1,
     "07_build_review": 1,
     "08a_build_review_rework": 1,
-    "08c_verify_fixes": 1
+    "08c_verify_fixes": 1,
+    "08b_retest": 1,
+    "08d_build_review_rework_verify": 1
   },
   "retry_counts": {
     "00_spec_review": 0,
@@ -30,7 +32,9 @@
     "06d_test_rework_verify": 0,
     "06b_verify_build": 0,
     "07_build_review": 1,
-    "08c_verify_fixes": 0
+    "08c_verify_fixes": 0,
+    "08b_retest": 0,
+    "08d_build_review_rework_verify": 0
   },
   "sessions": {
     "design": "c8b6afc8-4a5a-45d7-b8a1-4abc20489bd9",
@@ -53,10 +57,13 @@
     "06b_verify_build",
     "07_build_review",
     "08a_build_review_rework",
-    "08c_verify_fixes"
+    "08c_verify_fixes",
+    "08b_retest",
+    "08d_build_review_rework_verify"
   ],
   "git_commits": [
-    "chore(P1-S15): green build before AI review"
+    "chore(P1-S15): green build before AI review",
+    "chore(P1-S15): applied review feedback"
   ],
   "human_overrides": [],
   "spec_reviewed": true,
@@ -72,5 +79,7 @@
   "build_verified": true,
   "build_review_done": false,
   "feedback_applied": true,
-  "fixes_verified": true
+  "fixes_verified": true,
+  "retest_done": true,
+  "build_review_verified": true
 }
