@@ -2,7 +2,7 @@
   "feature": "P1-S15",
   "dry_run": false,
   "log_dir": "E:/dev/samav/.sdlc/logs/P1-S15",
-  "current_step": "09_doc",
+  "current_step": "11_doc_rework",
   "status": "running",
   "visit_counts": {
     "00_spec_review": 1,
@@ -20,7 +20,9 @@
     "08a_build_review_rework": 1,
     "08c_verify_fixes": 1,
     "08b_retest": 1,
-    "08d_build_review_rework_verify": 1
+    "08d_build_review_rework_verify": 1,
+    "09_doc": 1,
+    "10_doc_review": 1
   },
   "retry_counts": {
     "00_spec_review": 0,
@@ -34,14 +36,17 @@
     "07_build_review": 1,
     "08c_verify_fixes": 0,
     "08b_retest": 0,
-    "08d_build_review_rework_verify": 0
+    "08d_build_review_rework_verify": 0,
+    "10_doc_review": 1
   },
   "sessions": {
     "design": "c8b6afc8-4a5a-45d7-b8a1-4abc20489bd9",
     "design_review": "56ea2212-0fa7-47b0-8c35-97582be3714e",
     "build": "1b07b95f-cfb3-438d-8135-e176d27197d9",
     "test": "c923f055-5102-491d-886b-9150c6854279",
-    "build_review": "57cbf0d8-eab5-4a11-8345-5dcf96ab03e1"
+    "build_review": "57cbf0d8-eab5-4a11-8345-5dcf96ab03e1",
+    "doc": "64f0c7cf-26ec-407b-93be-3792bce5077d",
+    "doc_review": "182dc84d-f467-406e-9f53-e9e40976755b"
   },
   "completed_steps": [
     "00_spec_review",
@@ -59,11 +64,14 @@
     "08a_build_review_rework",
     "08c_verify_fixes",
     "08b_retest",
-    "08d_build_review_rework_verify"
+    "08d_build_review_rework_verify",
+    "09_doc",
+    "10_doc_review"
   ],
   "git_commits": [
     "chore(P1-S15): green build before AI review",
-    "chore(P1-S15): applied review feedback"
+    "chore(P1-S15): applied review feedback",
+    "docs(P1-S15): updated feature documentation"
   ],
   "human_overrides": [],
   "spec_reviewed": true,
@@ -81,5 +89,7 @@
   "feedback_applied": true,
   "fixes_verified": true,
   "retest_done": true,
-  "build_review_verified": true
+  "build_review_verified": true,
+  "docs_ready": true,
+  "doc_review_done": false
 }
