@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation 2afcf37c-8ed6-4d96-8f14-b6ea4f85343c -p "/feature doc-rework P1-S16"
+
+--- OUTPUT ---
+Addressed all 4 open review comments (`DOC-1`–`DOC-4`) in [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md) and marked them `accepted` (leaving `action status: open`) in [P1-S16.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S16.md).
+
+| ID | Status | Change Applied |
+| --- | --- | --- |
+| `DOC-1` | `accepted` / `open` | Updated Glossary, Troubleshooting, and Limitations in [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md) to distinguish fully deconfounded live **DEAP** `lso` (`min=4`, `has_cross_fold_ckpt_confound=False`) from live **DENS** `lso`'s partial confound (`min=1`, median `4.0`, `True`), and documented both causes of the gating-protocol confound warning. |
+| `DOC-2` | `accepted` / `open` | Added the 3 missing synthetic DEAP EDA / `full_multimodal` prerequisite commands (`embed eda`, `norm run --modality eda`, `teacher train --mode full_multimodal`) directly to Workflow 2 for both PowerShell 5.1 and `bash`, plus a note to pass `--modes multimodal` or `--modes eeg_only` if skipping them. |
+| `DOC-3` | `accepted` / `open` | Clarified that `idp_protocol` and `idp_checkpoint` persist across all context switches while `idp_ridge_alpha` persists when changing `(dataset, synthetic, modes)`; noted that `format_identity_probe_cli_command()` omits `--skip-dvc` even when `synthetic=True` (whereas Page 14's runner passes `skip_dvc=synthetic`). |
+| `DOC-4` | `accepted` / `open` | Removed single quotes around `<proto>` in the troubleshooting table row (`Protocol <proto>: skipped <N> subject(s) with < 2 test trials: ...`) to match `_identity_probe_io.py:1077-1078` verbatim. |
+
+Ready for `/feature doc-rework-verify P1-S16` whenever you'd like to proceed.
+
+SESSION: 2afcf37c-8ed6-4d96-8f14-b6ea4f85343c
+[USAGE] 11_doc_rework: in=173261 cache_read=2254484 out=21866 total=195127
+
+STATUS: EXIT 0 (46.9s)

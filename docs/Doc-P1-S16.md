@@ -18,7 +18,7 @@ Results are verified read-only by a 4-gate verifier (`samav eval verify-identity
 | :--- | :--- |
 | **Trial-Disjoint CV** | Probe folds are grouped strictly by `(subject_id, trial_idx)` so overlapping `30 s` windows from the same `60 s` trial never cross probe-train and probe-test. Subjects with `< 2` test trials in a protocol are skipped and logged (`skipped_low_trial_subjects_by_protocol`). |
 | **Closed-Form L2-Ridge** | Multi-class linear probe solved in `float64` via `(Z_tr_aug^T Z_tr_aug + diag(alpha, ..., alpha, 0)) W = Z_tr_aug^T Y_onehot`, with train-only z-scoring (`ddof=0`, `std >= probe_zscore_eps`) and an unpenalized intercept column so unequal class counts (e.g., DENS) preserve unbiased priors. |
-| **Cross-Fold Checkpoint Confound** | Structural collinearity between `subject_id` and Teacher `fold_id` when any eligible subject's OOF test windows originate from only `1` fold MLP (`has_cross_fold_ckpt_confound == True`, e.g., `loso` and diagonal `bi_disjoint`). Under **`lso`**, every subject spans multiple fold MLPs (`False`). |
+| **Cross-Fold Checkpoint Confound** | Structural collinearity between `subject_id` and Teacher `fold_id` when any eligible subject's OOF test windows originate from only `1` fold MLP (`has_cross_fold_ckpt_confound == True`, e.g., `loso` and diagonal `bi_disjoint`). Under **`lso`**, live **DEAP** is fully deconfounded (`min=4`, `False`), whereas live **DENS** has a partial confound (`min=1`, median `4.0`, `True`) because at least one eligible subject's test trials all fall in a single `lso` fold. |
 | **`suppression_vs_raw_eeg`** | `raw_eeg_balanced_acc[protocol] - balanced_acc`. Positive values indicate reduced subject identifiability relative to raw EEG; `0.0` on the `raw_eeg` row itself. |
 | **Option 1A Exit & Gating Policy** | `samav eval identity-probe` exits `0` by default when 4-gate integrity passes (`report.passed == True`); opt-in `--fail-on-gate` exits `1` if `identity_probe_overall_passed == False`. By default, `identity_probe_overall_passed` gates on relative suppression (`suppression_vs_raw_eeg > 0.0`) on `probe_gating_protocols = ("lso",)` across multimodal modes (`multimodal`, `full_multimodal`), while `balanced_acc <= 0.35` is reported diagnostically (`probe_require_below_cap: false`). |
 | **`V_K` / `final` Checkpoints** | `vk` = validation-selected checkpoint (`best_val.safetensors`); `final` = final-epoch checkpoint. Both are audited in Stage 3. |
@@ -92,10 +92,15 @@ uv run samav eval verify-identity-probe dens --modes all --format text
 
 ### Workflow 2: Offline Synthetic Smoke (Zero GPU / AWS / MLflow)
 
-Assumes synthetic DEAP/DENS Teacher stacks exist under `data/synthetic/` (see [Doc-P1-S15.md](Doc-P1-S15.md#workflow-1-synthetic-offline-end-to-end-smoke-track-a--track-b-zero-cost) to generate them).
+Assumes synthetic DEAP (`eeg_only`, `multimodal`) and DENS Teacher stacks exist under `data/synthetic/` (see [Doc-P1-S15.md](Doc-P1-S15.md#workflow-1-synthetic-offline-end-to-end-smoke-track-a--track-b-zero-cost)). Because Doc-P1-S15 Workflow 1 runs DEAP `teacher train --mode all` without `--eda-encoder`, run the three synthetic DEAP EDA / `full_multimodal` steps below first before passing `--modes all` (otherwise pass `--modes multimodal` or `--modes eeg_only`):
 
 ```powershell
 # PowerShell 5.1
+# Synthetic DEAP EDA / full_multimodal prerequisite (needed for DEAP --modes all)
+uv run samav embed eda deap --encoder mock --synthetic --backend local --skip-cloud --skip-dvc
+uv run samav norm run deap --modality eda --eda-encoder mock --synthetic --skip-cloud --skip-dvc
+uv run samav teacher train deap --mode full_multimodal --trainer mock --eeg-encoder mock --ppg-encoder mock --eda-encoder mock --synthetic --backend local --skip-cloud --skip-dvc
+
 uv run samav eval identity-probe deap --modes all --synthetic --dry-run --skip-cloud --skip-dvc
 uv run samav eval identity-probe deap --modes all --synthetic --skip-cloud --skip-dvc
 uv run samav eval verify-identity-probe deap --modes all --synthetic --skip-dvc --format json
@@ -107,6 +112,10 @@ uv run samav eval verify-identity-probe dens --modes all --synthetic --skip-dvc 
 
 ```bash
 # bash (Linux / macOS / WSL2)
+# Synthetic DEAP EDA / full_multimodal prerequisite (needed for DEAP --modes all)
+uv run samav embed eda deap --encoder mock --synthetic --backend local --skip-cloud --skip-dvc && \
+uv run samav norm run deap --modality eda --eda-encoder mock --synthetic --skip-cloud --skip-dvc && \
+uv run samav teacher train deap --mode full_multimodal --trainer mock --eeg-encoder mock --ppg-encoder mock --eda-encoder mock --synthetic --backend local --skip-cloud --skip-dvc && \
 uv run samav eval identity-probe deap --modes all --synthetic --dry-run --skip-cloud --skip-dvc && \
 uv run samav eval identity-probe deap --modes all --synthetic --skip-cloud --skip-dvc && \
 uv run samav eval verify-identity-probe deap --modes all --synthetic --skip-dvc --format json && \
@@ -155,14 +164,14 @@ uv run samav eval identity-probe deap --modes all --force --fail-on-gate --skip-
   - `Force recompute` (`idp_force`, default `False`)
   - `Skip MLflow cloud logging` (`idp_skip_cloud`, default `True`; locked on & disabled when `synthetic` or `SAMAV_SKIP_CLOUD` is truthy)
   - `Run Identity Probe Audit` button (`idp_run_btn`, runs `run_identity_probe_pipeline()` in-process with spinner `"Running trial-disjoint identity probe..."`)
-- **Post-switch session-state behavior:** Changing `(dataset, synthetic, modes, ridge_alpha)` clears `idp_last_error`, `idp_last_warning`, and `idp_last_banner` while preserving view toggles (`idp_protocol`, `idp_checkpoint`, `idp_ridge_alpha`). When cached artifacts on disk were generated with different `modes` or `probe_ridge_alpha`, an `st.info` stale-selection banner prompts you to re-run. If the previously selected `idp_recall_slice` is absent under the new protocol/mode, it resets to the last available slice.
+- **Post-switch session-state behavior:** Changing `(dataset, synthetic, modes, ridge_alpha)` clears `idp_last_error`, `idp_last_warning`, and `idp_last_banner`; `idp_protocol` and `idp_checkpoint` are preserved across all context changes, and `idp_ridge_alpha` is preserved when switching `(dataset, synthetic, modes)`. When cached artifacts on disk were generated with different `modes` or `probe_ridge_alpha`, an `st.info` stale-selection banner prompts you to re-run. If the previously selected `idp_recall_slice` is absent under the new protocol/mode, it resets to the last available slice.
 - **Missing vs. error state:** Missing `identity_probe_audit.json` renders `st.info` with a copyable CLI command (`-o eval.probe_ridge_alpha=<val>`); corrupt, tampered, `passed=False`, dataset/`is_synthetic`-mismatched, row-count-mismatched, or symlinked artifacts render `st.error`.
 - **KPIs, warnings & charts:**
   - 4 KPI cards: `4-Gate Integrity` (`PASS`/`FAIL`), `Option 1A Suppression Gate` (`PASS`/`FAIL`, `supp` & `cap` counts), `Best L_T Bal Acc (<rep>, <proto>/<ckpt>)` vs. chance & `chance_ratio`, and `Suppression vs Raw EEG (<rep>)`.
   - Explicit `st.warning` banners when viewing a protocol with `has_cross_fold_ckpt_confound == True` (`loso`/`bi_disjoint` or partial confound) or skipped `< 2`-trial subjects (DENS).
   - **Suppression Trajectory Plotly chart:** Stage 1 (`raw_*`, red) → Stage 2 (`norm_*`, orange) → Stage 3 (`teacher_latent`, blue) with dashed `Chance (1/N)` and dotted `Diagnostic cap` reference lines.
   - **Per-subject identifiability section:** `Representation slice` selector (`idp_recall_slice`), per-subject recall Plotly bar chart (hover shows `n_trials`, `n_windows`, `n_correct`, `top_confused_subject_id`, `top_confused_count`), and sortable dataframe capped at `_MAX_TABLE_ROWS = 200` rows (truncation caption shown if exceeded).
-  - Expanders: `Protocol summary & diagnostics` (JSON) and `Reproducible CLI command` (copyable bash command with bit-identical `probe_config_hash` parity to the UI).
+  - Expanders: `Protocol summary & diagnostics` (JSON) and `Reproducible CLI command` (copyable bash command with bit-identical `probe_config_hash` parity to the UI; note `format_identity_probe_cli_command()` omits `--skip-dvc` even when `synthetic=True`, whereas Page 14's runner passes `skip_dvc=synthetic`).
 - **CLI-only flags (not exposed in Page 14):** `--dry-run`, `--fail-on-gate`, `--expected-trainer`, `--eeg-encoder`, `--ppg-encoder`, `--eda-encoder`, `--strict-full`, `--skip-dvc`, `--data-dir`, `--probe-dir`, `--config-dir`, `-o/--override` (other than `eval.probe_ridge_alpha`), and `--format json`.
 
 ---
@@ -190,9 +199,9 @@ uv run dvc stage list
 | `Dataset 'dens' has no EDA channels; mode 'full_multimodal' is unsupported` | Explicit `--modes full_multimodal` requested on a `0`-EDA dataset. | Pass `--modes all` (auto-resolves to `multimodal`, `eeg_only`), `--modes multimodal`, or `--modes eeg_only`. |
 | `Encoder assertion failed for modality '<mod>': teacher_audit uses '<actual>', expected '<expected>'` | `--eeg-encoder` / `--ppg-encoder` / `--eda-encoder` disagrees with `teacher_audit.json` (`modality_provenance`). | Remove the assertion flag to auto-resolve, or point to Teacher artifacts trained with the expected encoder. |
 | `Controlled ablation mismatch on modality '<mod>' field '<field>' in teacher(<mode>)` | Evaluated Teacher modes (`eeg_only`, `multimodal`, `full_multimodal`) were trained on different encoders or normalized Parquet digests. | Retrain the mismatched mode so all shared modalities share identical encoder/normalization provenance. |
-| `Protocol '<proto>': skipped <N> subject(s) with < 2 test trials: ...` *(warning)* | Some test subjects (e.g., DENS) have only `1` distinct test trial in that protocol and cannot enter trial-disjoint CV. | Expected on DENS; skipped subjects are recorded in `skipped_low_trial_subjects_by_protocol`. |
+| `Protocol <proto>: skipped <N> subject(s) with < 2 test trials: ...` *(warning)* | Some test subjects (e.g., DENS) have only `1` distinct test trial in that protocol and cannot enter trial-disjoint CV. | Expected on DENS; skipped subjects are recorded in `skipped_low_trial_subjects_by_protocol`. |
 | `Protocol '<proto>' has only <N> eligible subjects with >= 2 test trials (need >= 2; skipped=[...])` | Too few multi-trial test subjects to fit a subject-ID probe. | Check split generation (`--k-folds`) or dataset coverage (`--subjects` on synthetic runs). |
-| `Gating protocol '<proto>' has cross-fold checkpoint confound (min_distinct_teacher_folds=<k> < 2)` *(warning)* | Override set `probe_gating_protocols` to a protocol (`loso`, `bi_disjoint`) where at least one subject comes from a single fold MLP. | Use default `-o eval.probe_gating_protocols=[lso]` for checkpoint-deconfounded gating. |
+| `Gating protocol '<proto>' has cross-fold checkpoint confound (min_distinct_teacher_folds=<k> < 2)` *(warning)* | Either (1) an override set `probe_gating_protocols` to a single-fold protocol (`loso`, `bi_disjoint`), or (2) under default `lso`, at least one eligible subject's test trials all fall in a single fold MLP (as on live DENS `lso`: `min=1`, median `4.0`; live DEAP `lso` has `min=4`). | Use default `-o eval.probe_gating_protocols=[lso]` to avoid full protocol-wide confounding; treat live DENS `lso` as partially confounded and inspect `min`/`median_distinct_teacher_folds_by_protocol` in `identity_probe_audit.json`. |
 | `No Stage 3 identity probe rows matched gating criteria (modes=..., protocols=..., checkpoints=...)` | Config override excluded all evaluated `(mode, protocol, checkpoint)` slices from gating. | Align `eval.probe_gating_protocols`, `eval.gating_checkpoints`, and `--modes`. |
 | `probe_metrics.parquet SHA-256 mismatch against audit report` / `per_subject_recall.parquet SHA-256 mismatch against audit report` / `Unexpected orphan file(s) in probe_dir: [...]` | Tampered Parquet file or stray file placed inside `data/[synthetic/]eval/identity_probe/<dataset>/`. | Delete stray files or re-run `samav eval identity-probe <dataset> --force`. |
 | `probe_config_hash mismatch against current config/seed/modes/trainer` | Persisted audit was generated with a different `probe_*` setting, `seed`, `modes`, or `trainer`. | Pass matching `-o eval.probe_*=...` overrides, or re-run with `--force`. |
@@ -289,7 +298,7 @@ See the full offline test report and quality-gate log summary in [`.sdlc/test_re
 ## Limitations & Known Issues
 
 - **Fixed `probe_ridge_alpha` across feature dimensions:** Default `alpha = 10.0` is applied uniformly to z-scored features across 64–768-D raw/normalized embeddings and 128-D Teacher latents ($L_T$), which penalizes dimensions differently on small-`N` DENS. Inner-CV alpha selection is deferred; use `-o eval.probe_ridge_alpha=<val>` or Page 14's sidebar for sensitivity sweeps.
-- **Cross-fold checkpoint confound on `loso` and diagonal `bi_disjoint`:** Independently trained fold MLPs do not share an aligned 128-D coordinate basis, so pooled `loso`/`bi_disjoint` Stage 3 rows correlate `subject_id` with `fold_id`. Only `lso` (multi-fold per subject) is checkpoint-deconfounded and used for default Option 1A gating.
+- **Cross-fold checkpoint confound on `loso`, diagonal `bi_disjoint`, and partially on live DENS `lso`:** Independently trained fold MLPs do not share an aligned 128-D coordinate basis, so pooled `loso`/`bi_disjoint` Stage 3 rows correlate `subject_id` with `fold_id`. Under default `lso` gating, live **DEAP** is fully deconfounded (`min=4`, `has_cross_fold_ckpt_confound=False`), whereas live **DENS** still carries a partial confound (`min=1`, median `4.0`, `has_cross_fold_ckpt_confound=True`) because at least one eligible subject's test trials all fall in a single fold MLP.
 - **DEAP DVC encoder deps vs. runtime auto-resolution:** `eval_identity_probe_deap` in `dvc.yaml` declares `luna`, `normwear2`, and `edamame` to match `train_teacher_deap_*` in `dvc.yaml`; if `train_teacher_deap_*` is switched to `reve` (as in current live workspace artifacts), update the corresponding `dvc.yaml` `deps:` entries in lockstep (the CLI itself auto-resolves encoders from `teacher_audit.json`).
 - **Linear probe only (no adversarial unlearning):** Nonlinear/MLP adversary probes and gradient-reversal subject-unlearning training loops are out of scope for Phase 1.
 - **Deferred stories:** Automated Gate 1 pass/fail aggregation and `@champion` MLflow Model Registry promotion are deferred to **P1-S17**; Student latent ($L_S$) probing is deferred to **Phase 2**.
