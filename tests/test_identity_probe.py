@@ -2,6 +2,7 @@
 
 import os
 import re
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, get_args
 
@@ -768,6 +769,18 @@ def test_deap_end_to_end_cache_dry_run_tampering_cli_and_mlflow(tmp_path: Path) 
 
         def set_terminated(self, _run_id: str, status: Any) -> None:
             _ = status
+
+        def register_run_model_version(
+            self,
+            _model_name: str,
+            _run_id: str,
+            _artifact_subpath: str,
+            *,
+            tags: Mapping[str, str] | None = None,
+            description: str | None = None,
+        ) -> str:
+            del tags, description
+            return "1"
 
         def set_registered_model_alias(self, _model_name: str, _alias: str, _version: str) -> None:
             return None

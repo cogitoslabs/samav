@@ -398,6 +398,18 @@ class _FakeTrackingBackend:
     def set_terminated(self, run_id: str, status: Literal["FINISHED", "FAILED"]) -> None:
         _ = (run_id, status)
 
+    def register_run_model_version(
+        self,
+        model_name: str,
+        run_id: str,
+        artifact_subpath: str,
+        *,
+        tags: Mapping[str, str] | None = None,
+        description: str | None = None,
+    ) -> str:
+        _ = (model_name, run_id, artifact_subpath, tags, description)
+        return "1"
+
     def set_registered_model_alias(self, model_name: str, alias: str, version: str) -> None:
         _ = (model_name, alias, version)
 

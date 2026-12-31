@@ -75,6 +75,7 @@ TransferMode = Literal["multimodal", "eeg_only"]
 TransferModesChoice = Literal["all", "multimodal", "eeg_only"]
 IdentityProbeModesChoice = Literal["all", "multimodal", "eeg_only", "full_multimodal"]
 IdentityProbeStage = Literal["raw", "normalized", "teacher_latent"]
+Gate1CandidateModeChoice = Literal["auto", "multimodal", "full_multimodal"]
 
 HF_COMMIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
 HF_REPO_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
@@ -129,22 +130,33 @@ def _strict_sequence_to_tuple(value: object) -> object:
     raise ValueError(msg)
 
 
-def _validate_safe_rel_posix_path(value: str, *, field_name: str) -> str:
-    """Validate a safe relative POSIX path with no leading slash, '..', or control chars."""
+def validate_safe_rel_posix_path(
+    value: str,
+    *,
+    field_name: str,
+    max_length: int = 256,
+) -> str:
+    """Validate a safe relative POSIX path without traversal, drive colon, or control chars."""
     if not value or not value.strip():
         msg = f"{field_name} must be non-empty"
+        raise ValueError(msg)
+    if len(value) > max_length:
+        msg = f"{field_name} exceeds maximum length of {max_length} characters"
         raise ValueError(msg)
     if "\x00" in value or any(ord(ch) < 32 for ch in value):
         msg = f"{field_name} must not contain null bytes or control characters"
         raise ValueError(msg)
-    if "\\" in value or value.startswith("/"):
+    if "\\" in value or value.startswith("/") or ":" in value:
         msg = f"{field_name} must be a relative POSIX path, got {value!r}"
         raise ValueError(msg)
     parts = PurePosixPath(value).parts
-    if not parts or any(part in ("..", "") for part in parts):
+    if not parts or any(part in ("..", ".", "") for part in parts):
         msg = f"{field_name} must not contain traversal segments, got {value!r}"
         raise ValueError(msg)
     return value.strip("/")
+
+
+_validate_safe_rel_posix_path = validate_safe_rel_posix_path
 
 
 class DatasetChannelSpec(BaseModel):
@@ -1570,6 +1582,21 @@ class EvalConfig(BaseModel):
         BeforeValidator(_strict_sequence_to_tuple),
     ] = ("lso",)
     probe_require_below_cap: bool = False
+    gate1_subdir: str = "registry/teacher_champion"
+    synthetic_gate1_subdir: str = "synthetic/registry/teacher_champion"
+    gate1_candidate_mode: Gate1CandidateModeChoice = "auto"
+    gate1_deap_use_r12_equiv_for_full_mm: bool = True
+    gate1_require_deap_eval: bool = True
+    gate1_require_dens_native: bool = False
+    gate1_audit_dens_native: bool = True
+    gate1_require_transfer: bool = True
+    gate1_require_identity_probe: bool = True
+    gate1_mlflow_model_name: str = Field(
+        default="samav-teacher-deap",
+        pattern=SAFE_IDENTIFIER_PATTERN,
+    )
+    gate1_max_manifest_json_bytes: int = Field(default=1_048_576, ge=1024, le=16_777_216)
+    gate1_max_referenced_checkpoints: int = Field(default=128, ge=1, le=512)
 
     @property
     def candidate_model_name(self) -> EvalModelName:
@@ -1680,6 +1707,21 @@ class EvalConfig(BaseModel):
                 "probe_gating_protocols must contain unique values, got "
                 f"{self.probe_gating_protocols!r}"
             )
+            raise ValueError(msg)
+
+        gate1_norm = validate_safe_rel_posix_path(
+            self.gate1_subdir,
+            field_name="gate1_subdir",
+        )
+        synth_gate1_norm = validate_safe_rel_posix_path(
+            self.synthetic_gate1_subdir,
+            field_name="synthetic_gate1_subdir",
+        )
+        if gate1_norm == synth_gate1_norm:
+            msg = "synthetic_gate1_subdir must differ from gate1_subdir"
+            raise ValueError(msg)
+        if self.gate1_require_dens_native and not self.gate1_audit_dens_native:
+            msg = "gate1_require_dens_native=True requires gate1_audit_dens_native=True"
             raise ValueError(msg)
         return self
 

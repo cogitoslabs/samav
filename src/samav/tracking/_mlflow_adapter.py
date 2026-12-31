@@ -206,6 +206,50 @@ class MlflowTrackingBackend:
             msg = f"Failed to terminate MLflow run {run_id!r} with status {status!r}: {exc}"
             raise TrackingError(msg) from exc
 
+    def register_run_model_version(
+        self,
+        model_name: str,
+        run_id: str,
+        artifact_subpath: str,
+        *,
+        tags: Mapping[str, str] | None = None,
+        description: str | None = None,
+    ) -> str:
+        """Ensure registered model exists (race-safe) and create a version for run artifacts."""
+        try:
+            with _scoped_http_timeout(self._timeout_seconds):
+                try:
+                    self._client.get_registered_model(model_name)
+                except MlflowException as exc:
+                    if exc.error_code != "RESOURCE_DOES_NOT_EXIST":
+                        raise
+                    try:
+                        self._client.create_registered_model(
+                            name=model_name,
+                            description=description,
+                        )
+                    except MlflowException as create_exc:
+                        if create_exc.error_code != "RESOURCE_ALREADY_EXISTS":
+                            raise
+                run = self._client.get_run(run_id)
+                artifact_uri = str(run.info.artifact_uri).rstrip("/")
+                subpath = artifact_subpath.lstrip("/")
+                source = f"{artifact_uri}/{subpath}"
+                mv = self._client.create_model_version(
+                    name=model_name,
+                    source=source,
+                    run_id=run_id,
+                    tags=dict(tags) if tags else None,
+                    description=description,
+                )
+                return str(mv.version)
+        except MlflowException as exc:
+            msg = (
+                f"Failed to register model version {model_name!r} "
+                f"from run {run_id!r} ({artifact_subpath}): {exc}"
+            )
+            raise TrackingError(msg) from exc
+
     def set_registered_model_alias(self, model_name: str, alias: str, version: str) -> None:
         """Bind a Model Registry alias to a registered model version."""
         try:

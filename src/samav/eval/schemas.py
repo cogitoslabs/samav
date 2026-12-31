@@ -13,17 +13,24 @@ from samav.config.schema import (
     CheckpointType,
     ConcordanceAggregationMode,
     ConcordanceMetricName,
+    EncoderName,
     EvalCandidateMode,
     EvalCheckpointType,
     EvalMetricName,
     EvalModelName,
     EvalReferenceTeacherMode,
+    FoldCalibrationSubset,
+    Gate1CandidateModeChoice,
     IdentityProbeStage,
     Modality,
+    ModelAlias,
     SplitProtocol,
     StrictPath,
     TeacherMode,
+    TeacherModelName,
+    TeacherTrainerName,
     TransferMode,
+    validate_safe_rel_posix_path,
 )
 from samav.data.schemas import DvcStatus
 
@@ -1042,5 +1049,470 @@ class IdentityProbeVerificationResult(BaseModel):
     identity_probe_overall_passed: bool | None = None
     dvc_status: DvcStatus
     audit_report: IdentityProbeAuditReport | None = None
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# P1-S17: Automated Gate 1 Check & @champion Teacher Freeze schemas
+# ---------------------------------------------------------------------------
+
+CHAMPION_MANIFEST_FILENAME: Final[str] = "champion_manifest.json"
+GATE1_REPORT_FILENAME: Final[str] = "gate1_report.json"
+GATE1_EXPECTED_FILES: Final[frozenset[str]] = frozenset(
+    {CHAMPION_MANIFEST_FILENAME, GATE1_REPORT_FILENAME}
+)
+
+Gate1CheckName = Literal[
+    "deap_primary_eval",
+    "dens_native_eval",
+    "deap_to_dens_transfer",
+    "deap_identity_probe",
+    "dens_identity_probe",
+    "cross_story_lineage_parity",
+]
+GATE1_CHECK_ORDER: Final[tuple[Gate1CheckName, ...]] = (
+    "deap_primary_eval",
+    "dens_native_eval",
+    "deap_to_dens_transfer",
+    "deap_identity_probe",
+    "dens_identity_probe",
+    "cross_story_lineage_parity",
+)
+FreezeBundleStatus = Literal["champion", "diagnostic_only"]
+DENS_NO_EDA_CAVEAT: Final[str] = "dens_has_no_eda_channel_validates_multimodal_bridge_only"
+
+
+def gate1_lock_path(registry_dir: Path) -> Path:
+    """Return sibling lockfile path outside registry_dir so registry_dir stays orphan-free."""
+    return registry_dir.parent / f".{registry_dir.name}.gate1.lock"
+
+
+class UpstreamChampionModalityProvenance(BaseModel):
+    """Self-contained reader for modality provenance inside teacher_audit.json (P1-S17)."""
+
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    modality: Modality
+    encoder_name: EncoderName
+    embedding_dim: int = Field(ge=1)
+    norm_audit_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    encoder_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    input_parquet_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    fold_stats_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    apply_subject_baseline_centering: bool
+    apply_fold_local_zscore: bool
+    fold_calibration_subset: FoldCalibrationSubset
+
+
+class UpstreamChampionFoldRecord(BaseModel):
+    """Self-contained reader for fold checkpoint records inside teacher_audit.json (P1-S17)."""
+
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    protocol: SplitProtocol
+    fold_id: int = Field(ge=0)
+    fold_seed: int = Field(ge=0)
+    n_train_windows: int = Field(ge=1)
+    n_val_windows: int = Field(ge=1)
+    n_test_windows: int = Field(ge=1)
+    vk_epoch: int = Field(ge=1)
+    final_epoch: int = Field(ge=1)
+    vk_checkpoint_rel_path: str = Field(min_length=1, max_length=256)
+    vk_checkpoint_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    final_checkpoint_rel_path: str = Field(min_length=1, max_length=256)
+    final_checkpoint_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    pos_weight_valence: float = Field(gt=0.0, allow_inf_nan=False)
+    pos_weight_arousal: float = Field(gt=0.0, allow_inf_nan=False)
+
+
+class UpstreamChampionTeacherAudit(BaseModel):
+    """Self-contained reader for P1-S11/P1-S13 teacher_audit.json without samav.teacher import."""
+
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    mode: TeacherMode
+    model_name: TeacherModelName
+    trainer: TeacherTrainerName
+    modalities: tuple[Modality, ...]
+    modality_provenance: dict[Modality, UpstreamChampionModalityProvenance]
+    latent_dim: int = Field(ge=4, le=1024)
+    proj_dim: int = Field(ge=4, le=1024)
+    param_count: int = Field(ge=1)
+    seed: int = Field(ge=0)
+    is_synthetic: bool
+    n_subjects: int = Field(ge=1)
+    n_windows: int = Field(ge=1)
+    teacher_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    window_ids_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    split_sha256_by_protocol: dict[SplitProtocol, str]
+    oof_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    latents_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    fold_records: tuple[UpstreamChampionFoldRecord, ...]
+    passed: bool
+
+    @model_validator(mode="after")
+    def _validate_digests(self) -> "UpstreamChampionTeacherAudit":
+        if not self.modalities:
+            msg = "modalities must be non-empty"
+            raise ValueError(msg)
+        if not self.split_sha256_by_protocol:
+            msg = "split_sha256_by_protocol must be non-empty"
+            raise ValueError(msg)
+        for proto, digest in self.split_sha256_by_protocol.items():
+            if not _is_sha256_hex(digest):
+                msg = f"Invalid split SHA-256 digest for {proto!r}: {digest!r}"
+                raise ValueError(msg)
+        return self
+
+
+class FrozenModalityRecord(BaseModel):
+    """Frozen per-modality input embedding and normalization metadata anchored to deap_data_dir."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    modality: Modality
+    encoder_name: EncoderName
+    embedding_dim: int = Field(ge=1, le=4096)
+    encoder_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    norm_audit_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    apply_subject_baseline_centering: bool
+    apply_fold_local_zscore: bool
+    fold_calibration_subset: FoldCalibrationSubset
+    input_parquet_rel_path: str = Field(min_length=1, max_length=256)
+    input_parquet_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    fold_stats_rel_path: str = Field(min_length=1, max_length=256)
+    fold_stats_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    normalization_audit_rel_path: str = Field(min_length=1, max_length=256)
+    normalization_audit_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+
+    @model_validator(mode="after")
+    def _validate_paths(self) -> "FrozenModalityRecord":
+        validate_safe_rel_posix_path(
+            self.input_parquet_rel_path,
+            field_name="input_parquet_rel_path",
+        )
+        validate_safe_rel_posix_path(
+            self.fold_stats_rel_path,
+            field_name="fold_stats_rel_path",
+        )
+        validate_safe_rel_posix_path(
+            self.normalization_audit_rel_path,
+            field_name="normalization_audit_rel_path",
+        )
+        return self
+
+
+class FrozenFoldCheckpointRecord(BaseModel):
+    """Frozen fold checkpoint pair anchored to deap_data_dir with SHA-256 digests."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    protocol: SplitProtocol
+    fold_id: int = Field(ge=0)
+    fold_seed: int = Field(ge=0)
+    n_train_windows: int = Field(ge=1)
+    n_val_windows: int = Field(ge=1)
+    n_test_windows: int = Field(ge=1)
+    vk_epoch: int = Field(ge=1)
+    final_epoch: int = Field(ge=1)
+    pos_weight_valence: float = Field(gt=0.0, allow_inf_nan=False)
+    pos_weight_arousal: float = Field(gt=0.0, allow_inf_nan=False)
+    vk_checkpoint_rel_path: str = Field(min_length=1, max_length=256)
+    vk_checkpoint_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    final_checkpoint_rel_path: str = Field(min_length=1, max_length=256)
+    final_checkpoint_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+
+    @model_validator(mode="after")
+    def _validate_record(self) -> "FrozenFoldCheckpointRecord":
+        if self.vk_epoch > self.final_epoch:
+            msg = f"vk_epoch ({self.vk_epoch}) must be <= final_epoch ({self.final_epoch})"
+            raise ValueError(msg)
+        for field_name, rel_path in (
+            ("vk_checkpoint_rel_path", self.vk_checkpoint_rel_path),
+            ("final_checkpoint_rel_path", self.final_checkpoint_rel_path),
+        ):
+            validate_safe_rel_posix_path(rel_path, field_name=field_name)
+            if not rel_path.endswith(".safetensors"):
+                msg = f"{field_name} must end with '.safetensors', got {rel_path!r}"
+                raise ValueError(msg)
+        return self
+
+
+class ChampionTeacherManifest(BaseModel):
+    """Immutable Phase 2 handoff manifest (champion_manifest.json) in 1-way SHA-256 DAG."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    dataset: Literal["deap"] = "deap"
+    champion_mode: EvalCandidateMode
+    model_name: TeacherModelName
+    trainer: TeacherTrainerName
+    is_synthetic: bool
+    status: FreezeBundleStatus
+    selection_mode_requested: Gate1CandidateModeChoice
+    selection_reason: str = Field(min_length=1, max_length=512)
+    modalities: tuple[Modality, ...]
+    latent_dim: int = Field(ge=4, le=1024)
+    proj_dim: int = Field(ge=4, le=1024)
+    param_count: int = Field(ge=1)
+    n_subjects: int = Field(ge=2)
+    n_windows: int = Field(ge=2)
+    seed: int = Field(ge=0)
+    teacher_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    window_ids_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    manifest_rel_path: str = Field(min_length=1, max_length=256)
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    split_rel_paths_by_protocol: dict[SplitProtocol, str]
+    split_sha256_by_protocol: dict[SplitProtocol, str]
+    teacher_audit_rel_path: str = Field(min_length=1, max_length=256)
+    teacher_audit_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    oof_predictions_rel_path: str = Field(min_length=1, max_length=256)
+    oof_predictions_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    teacher_latents_rel_path: str = Field(min_length=1, max_length=256)
+    teacher_latents_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    modality_records: dict[Modality, FrozenModalityRecord]
+    fold_checkpoints: tuple[FrozenFoldCheckpointRecord, ...]
+    generated_at_utc: str = Field(min_length=1, max_length=64)
+    git_sha: str = Field(min_length=1, max_length=64)
+    config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    gate1_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+
+    @model_validator(mode="after")
+    def _validate_manifest(self) -> "ChampionTeacherManifest":
+        if self.champion_mode == "multimodal":
+            if self.modalities != ("eeg", "ppg") or self.model_name != "multimodal_teacher":
+                msg = (
+                    "champion_mode='multimodal' requires modalities=('eeg', 'ppg') "
+                    "and model_name='multimodal_teacher'"
+                )
+                raise ValueError(msg)
+        elif self.modalities != ("eeg", "ppg", "eda") or (
+            self.model_name != "full_multimodal_teacher"
+        ):
+            msg = (
+                "champion_mode='full_multimodal' requires modalities=('eeg', 'ppg', 'eda') "
+                "and model_name='full_multimodal_teacher'"
+            )
+            raise ValueError(msg)
+
+        if set(self.modality_records.keys()) != set(self.modalities):
+            msg = (
+                f"modality_records keys {sorted(self.modality_records.keys())} must match "
+                f"modalities {list(self.modalities)}"
+            )
+            raise ValueError(msg)
+
+        expected_protos = set(EVAL_PROTOCOLS)
+        if set(self.split_rel_paths_by_protocol.keys()) != expected_protos:
+            msg = f"split_rel_paths_by_protocol keys must equal {sorted(expected_protos)}"
+            raise ValueError(msg)
+        if set(self.split_sha256_by_protocol.keys()) != expected_protos:
+            msg = f"split_sha256_by_protocol keys must equal {sorted(expected_protos)}"
+            raise ValueError(msg)
+        for proto, digest in self.split_sha256_by_protocol.items():
+            if not _is_sha256_hex(digest):
+                msg = f"Invalid split_sha256_by_protocol[{proto!r}]: {digest!r}"
+                raise ValueError(msg)
+        for proto, rel_path in self.split_rel_paths_by_protocol.items():
+            validate_safe_rel_posix_path(
+                rel_path,
+                field_name=f"split_rel_paths_by_protocol[{proto}]",
+            )
+
+        for field_name, rel_path in (
+            ("manifest_rel_path", self.manifest_rel_path),
+            ("teacher_audit_rel_path", self.teacher_audit_rel_path),
+            ("oof_predictions_rel_path", self.oof_predictions_rel_path),
+            ("teacher_latents_rel_path", self.teacher_latents_rel_path),
+        ):
+            validate_safe_rel_posix_path(rel_path, field_name=field_name)
+
+        if self.is_synthetic and self.status == "champion":
+            msg = "Synthetic bundles are forbidden from carrying status='champion'"
+            raise ValueError(msg)
+
+        if not self.fold_checkpoints:
+            msg = "fold_checkpoints must be non-empty"
+            raise ValueError(msg)
+        keys = [(r.protocol, r.fold_id) for r in self.fold_checkpoints]
+        if len(set(keys)) != len(keys):
+            msg = "fold_checkpoints must have unique (protocol, fold_id) keys"
+            raise ValueError(msg)
+        if keys != sorted(keys):
+            msg = "fold_checkpoints must be strictly sorted by (protocol, fold_id)"
+            raise ValueError(msg)
+        return self
+
+
+class Gate1CheckItem(BaseModel):
+    """Single traffic-light check row in the unified Phase 1 Gate 1 report."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    name: Gate1CheckName
+    required: bool
+    evaluated: bool
+    integrity_passed: bool
+    passed: bool
+    summary_metric: float | None = Field(default=None, allow_inf_nan=False)
+    detail: str = Field(min_length=1, max_length=512)
+    caveats: tuple[str, ...] = Field(default=(), max_length=16)
+    source_audit_rel_path: str | None = Field(default=None, max_length=256)
+    source_audit_sha256: str | None = Field(default=None, pattern=SHA256_HEX_PATTERN)
+
+    @field_validator("caveats")
+    @classmethod
+    def _validate_caveats(cls, values: tuple[str, ...]) -> tuple[str, ...]:
+        for entry in values:
+            if not (1 <= len(entry) <= 256):
+                msg = f"Each caveat must be 1..256 chars, got length {len(entry)}"
+                raise ValueError(msg)
+        return values
+
+    @field_validator("source_audit_rel_path")
+    @classmethod
+    def _validate_source_rel_path(cls, value: str | None) -> str | None:
+        if value is not None:
+            validate_safe_rel_posix_path(value, field_name="source_audit_rel_path")
+        return value
+
+
+class Gate1Report(BaseModel):
+    """Persisted Gate 1 Go/No-Go report (gate1_report.json) pinning champion_manifest_sha256."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    selection_mode_requested: Gate1CandidateModeChoice
+    selected_champion_mode: EvalCandidateMode
+    selection_reason: str = Field(min_length=1, max_length=512)
+    candidate_mean_primary_metric_by_mode: dict[EvalCandidateMode, float]
+    candidate_deap_gate_passed_by_mode: dict[EvalCandidateMode, bool]
+    marginal_eda_lift_summary: str | None = Field(default=None, max_length=512)
+    is_synthetic: bool
+    trainer: TeacherTrainerName
+    status: FreezeBundleStatus
+    checks: tuple[Gate1CheckItem, ...]
+    required_checks_passed: int = Field(ge=0, le=6)
+    required_checks_total: int = Field(ge=1, le=6)
+    gate1_overall_passed: bool
+    lineage_parity_passed: bool
+    lineage_errors: tuple[str, ...] = Field(default=(), max_length=64)
+    champion_manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    deap_manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    dens_manifest_sha256: str | None = Field(default=None, pattern=SHA256_HEX_PATTERN)
+    generated_at_utc: str = Field(min_length=1, max_length=64)
+    git_sha: str = Field(min_length=1, max_length=64)
+    config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    gate1_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    cache_hit: bool = False
+    elapsed_sec: float = Field(gt=0.0, allow_inf_nan=False)
+    dvc_status: DvcStatus
+    mlflow_run_id: str | None = Field(default=None, max_length=128)
+    mlflow_model_name: str | None = Field(default=None, pattern=SAFE_IDENTIFIER_PATTERN)
+    mlflow_model_version: str | None = Field(default=None, pattern=r"^[1-9][0-9]*$")
+    mlflow_alias: ModelAlias | None = None
+    passed: bool
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @model_validator(mode="after")
+    def _validate_report_invariants(self) -> "Gate1Report":
+        if tuple(c.name for c in self.checks) != GATE1_CHECK_ORDER:
+            msg = f"checks must follow exact canonical order {GATE1_CHECK_ORDER!r}"
+            raise ValueError(msg)
+        for mode, score in self.candidate_mean_primary_metric_by_mode.items():
+            if not math.isfinite(score) or not (0.0 <= score <= 1.0):
+                msg = (
+                    f"candidate_mean_primary_metric_by_mode[{mode!r}] must be finite in [0, 1], "
+                    f"got {score!r}"
+                )
+                raise ValueError(msg)
+        if self.selected_champion_mode not in self.candidate_mean_primary_metric_by_mode:
+            msg = "selected_champion_mode missing from candidate_mean_primary_metric_by_mode"
+            raise ValueError(msg)
+        if self.selected_champion_mode not in self.candidate_deap_gate_passed_by_mode:
+            msg = "selected_champion_mode missing from candidate_deap_gate_passed_by_mode"
+            raise ValueError(msg)
+
+        expected_total = sum(1 for c in self.checks if c.required)
+        expected_passed = sum(1 for c in self.checks if c.required and c.passed)
+        if self.required_checks_total != expected_total:
+            msg = (
+                f"required_checks_total ({self.required_checks_total}) must equal {expected_total}"
+            )
+            raise ValueError(msg)
+        if self.required_checks_passed != expected_passed:
+            msg = (
+                f"required_checks_passed ({self.required_checks_passed}) "
+                f"must equal {expected_passed}"
+            )
+            raise ValueError(msg)
+
+        expected_overall = (
+            self.lineage_parity_passed and self.required_checks_passed == self.required_checks_total
+        )
+        if self.gate1_overall_passed != expected_overall:
+            msg = (
+                f"gate1_overall_passed ({self.gate1_overall_passed}) must equal {expected_overall}"
+            )
+            raise ValueError(msg)
+
+        expected_status: FreezeBundleStatus = (
+            "champion"
+            if (self.gate1_overall_passed and not self.is_synthetic and self.passed)
+            else "diagnostic_only"
+        )
+        if self.status != expected_status:
+            msg = f"status ({self.status!r}) must equal {expected_status!r}"
+            raise ValueError(msg)
+        if self.mlflow_alias == "champion" and self.status != "champion":
+            msg = "mlflow_alias='champion' is forbidden unless status == 'champion'"
+            raise ValueError(msg)
+        return self
+
+
+class Gate1DryRunPlan(BaseModel):
+    """Side-effect-free pre-flight plan returned by plan_gate1_dry_run()."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    selection_mode_requested: Gate1CandidateModeChoice
+    selected_champion_mode: EvalCandidateMode
+    selection_reason: str = Field(min_length=1, max_length=512)
+    is_synthetic: bool
+    trainer: TeacherTrainerName
+    deap_data_dir: StrictPath
+    dens_data_dir: StrictPath
+    transfer_dir: StrictPath
+    registry_dir: StrictPath
+    upstream_audits_found: dict[str, bool]
+    expected_frozen_checkpoints: int = Field(ge=1)
+    would_pass_gate1: bool
+    would_freeze_status: FreezeBundleStatus
+    would_register_mlflow_champion: bool
+    warnings: tuple[str, ...] = ()
+
+
+class Gate1VerificationResult(BaseModel):
+    """Read-only 4-gate verification outcome for P1-S17 Gate 1 freeze bundle."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    passed: bool
+    registry_dir: StrictPath
+    is_synthetic: bool
+    selected_champion_mode: EvalCandidateMode | None = None
+    status: FreezeBundleStatus | None = None
+    gate1_overall_passed: bool | None = None
+    verified_checkpoint_count: int = Field(ge=0)
+    verified_artifact_count: int = Field(ge=0)
+    dvc_status: DvcStatus
+    report: Gate1Report | None = None
+    manifest: ChampionTeacherManifest | None = None
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()

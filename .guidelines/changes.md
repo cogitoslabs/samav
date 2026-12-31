@@ -18,3 +18,4 @@
 | P1-S14 | DENS (ds003751) Onboarding, Canonicalization & Alignment | Completed | 2026-12-30 |
 | P1-S15 | Cross-Dataset Teacher Validation (DENS) | Completed | 2026-12-31 |
 | P1-S16 | Subject-Identity Linear Probe Audit | Completed | 2026-12-31 |
+| P1-S17 | Automated Gate 1 Check & @champion Teacher Freeze | Build in Progress | 2026-12-31 |

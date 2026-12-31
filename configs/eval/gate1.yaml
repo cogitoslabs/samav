@@ -1,0 +1,16 @@
+defaults:
+  - /eval/default@_here_
+  - _self_
+
+gate1_subdir: registry/teacher_champion
+synthetic_gate1_subdir: synthetic/registry/teacher_champion
+gate1_candidate_mode: auto
+gate1_deap_use_r12_equiv_for_full_mm: true
+gate1_require_deap_eval: true
+gate1_require_dens_native: false
+gate1_audit_dens_native: true
+gate1_require_transfer: true
+gate1_require_identity_probe: true
+gate1_mlflow_model_name: samav-teacher-deap
+gate1_max_manifest_json_bytes: 1048576
+gate1_max_referenced_checkpoints: 128

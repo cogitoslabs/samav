@@ -1,0 +1,19 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature design P1-S17"
+
+--- OUTPUT ---
+Technical design for **P1-S17 (Automated Gate 1 Check & `@champion` Teacher Freeze)** is complete:
+
+- **Technical Specification:** [TS-P1-S17.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S17.md)
+- **Change Log Updated:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L21) (`Status: Design Completed`, `2026-12-31`)
+
+### Key Verified Design Highlights
+- **Live Contracts Verified (zero spikes needed):** Confirmed `mlflow 3.18.1` Registry APIs (`create_registered_model`, `create_model_version`, `set_registered_model_alias`), live `EvalAuditReport` / `TransferAuditReport` / `IdentityProbeAuditReport` / `TeacherAuditReport` schemas, `read_verified_f32_safetensors`, `pipeline_lock`, and flattened `SamavConfig` parameter budget (`321 -> 333 / 384`, leaving `51` slots of headroom).
+- **Locked Policies & Contracts:** Implements Option 1A (`full_multimodal` R1.2-parity 24-slice comparison, 12-cell `"auto"` tie-breaker, diagnostic Native DENS) and Option 2A (always-write 2-file local freeze bundle with strict `status = "champion"` and `--freeze` / `--allow-diagnostic-freeze` guardrails) over a 1-way SHA-256 DAG (`upstream files -> champion_manifest.json -> gate1_report.json`).
+- **Isolation, Concurrency & Hygiene:** Keeps `src/samav/eval/gate1.py` 100% pure-Python/NumPy/PyArrow, isolates `mlflow` exclusively inside `src/samav/tracking/_mlflow_adapter.py`, stages & 4-gate-verifies outputs under `gate1_lock_path` before atomic swap, adds `data/registry/` to `.gitignore` / `tests/test_repo_hygiene.py`, registers disjoint DVC stage `gate1_freeze`, and specifies offline unit, SQLite MLflow, `AppTest` Page 15, boundary, and multi-root CI tests.
+
+Next step: run `/feature design-review P1-S17` or proceed to `/feature build P1-S17`.
+
+SESSION: 1eb3e615-f927-4b5d-b4fb-ff7df5943222
+[USAGE] 02_design: in=166559 cache_read=1394554 out=24747 total=191306
+
+STATUS: EXIT 0 (220.1s)

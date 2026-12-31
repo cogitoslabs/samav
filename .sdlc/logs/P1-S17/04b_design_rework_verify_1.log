@@ -1,0 +1,26 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions --output-format stream-json --conversation d9ddcc22-c7b4-4d7c-8eb5-edca0df50273 -p "/feature design-rework-verify P1-S17"
+
+--- OUTPUT ---
+Rework is present. Let me inspect key sections.
+I checked the reworked [TS-P1-S17.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S17.md) against the 10 review comments and marked all of them `closed` in [P1-S17.md](file:///E:/dev/samav/.sdlc/design_review/P1-S17.md). I read the spec only; I didn't run any code or tests. The TS file is untracked, so there was no `git diff` and I compared the current text against the review comments.
+
+**Counts:** 10 closed, 0 open.
+
+How each comment was resolved:
+- **D-1:** The flow is now a three-phase commit. The bundle is staged, verified and swapped in locally first. The MLflow model version is created without an alias, and `@champion` is bound last. If binding the alias fails, the local bundle stays valid and a cached `--freeze` retries it. Fault-injection tests are listed.
+- **D-2:** A new decision (DT-9) states that the freeze covers SHA-256 pointers and tensor shapes only, not copies of the checkpoints. Archiving relies on DVC, and Phase 2 must run `verify_gate1()` first.
+- **D-3:** DT-10 adds a mandatory caveat on the DENS checks whenever `full_multimodal` is selected.
+- **D-4:** The spec now cites the live concordance code. The 12-cell and 24-slice counts are derived from config, with a test that overrides the targets and checkpoints.
+- **D-5:** The cached-bundle promotion is spelled out: a new run, an `os.replace` rewrite of the report, a re-verify, and no double registration on repeat.
+- **D-6:** `--freeze` with `--skip-cloud` on real data now emits a warning and Page 15 shows "not registered".
+- **D-7:** The spec confirms `eval_dens_native` outputs `data/eval/dens/multimodal`. It also notes that the teacher, identity-probe and `gate1_freeze` DVC deps must change together if the default EEG encoder is switched to `reve`.
+- **D-8:** Stale `.tmp_gate1_*` and `.bak_gate1_*` directories are swept under the lock. The spec also handles the `RESOURCE_ALREADY_EXISTS` race.
+- **D-9:** Report tuples now have length caps, the Run button is disabled while running, and the audit count is corrected to 6.
+- **D-10:** Drift tests are named, the path validator is reused, and a lineage-error truth table is added.
+
+**Design verified — ready for build**
+
+SESSION: d9ddcc22-c7b4-4d7c-8eb5-edca0df50273
+[USAGE] 04b_design_rework_verify: in=138901 cache_read=1019166 out=11467 total=150368
+
+STATUS: EXIT 0 (42.6s)

@@ -19,6 +19,7 @@ from samav.config.schema import (
     SAFE_IDENTIFIER_PATTERN,
     EncoderName,
     EvalCandidateMode,
+    Gate1CandidateModeChoice,
     IdentityProbeModesChoice,
     SamavConfig,
     TransferMode,
@@ -29,6 +30,12 @@ from samav.eval._io import (
     build_eval_config_overrides,
     read_bounded_eval_parquet,
     resolve_eval_context,
+)
+from samav.eval.gate1 import (
+    Gate1PipelineRequest,
+    plan_gate1_dry_run,
+    run_gate1_pipeline,
+    verify_gate1,
 )
 from samav.eval.identity_probe import (
     IdentityProbeRequest,
@@ -47,6 +54,9 @@ from samav.eval.schemas import (
     EvalAuditReport,
     EvalDryRunPlan,
     EvalVerificationResult,
+    Gate1DryRunPlan,
+    Gate1Report,
+    Gate1VerificationResult,
     IdentityProbeAuditReport,
     IdentityProbeDryRunPlan,
     IdentityProbeVerificationResult,
@@ -1277,6 +1287,287 @@ def eval_verify_identity_probe_cmd(
         typer.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
     else:
         _render_identity_probe_verification(result)
+
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
+# ---------------------------------------------------------------------------
+# P1-S17 Automated Gate 1 Check & @champion Teacher Freeze CLI subcommands
+# ---------------------------------------------------------------------------
+
+Gate1CandidateOpt = Annotated[
+    Gate1CandidateModeChoice | None,
+    typer.Option(
+        "--candidate-mode",
+        help="Champion candidate selection policy: auto, multimodal, or full_multimodal.",
+    ),
+]
+Gate1DeapDirOpt = Annotated[
+    Path | None,
+    typer.Option("--deap-data-dir", help="Override data root for DEAP artifacts."),
+]
+Gate1DensDirOpt = Annotated[
+    Path | None,
+    typer.Option("--dens-data-dir", help="Override data root for DENS artifacts."),
+]
+Gate1TransferDirOpt = Annotated[
+    Path | None,
+    typer.Option("--transfer-dir", help="Override DEAP -> DENS transfer directory."),
+]
+Gate1RegistryDirOpt = Annotated[
+    Path | None,
+    typer.Option("--registry-dir", help="Override Gate 1 freeze bundle output directory."),
+]
+Gate1TrainerOpt = Annotated[
+    Literal["torch", "mock"] | None,
+    typer.Option("--expected-trainer", help="Assert teacher trainer (torch|mock)."),
+]
+
+
+def _load_gate1_config(
+    *,
+    config_dir: Path | None,
+    overrides: list[str] | None,
+) -> SamavConfig:
+    resolved_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    extra = list(overrides or ())
+    has_eval_preset = any(ov.lstrip("+~ ").startswith("eval=") for ov in extra)
+    if not has_eval_preset:
+        extra.insert(0, "eval=gate1")
+    cfg = load_config(ConfigLoadRequest(config_dir=resolved_dir, overrides=tuple(extra)))
+    if cfg.eval is None:
+        msg = "SamavConfig.eval is missing from configuration"
+        raise EvaluationError(msg)
+    return cfg
+
+
+def _render_gate1_dry_run_plan(plan: Gate1DryRunPlan) -> None:
+    table = Table(title="Gate 1 Freeze Dry-Run Plan")
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    table.add_row("Requested Mode", plan.selection_mode_requested)
+    table.add_row("Selected Champion", plan.selected_champion_mode)
+    table.add_row("Selection Reason", plan.selection_reason)
+    table.add_row("Trainer / Synthetic", f"{plan.trainer} / {plan.is_synthetic}")
+    table.add_row("Expected Frozen Ckpts", str(plan.expected_frozen_checkpoints))
+    table.add_row("Would Pass Gate 1", str(plan.would_pass_gate1))
+    table.add_row("Would Freeze Status", plan.would_freeze_status)
+    table.add_row("Would Register @champion", str(plan.would_register_mlflow_champion))
+    table.add_row("Registry Dir", str(plan.registry_dir))
+    for name, present in sorted(plan.upstream_audits_found.items()):
+        table.add_row(f"Upstream: {name}", "present" if present else "missing")
+    _console.print(table)
+    for warn in plan.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+
+
+def _render_gate1_report(report: Gate1Report) -> None:
+    g_style = "bold green" if report.gate1_overall_passed else "bold red"
+    s_style = "bold green" if report.status == "champion" else "yellow"
+    _console.print(
+        f"[bold]Phase 1 Gate 1 Freeze — {report.selected_champion_mode}[/bold] "
+        f"(trainer={report.trainer}, synthetic={report.is_synthetic}, "
+        f"cache_hit={report.cache_hit}, dvc={report.dvc_status}, {report.elapsed_sec:.2f}s)"
+    )
+    _console.print(
+        f"  Overall Gate 1 : [{g_style}]"
+        f"{'PASS' if report.gate1_overall_passed else 'BLOCKED'}[/{g_style}] "
+        f"({report.required_checks_passed}/{report.required_checks_total} required checks passed)"
+    )
+    _console.print(
+        f"  Bundle Status  : [{s_style}]{report.status}[/{s_style}] | "
+        f"MLflow: {report.mlflow_model_name or '-'} "
+        f"v{report.mlflow_model_version or '-'} "
+        f"@{report.mlflow_alias or 'not registered'}"
+    )
+    _console.print(f"  Selection      : {report.selection_reason}")
+    if report.marginal_eda_lift_summary:
+        _console.print(f"  Marginal EDA   : {report.marginal_eda_lift_summary}")
+
+    table = Table(title="Gate 1 Checklist")
+    table.add_column("Check", style="cyan")
+    table.add_column("Req")
+    table.add_column("Integrity")
+    table.add_column("Verdict")
+    table.add_column("Metric", justify="right")
+    table.add_column("Detail")
+    for item in report.checks:
+        v_str = (
+            "[bold green]PASS[/bold green]"
+            if item.passed
+            else ("[yellow]DIAG[/yellow]" if not item.required else "[bold red]FAIL[/bold red]")
+        )
+        m_str = f"{item.summary_metric:+.4f}" if item.summary_metric is not None else "-"
+        caveat_note = f" [caveats: {', '.join(item.caveats)}]" if item.caveats else ""
+        table.add_row(
+            item.name,
+            "yes" if item.required else "no",
+            "OK" if item.integrity_passed else "FAIL",
+            v_str,
+            m_str,
+            f"{item.detail}{caveat_note}",
+        )
+    _console.print(table)
+    for err in report.lineage_errors:
+        _console.print(f"[red]LINEAGE:[/red] {err}")
+    for warn in report.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+    for err in report.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+def _render_gate1_verification(result: Gate1VerificationResult) -> None:
+    style = "bold green" if result.passed else "bold red"
+    table = Table(title="Gate 1 Freeze Verification")
+    table.add_column("Check", style="cyan")
+    table.add_column("Value")
+    table.add_row("Verification", f"[{style}]{'PASS' if result.passed else 'FAIL'}[/{style}]")
+    table.add_row("Registry Dir", str(result.registry_dir))
+    table.add_row("Champion Mode", str(result.selected_champion_mode))
+    table.add_row("Bundle Status", str(result.status))
+    table.add_row("Gate 1 Overall Passed", str(result.gate1_overall_passed))
+    table.add_row("Verified Checkpoints", str(result.verified_checkpoint_count))
+    table.add_row("Verified Artifacts", str(result.verified_artifact_count))
+    table.add_row("DVC Status", result.dvc_status)
+    _console.print(table)
+    for warn in result.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+    for err in result.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+@eval_app.command("gate1")
+def eval_gate1_cmd(
+    candidate_mode: Gate1CandidateOpt = None,
+    expected_trainer: Gate1TrainerOpt = None,
+    freeze: Annotated[
+        bool,
+        typer.Option(
+            "--freeze",
+            help="Enforce Gate 1 pass and promote @champion in MLflow on real passing runs.",
+        ),
+    ] = False,
+    allow_diagnostic_freeze: Annotated[
+        bool,
+        typer.Option(
+            "--allow-diagnostic-freeze",
+            help="Allow --freeze to exit 0 with status='diagnostic_only' when Gate 1 fails.",
+        ),
+    ] = False,
+    fail_on_gate: Annotated[
+        bool,
+        typer.Option("--fail-on-gate", help="Exit 1 when gate1_overall_passed is False."),
+    ] = False,
+    synthetic: SyntheticOpt = False,
+    strict_full: StrictFullOpt = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Bypass cache hit and regenerate Gate 1 freeze bundle."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate upstream audits without writing outputs."),
+    ] = False,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip MLflow logging and @champion registration."),
+    ] = False,
+    skip_dvc: SkipDvcOpt = False,
+    data_dir: DataDirOpt = None,
+    deap_data_dir: Gate1DeapDirOpt = None,
+    dens_data_dir: Gate1DensDirOpt = None,
+    transfer_dir: Gate1TransferDirOpt = None,
+    registry_dir: Gate1RegistryDirOpt = None,
+    config_dir: ConfigDirOpt = None,
+    override: OverridesOpt = None,
+    output_format: FormatOpt = "text",
+) -> None:
+    """Evaluate unified Phase 1 Gate 1 checklist and materialize Teacher freeze bundle."""
+    try:
+        cfg = _load_gate1_config(config_dir=config_dir, overrides=override)
+        req = Gate1PipelineRequest(
+            config=cfg,
+            candidate_mode=candidate_mode,
+            expected_trainer=expected_trainer,
+            freeze=freeze,
+            allow_diagnostic_freeze=allow_diagnostic_freeze,
+            synthetic=synthetic,
+            strict_full=strict_full,
+            force=force,
+            skip_cloud=resolve_skip_cloud(skip_cloud),
+            skip_dvc=skip_dvc,
+            data_dir=data_dir,
+            deap_data_dir=deap_data_dir,
+            dens_data_dir=dens_data_dir,
+            transfer_dir=transfer_dir,
+            registry_dir=registry_dir,
+        )
+        if dry_run:
+            plan = plan_gate1_dry_run(req)
+            if output_format == "json":
+                typer.echo(json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True))
+            else:
+                _render_gate1_dry_run_plan(plan)
+            return
+        report = run_gate1_pipeline(req)
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_gate1_report(report)
+
+    if not report.passed:
+        raise typer.Exit(code=1)
+    if fail_on_gate and not report.gate1_overall_passed:
+        raise typer.Exit(code=1)
+    if freeze and not report.gate1_overall_passed and not allow_diagnostic_freeze:
+        raise typer.Exit(code=1)
+
+
+@eval_app.command("verify-gate1")
+def eval_verify_gate1_cmd(
+    candidate_mode: Gate1CandidateOpt = None,
+    expected_trainer: Gate1TrainerOpt = None,
+    synthetic: SyntheticOpt = False,
+    strict_full: StrictFullOpt = False,
+    skip_dvc: SkipDvcOpt = False,
+    data_dir: DataDirOpt = None,
+    deap_data_dir: Gate1DeapDirOpt = None,
+    dens_data_dir: Gate1DensDirOpt = None,
+    transfer_dir: Gate1TransferDirOpt = None,
+    registry_dir: Gate1RegistryDirOpt = None,
+    config_dir: ConfigDirOpt = None,
+    override: OverridesOpt = None,
+    output_format: FormatOpt = "text",
+) -> None:
+    """Read-only 4-gate verification of persisted Gate 1 freeze bundle."""
+    try:
+        cfg = _load_gate1_config(config_dir=config_dir, overrides=override)
+        result = verify_gate1(
+            config=cfg,
+            candidate_mode=candidate_mode,
+            expected_trainer=expected_trainer,
+            synthetic=synthetic,
+            strict_full=strict_full,
+            check_dvc=not skip_dvc,
+            data_dir=data_dir,
+            deap_data_dir=deap_data_dir,
+            dens_data_dir=dens_data_dir,
+            transfer_dir=transfer_dir,
+            registry_dir=registry_dir,
+        )
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_gate1_verification(result)
 
     if not result.passed:
         raise typer.Exit(code=1)

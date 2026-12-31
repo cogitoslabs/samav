@@ -333,3 +333,28 @@ stages:
       - data/teacher/dens/multimodal
     outs:
       - data/eval/identity_probe/dens
+  gate1_freeze:
+    cmd: uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --skip-cloud --skip-dvc
+    deps:
+      - configs/eval/default.yaml
+      - configs/eval/gate1.yaml
+      - src/samav/eval
+      - data/processed/deap/manifest.parquet
+      - data/splits/deap
+      - data/embeddings/deap/eeg/luna
+      - data/embeddings/deap/ppg/normwear2
+      - data/embeddings/deap/eda/edamame
+      - data/normalized/deap/eeg/luna
+      - data/normalized/deap/ppg/normwear2
+      - data/normalized/deap/eda/edamame
+      - data/teacher/deap/eeg_only
+      - data/teacher/deap/multimodal
+      - data/teacher/deap/full_multimodal
+      - data/eval/deap/multimodal
+      - data/eval/deap/full_multimodal
+      - data/eval/dens/multimodal
+      - data/eval/transfer/deap_to_dens
+      - data/eval/identity_probe/deap
+      - data/eval/identity_probe/dens
+    outs:
+      - data/registry/teacher_champion
