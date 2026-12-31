@@ -1,0 +1,20 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json --conversation 182dc84d-f467-406e-9f53-e9e40976755b -p "/feature doc-rework-verify P1-S15"
+
+--- OUTPUT ---
+Verified commit `a927663` against [Doc-P1-S15.md](file:///E:/dev/samav/docs/Doc-P1-S15.md) and updated [P1-S15.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S15.md):
+
+- **DOC-1 (`closed`):** Workflow 2 now has PowerShell 5.1 and `bash` blocks with error-stopping chaining, moves the `# Dry-run eval...` comment above `samav eval run dens --dry-run`, and documents `--group biosignal` plus `--skip-cloud`/`--skip-dvc` behavior.
+- **DOC-2 (`closed`):** `SAMAV_SKIP_CLOUD` scope now lists local/CI readers (`resolve_skip_cloud()`, `mlflow_run()`, `smoke.py`, `eda_helpers.py`), clarifies containers do not declare/forward it (`-e SAMAV_SKIP_CLOUD=1` required), notes remote-worker injection (`aws_spot.py`, `colab.py`), and notes `mlflow_run()` raises `TrackingError`.
+- **DOC-3 (`closed`):** Changed-files list now includes `docs/Doc-P1-S15.md` and splits `dens_synthetic.py` (`v2` emitter + discordance) from `dens.py` (`v1`/`v2` reader). *(Non-blocking note: `.sdlc/doc_review/P1-S15.md` itself was subsequently added in `a927663`.)*
+- **DOC-4 (`closed`):** `compute_transfer_config_hash()` now explicitly notes excluded path (`transfer_subdir`, `synthetic_transfer_subdir`) and operational (`bootstrap_chunk_size`, `concordance_include_references`) fields.
+- **DOC-5 (`closed`):** Page 13 UI section now lists Tab 2's 5 selectors, adds `--source`/`--target` to CLI-only flags, notes hardcoded `deap`/`dens`, and distinguishes `eval transfer` vs. `eval verify-transfer` flag scope.
+- **DOC-6 (`closed`):** Workflow 1 `data run deap` now includes `--skip-dvc`, and `compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache` is documented as the `configs/compute/colab_gpu.yaml` default.
+- **DOC-7 (`closed`):** Track B DVC stage now clarifies `configs/splits/dens.yaml` is only auto-composed into `SamavConfig` by `_load_transfer_config()` and `data/splits/dens/` is never read.
+
+**Counts:** `7 closed`, `0 open`  
+**Verdict:** Docs verified — ready to complete
+
+SESSION: 182dc84d-f467-406e-9f53-e9e40976755b
+[USAGE] 12_doc_rework_verify: in=260699 cache_read=3957211 out=37555 total=298254
+
+STATUS: EXIT 0 (39.4s)

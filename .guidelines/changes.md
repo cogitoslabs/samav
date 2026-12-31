@@ -16,4 +16,4 @@
 | P1-S12 | Paired Subject-Level Bootstrap CI & DEAP Concordance Audit | Completed | 2026-12-29 |
 | P1-S13 | Frozen EDA Foundation Model Integration | Completed | 2026-12-30 |
 | P1-S14 | DENS (ds003751) Onboarding, Canonicalization & Alignment | Completed | 2026-12-30 |
-| P1-S15 | Cross-Dataset Teacher Validation (DENS) | Docs Completed | 2026-12-31 |
+| P1-S15 | Cross-Dataset Teacher Validation (DENS) | Completed | 2026-12-31 |
