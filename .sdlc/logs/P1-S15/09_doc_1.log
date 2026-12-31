@@ -1,0 +1,13 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature doc P1-S15"
+
+--- OUTPUT ---
+Created user documentation for **P1-S15** and updated the change log:
+
+- **Created:** [Doc-P1-S15.md](file:///E:/dev/samav/docs/Doc-P1-S15.md)
+  - Task-first layout covering **Overview & Glossary** (with Track A / Track B / Synthetic comparison table), **How to Use** (manual-setup parameters first, single-command `uv sync --frozen` prerequisites, cross-platform PowerShell 5.1 & `bash` workflows leading with `--dry-run`, and **Page 13** Workbench UI guide), **Common Operations & Troubleshooting** (exact source error strings and quiet lock-blocking behavior), **Appendix: Architecture & Reference** (verified `transfer.yaml` / `EvalConfig` fields, flattened `312 / 384` param count, `SAMAV_SKIP_CLOUD`, CLI flags/exit codes `0`/`1`/`2`, 11 DVC stages, complete `git diff --name-only b12c2d8..HEAD` list including `_transfer_io.py` / `_transfer_verifier.py`, and link to [P1-S15.md](file:///E:/dev/samav/.sdlc/test_results/P1-S15.md)), and **Limitations & Known Issues**.
+- **Updated:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L19) — set `P1-S15` status to `Docs Completed` with date `2026-12-31`.
+
+SESSION: 64f0c7cf-26ec-407b-93be-3792bce5077d
+[USAGE] 09_doc: in=189618 cache_read=2179562 out=15913 total=205531
+
+STATUS: EXIT 0 (125.2s)

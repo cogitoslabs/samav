@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation 64f0c7cf-26ec-407b-93be-3792bce5077d -p "/feature doc-rework P1-S15"
+
+--- OUTPUT ---
+Applied all 7 doc-review rework fixes to [Doc-P1-S15.md](file:///E:/dev/samav/docs/Doc-P1-S15.md) and updated acceptance statuses in [P1-S15.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S15.md) (all `accepted`, `action status` left `open` for verify):
+
+- **DOC-1 (`med`):** Added PowerShell 5.1 parity and `&&` / `$LASTEXITCODE` error-stopping to Workflow 2, moved the dry-run comment directly above `samav eval run dens --dry-run`, noted the `--group biosignal` prerequisite for `baselines run dens`, and explained omitting `--skip-cloud`/`--skip-dvc` on remote/tracked steps.
+- **DOC-2 (`med`):** Corrected `SAMAV_SKIP_CLOUD` scope across local/CI (`resolve_skip_cloud()`, `mlflow_run()`, `smoke.py`, `eda_helpers.py`), containers (not declared/forwarded in `Dockerfile.base` or `docker-compose.yml`; pass `-e SAMAV_SKIP_CLOUD=1`), and remote workers (injected as `"1"` in `aws_spot.py`/`colab.py`).
+- **DOC-3 (`low`):** Added `docs/Doc-P1-S15.md` to the changed-files list (`65` files total) and separated `dens_synthetic.py` (`v2` emitter + discordance) from `dens.py` (backward-compatible `v1`/`v2` reader).
+- **DOC-4 (`low`):** Clarified `compute_transfer_config_hash()` excludes path fields (`transfer_subdir`, `synthetic_transfer_subdir`) and non-transfer operational fields (`bootstrap_chunk_size`, `concordance_include_references`).
+- **DOC-5 (`low`):** Added Tab 2's 5 filter selectors, added `--source`/`--target` to Page 13's CLI-only flags, and scoped that list to `samav eval transfer` vs. `verify-transfer`.
+- **DOC-6 (`low`):** Added `--skip-dvc` to Workflow 1 `samav data run deap` and noted `compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache` is already the default in `configs/compute/colab_gpu.yaml`.
+- **DOC-7 (`low`):** Clarified `configs/splits/dens.yaml` is only auto-composed into `SamavConfig` by `_load_transfer_config()` for config/lock settings (`data/splits/dens/` is never read).
+
+SESSION: 64f0c7cf-26ec-407b-93be-3792bce5077d
+[USAGE] 11_doc_rework: in=205355 cache_read=2893960 out=23895 total=229250
+
+STATUS: EXIT 0 (40.6s)

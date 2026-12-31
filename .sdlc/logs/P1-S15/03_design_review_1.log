@@ -1,0 +1,25 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature design-review P1-S15"
+
+--- OUTPUT ---
+The design review of P1-S15 is done and the verdict is **Needs changes**. I wrote 14 comments to [P1-S15.md](file:///E:/dev/samav/.sdlc/design_review/P1-S15.md): 3 high, 6 medium and 5 low, all open. I checked the technical spec against the live code. I didn't run any tests or builds.
+
+The three high items:
+- **D-1:** `transfer_config_hash` is used for cache hits and the Gate 1 check, but the spec never defines it. Because `compute_eval_config_hash` now ignores every `transfer_*` field, changing the threshold wouldn't invalidate the cache.
+- **D-2:** The rule for rolling up the three transfer verdicts has unresolved drafting text. It contradicts itself for runs with only one mode, and the expected row counts for those runs aren't stated.
+- **D-3:** Changing the synthetic DENS generator alters the existing P1-S14 fixtures, hashes and caches. The spec records no regeneration path or version bump.
+
+The medium items cover:
+- GELU parity: the torch check only runs when torch is installed.
+- Bounds: the checkpoint size and other limits have no config source.
+- Refactor risk: the shared config helper touches 5 call sites.
+- ECG feature extraction: it was never checked on real-shaped DENS data.
+- Upstream field names: they weren't confirmed against the live schemas.
+- Chance baseline: its zero-length prediction array is ambiguous.
+- Bootstrap helper: the choice between two designs is undecided.
+
+The architecture itself (pure-NumPy inference, no DENS leakage into scaling, DEAP hashes preserved) is sound. D-1 to D-3 need fixing before build. The next step is `/feature design-rework P1-S15`.
+
+SESSION: 56ea2212-0fa7-47b0-8c35-97582be3714e
+[USAGE] 03_design_review: in=91924 cache_read=457010 out=8396 total=100320
+
+STATUS: EXIT 0 (95.7s)

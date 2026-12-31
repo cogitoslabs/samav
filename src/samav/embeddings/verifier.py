@@ -264,9 +264,9 @@ def _compute_subject_summaries(
         w_max_dim_std = float(np.max(np.std(w_mat, axis=0))) if w_finite else 0.0
         b_max_dim_std = float(np.max(np.std(b_mat, axis=0))) if b_finite else 0.0
 
-        is_collapsed = (w_finite and w_max_dim_std <= subject_collapse_std_eps) or (
-            b_finite and b_max_dim_std <= subject_collapse_std_eps
-        )
+        is_collapsed = (
+            w_finite and w_mat.shape[0] > 1 and w_max_dim_std <= subject_collapse_std_eps
+        ) or (b_finite and b_mat.shape[0] > 1 and b_max_dim_std <= subject_collapse_std_eps)
         if is_collapsed:
             collapsed.append(sid)
 

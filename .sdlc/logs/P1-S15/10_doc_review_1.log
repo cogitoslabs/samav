@@ -1,0 +1,25 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json -p "/feature doc-review P1-S15"
+
+--- OUTPUT ---
+Completed the documentation review for **P1-S15** and wrote the findings to [P1-S15.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S15.md).
+
+### Summary
+- **Reviewed:** [Doc-P1-S15.md](file:///E:/dev/samav/docs/Doc-P1-S15.md) against [current-feature.md](file:///E:/dev/samav/.specs/current-feature.md), [TS-P1-S15.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S15.md), [test_results/P1-S15.md](file:///E:/dev/samav/.sdlc/test_results/P1-S15.md), `git diff --name-only b12c2d8..HEAD` (`65` files), configs, `dvc.yaml`, CI/container files, and live `src/` / `tests/` code.
+- **Passing checks:** Required section ordering (`Overview & Glossary` → `Parameters That Cannot Be Set Automatically (Configure First)` → workflows → `Limitations & Known Issues`), zero-manual-lookup compliance, flattened `SamavConfig` param count (`312 / 384`), `27` DVC stages (`11` added in P1-S15), artifact row counts, CLI flags, troubleshooting error strings, and test totals (`20/20`, `415 passed, 8 skipped`) all match source.
+- **Open findings (`7` total — `2` `med`, `5` `low`):**
+  - `DOC-1` (`med`): Workflow 2 has a misplaced `# Dry-run eval...` comment, no PowerShell 5.1 block or error-stopping chaining, and missing `--group biosignal` / `--skip-cloud` notes.
+  - `DOC-2` (`med`): `SAMAV_SKIP_CLOUD` scope overstates container forwarding (`docker/Dockerfile.base` and `infra/control-plane/docker-compose.yml` do not declare/forward it) and lists only `resolve_skip_cloud()` rather than all readers/injectors.
+  - `DOC-3` (`low`): Changed-files list omits `docs/Doc-P1-S15.md` (`64` of `65` files) and conflates `dens.py` with `dens_synthetic.py`.
+  - `DOC-4` (`low`): `compute_transfer_config_hash()` description says "all `transfer_*` fields" though `transfer_subdir` and `synthetic_transfer_subdir` (and a few operational fields) are excluded.
+  - `DOC-5` (`low`): Page 13 UI section omits `--source`/`--target` CLI-only flags, Tab 2's 5 selectors, and the `verify-transfer` flag-scope note.
+  - `DOC-6` (`low`): Workflow 1 `data run deap` omits `--skip-dvc`, and `compute.gdrive_cache_dir=/content/drive/MyDrive/samav_cache` is not noted as already being the `colab_gpu.yaml` default.
+  - `DOC-7` (`low`): Brief clarification needed on why `eval_transfer_deap_to_dens` depends on `configs/splits/dens.yaml` in `dvc.yaml` (auto-composed config only; `data/splits/dens/` is never read).
+
+*(Note: Verified with `bash -n` that `cmd && \` followed by a `# comment` line and another command is valid in bash, so that was intentionally not flagged.)*
+
+**Final Verdict:** **Needs changes** (address `DOC-1` and `DOC-2` at minimum via `/feature doc-rework P1-S15`).
+
+SESSION: 182dc84d-f467-406e-9f53-e9e40976755b
+[USAGE] 10_doc_review: in=230642 cache_read=2778667 out=30701 total=261343
+
+STATUS: EXIT 0 (183.5s)

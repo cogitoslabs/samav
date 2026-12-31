@@ -28,6 +28,7 @@ from samav.cli.norm import norm_app
 from samav.cli.teacher import teacher_app
 from samav.config.loader import (
     ConfigLoadRequest,
+    compose_dataset_split_overrides,
     load_config,
     resolve_default_config_dir,
     resolve_skip_cloud,
@@ -129,23 +130,6 @@ def _render_dens_dry_run_table(plan: DensDryRunPlan) -> None:
     _console.print(table)
     for warning in plan.warnings:
         _console.print(f"[yellow]WARN:[/yellow] {warning}")
-
-
-def _compose_dataset_split_overrides(
-    config_dir: Path,
-    dataset: str,
-    user_overrides: list[str] | None,
-) -> tuple[str, ...]:
-    """Prepend dataset=<name> and splits=<name> when matching configs exist and not overridden."""
-    raw_overrides = tuple(user_overrides or ())
-    has_dataset = any(item.startswith("dataset=") for item in raw_overrides)
-    has_splits = any(item.startswith("splits=") for item in raw_overrides)
-    auto: list[str] = []
-    if not has_dataset and (config_dir / "dataset" / f"{dataset}.yaml").is_file():
-        auto.append(f"dataset={dataset}")
-    if not has_splits and (config_dir / "splits" / f"{dataset}.yaml").is_file():
-        auto.append(f"splits={dataset}")
-    return (*auto, *raw_overrides)
 
 
 @run_app.command("deap")
@@ -681,7 +665,11 @@ def splits_generate_cmd(
     """Generate and verify leak-free LOSO, LSO, and Bi-Disjoint split manifests."""
     _validate_dataset_arg(dataset)
     resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
-    composed_overrides = _compose_dataset_split_overrides(resolved_config_dir, dataset, override)
+    composed_overrides = compose_dataset_split_overrides(
+        resolved_config_dir,
+        dataset,
+        override or (),
+    )
     try:
         config = load_config(
             ConfigLoadRequest(
@@ -759,7 +747,11 @@ def splits_verify_cmd(
     """Read-only leakage gate verification across generated split manifests."""
     _validate_dataset_arg(dataset)
     resolved_config_dir = config_dir if config_dir is not None else resolve_default_config_dir()
-    composed_overrides = _compose_dataset_split_overrides(resolved_config_dir, dataset, override)
+    composed_overrides = compose_dataset_split_overrides(
+        resolved_config_dir,
+        dataset,
+        override or (),
+    )
     try:
         config = load_config(
             ConfigLoadRequest(
@@ -1130,8 +1122,13 @@ def baselines_run_cmd(
         overrides = list(override or ())
         if data_dir is not None:
             overrides.append(f"paths.data_dir={data_dir.as_posix()}")
+        composed_overrides = compose_dataset_split_overrides(
+            resolved_cfg_dir,
+            dataset,
+            overrides,
+        )
         config = load_config(
-            ConfigLoadRequest(config_dir=resolved_cfg_dir, overrides=tuple(overrides))
+            ConfigLoadRequest(config_dir=resolved_cfg_dir, overrides=composed_overrides)
         )
         result = run_baselines_pipeline(
             BaselinesPipelineRequest(
@@ -1224,7 +1221,8 @@ def baselines_verify_cmd(
 
     try:
         resolved_cfg_dir = config_dir if config_dir is not None else resolve_default_config_dir()
-        overrides = (f"paths.data_dir={data_dir.as_posix()}",) if data_dir is not None else ()
+        raw_overrides = [f"paths.data_dir={data_dir.as_posix()}"] if data_dir is not None else []
+        overrides = compose_dataset_split_overrides(resolved_cfg_dir, dataset, raw_overrides)
         config = load_config(ConfigLoadRequest(config_dir=resolved_cfg_dir, overrides=overrides))
         if config.baselines is None or config.splits is None:
             _console.print("[red]ERROR:[/red] config.baselines and config.splits are required")

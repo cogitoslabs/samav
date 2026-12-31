@@ -1,0 +1,27 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation 1b07b95f-cfb3-438d-8135-e176d27197d9 -p "/feature test-rework P1-S15"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Patched `_cached_load_native_dens` and `_cached_load_transfer` in [13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py) to use `.model_dump(mode="python")` (matching [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py)) so `strict=True` tuple fields remain tuples on cache reload. `ruff format --check .`, `ruff check .`, and `mypy` passed; waiting for `tests/test_ui_cross_dataset.py` (`task-267`).
+All `model_dump` calls on [13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py) now use `mode="python"`, and no other modified UI files use `mode="json"`. Waiting for `tests/test_boundaries.py` (`task-272`) to finish.
+Fixed the sole failing test **`T-19`** from [P1-S15.md](file:///E:/dev/samav/.sdlc/test_results/P1-S15.md).
+
+### Fix Applied
+
+- **[13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py#L183-L232):** Switched `.model_dump(mode="json")` to `.model_dump(mode="python")` in both `_cached_load_native_dens` and `_cached_load_transfer` (matching [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py#L179-L185)). Previously, `mode="json"` turned `tuple` fields into `list`, causing `pydantic_core.ValidationError` under `strict=True` when `EvalAuditReport.model_validate()` / `TransferAuditReport.model_validate()` ran on populated cache loads.
+- Confirmed no other `model_dump(mode="json")` calls remain in [13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py), [transfer_helpers.py](file:///E:/dev/samav/src/samav/ui/transfer_helpers.py), [04_classical_baselines.py](file:///E:/dev/samav/src/samav/ui/pages/04_classical_baselines.py), or [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py).
+
+### Verification
+
+- `uv run ruff format --check .`: **PASS** (`199 files already formatted`)
+- `uv run ruff check .`: **PASS** (`All checks passed!`)
+- `uv run mypy`: **PASS** (`Success: no issues found in 196 source files`)
+- `uv run pytest tests/test_ui_cross_dataset.py -v`: **PASS** (`3 passed, 1 skipped` — `test_page_13_apptest_corrupt_populated_and_lock_warning` now passes; the `1 skipped` is `test_transfer_helpers_missing_and_corrupt` hitting the Windows unprivileged symlink skip)
+- `uv run pytest tests/test_boundaries.py -q`: **PASS** (`6/6`)
+
+> **Note:** The previous full `uv run pytest` run took `34m 34s` on Windows (`413 passed, 8 skipped, 1 failed` — only `T-19`). Because this patch touches only [13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py), I verified the targeted UI and boundary suites above rather than re-running the 35-minute full suite; ready for `/feature test-rework-verify P1-S15` (or let me know if you want the full `uv run pytest` run now).
+
+SESSION: 1b07b95f-cfb3-438d-8135-e176d27197d9
+[USAGE] 06c_test_rework: in=491444 cache_read=25080456 out=122151 total=613595
+
+STATUS: EXIT 0 (103.6s)

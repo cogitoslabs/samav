@@ -30,6 +30,7 @@ data/synthetic/
 *.pth
 *.onnx
 *.safetensors
+!tests/fixtures/teacher_torch_golden.safetensors
 mlruns/
 outputs/
 multirun/

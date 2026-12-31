@@ -289,6 +289,27 @@ def check_not_symlink_dir(path: Path, *, label: str) -> None:
         raise EvaluationError(msg)
 
 
+def validate_arrow_schema_strict(table: pa.Table, expected: pa.Schema, *, label: str) -> None:
+    """Raise EvaluationError if table schema name/dtype/nullability or null counts mismatch."""
+    if len(table.schema) != len(expected):
+        msg = f"{label} schema column count mismatch: {len(table.schema)} != {len(expected)}"
+        raise EvaluationError(msg)
+    for actual_field, exp_field in zip(table.schema, expected, strict=True):
+        if (
+            actual_field.name != exp_field.name
+            or actual_field.type != exp_field.type
+            or actual_field.nullable != exp_field.nullable
+        ):
+            msg = (
+                f"{label} schema mismatch for {exp_field.name!r}: "
+                f"got ({actual_field.name}, {actual_field.type}, nullable={actual_field.nullable})"
+            )
+            raise EvaluationError(msg)
+        if table.column(actual_field.name).null_count > 0:
+            msg = f"{label} contains null values in column {actual_field.name!r}"
+            raise EvaluationError(msg)
+
+
 def check_eval_dir_hierarchy(eval_dir: Path) -> None:
     """Reject symlinks on eval_dir or its immediate parent before locking, staging, or writing."""
     check_not_symlink_dir(eval_dir.parent, label="eval_dir parent")
@@ -300,9 +321,12 @@ def build_eval_config_overrides(
     dataset: str,
     candidate_mode: EvalCandidateMode | None,
     extra_overrides: Sequence[str] = (),
+    config_dir: Path | None = None,
 ) -> tuple[str, ...]:
-    """Build consistent Hydra overrides shared by CLI and UI for P1-S12 evaluation.
+    """Build consistent Hydra overrides shared by CLI and UI for P1-S12/P1-S15 evaluation.
 
+    - Selects ``splits=<dataset>`` when ``config_dir`` is provided,
+      ``configs/splits/<dataset>.yaml`` exists, and no explicit ``splits=`` override was passed.
     - Selects ``eval=full_multimodal`` when ``candidate_mode == "full_multimodal"`` and no
       explicit ``eval=`` preset override was supplied.
     - Rejects contradictory ``candidate_mode="multimodal"`` paired with ``eval=full_multimodal``.
@@ -310,6 +334,7 @@ def build_eval_config_overrides(
       ``--candidate-mode`` is never silently dropped unless ``eval.candidate_mode=`` is explicit.
     """
     extra = list(extra_overrides)
+    keys = {ov.lstrip("+~ ").split("=", 1)[0].strip() for ov in extra}
     eval_presets = [ov.split("=", 1)[1] for ov in extra if ov.startswith("eval=")]
     has_explicit_mode = any(ov.startswith("eval.candidate_mode=") for ov in extra)
     if (
@@ -323,7 +348,15 @@ def build_eval_config_overrides(
         )
         raise EvaluationError(msg)
 
-    resolved: list[str] = [f"dataset={dataset}"]
+    resolved: list[str] = []
+    if "dataset" not in keys:
+        resolved.append(f"dataset={dataset}")
+    if (
+        "splits" not in keys
+        and config_dir is not None
+        and (config_dir / "splits" / f"{dataset}.yaml").is_file()
+    ):
+        resolved.append(f"splits={dataset}")
     inject_full_preset = candidate_mode == "full_multimodal" and not eval_presets
     if inject_full_preset:
         resolved.append("eval=full_multimodal")

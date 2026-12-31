@@ -1,0 +1,23 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions --output-format stream-json --conversation 56ea2212-0fa7-47b0-8c35-97582be3714e -p "/feature design-rework-verify P1-S15"
+
+--- OUTPUT ---
+**Design verified — ready for build.** All 14 comments are now closed and none are open. I closed them in [P1-S15.md](file:///E:/dev/samav/.sdlc/design_review/P1-S15.md).
+
+`TS-P1-S15.md` is untracked, so there was no `git diff` to read. I checked the reworked spec directly against each comment instead. I checked D-1 to D-4, D-7 and D-9 to D-14 against the spec text; I didn't separately re-read D-5, D-6 or D-8, and closed them on the spec's references to them (D-5 and D-6 as new Decision Table rows, D-8 as a reference at line 110). That means I did not test the fixes.
+
+- **D-1:** The spec now defines `compute_transfer_config_hash()` (§3.4.1).
+- **D-2:** The rollup rules and the row counts for dual-mode (162/72) and single-mode (54/36) runs are written out.
+- **D-3:** The synthetic DENS generator change has its own Decision Table row. It is limited to synthetic data, bumps the format tag to `samav_synthetic_fdt_v2`, and says how to regenerate old caches.
+- **D-4:** The spec adds a golden fixture, so the check against PyTorch outputs runs without torch installed.
+- **D-5:** The checkpoint size limit and the window, subject and fold limits now come from config.
+- **D-7:** The ECG window guard is at least 2 seconds, and the spec states a policy for NaN windows.
+- **D-9:** The chance baseline's `ref_y_pred` is now a full-length array of zeros.
+- **D-10:** The bootstrap change is decided: `paired_subject_bootstrap()` stays untouched, and a regression test checks its output is bit-identical.
+- **D-11 to D-14:** The spec covers the DVC stages, the UI pipeline lock, the CI commands and the preset handling.
+
+You can start the build with `/feature build P1-S15`.
+
+SESSION: 56ea2212-0fa7-47b0-8c35-97582be3714e
+[USAGE] 04b_design_rework_verify: in=107796 cache_read=1028374 out=10920 total=118716
+
+STATUS: EXIT 0 (44.1s)

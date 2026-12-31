@@ -15,7 +15,14 @@ from samav.config.loader import (
     resolve_default_config_dir,
     resolve_skip_cloud,
 )
-from samav.config.schema import SAFE_IDENTIFIER_PATTERN, EvalCandidateMode, SamavConfig
+from samav.config.schema import (
+    SAFE_IDENTIFIER_PATTERN,
+    EncoderName,
+    EvalCandidateMode,
+    SamavConfig,
+    TransferMode,
+    TransferModesChoice,
+)
 from samav.errors import EvaluationError, SamavError
 from samav.eval._io import (
     build_eval_config_overrides,
@@ -31,6 +38,15 @@ from samav.eval.schemas import (
     EvalAuditReport,
     EvalDryRunPlan,
     EvalVerificationResult,
+    TransferAuditReport,
+    TransferDryRunPlan,
+    TransferVerificationResult,
+)
+from samav.eval.transfer import (
+    TransferPipelineRequest,
+    plan_transfer_dry_run,
+    run_transfer_pipeline,
+    verify_transfer,
 )
 from samav.eval.verifier import verify_eval
 
@@ -100,6 +116,7 @@ def _load_eval_config(
         dataset=dataset,
         candidate_mode=candidate_mode,
         extra_overrides=overrides or (),
+        config_dir=resolved_dir,
     )
     cfg = load_config(
         ConfigLoadRequest(
@@ -618,6 +635,294 @@ def eval_verify_cmd(
         typer.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
     else:
         _render_verification_result(result)
+
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
+def _resolve_transfer_modes(modes: TransferModesChoice) -> tuple[TransferMode, ...]:
+    if modes == "all":
+        return ("multimodal", "eeg_only")
+    return (modes,)
+
+
+def _load_transfer_config(
+    *,
+    target: str,
+    config_dir: Path | None,
+    overrides: list[str] | None,
+) -> SamavConfig:
+    if not _SAFE_ID_RE.fullmatch(target):
+        msg = f"Invalid target dataset identifier {target!r}: must match {SAFE_IDENTIFIER_PATTERN}"
+        raise EvaluationError(msg)
+    resolved_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    extra = list(overrides or ())
+    has_eval_preset = any(ov.lstrip("+~ ").split("=", 1)[0].strip() == "eval" for ov in extra)
+    if not has_eval_preset:
+        extra = ["eval=transfer", *extra]
+    resolved_overrides = build_eval_config_overrides(
+        dataset=target,
+        candidate_mode=None,
+        extra_overrides=extra,
+        config_dir=resolved_dir,
+    )
+    cfg = load_config(
+        ConfigLoadRequest(
+            config_dir=resolved_dir,
+            overrides=resolved_overrides,
+        )
+    )
+    if cfg.eval is None or cfg.dataset is None:
+        msg = "SamavConfig requires dataset and eval sections for transfer"
+        raise EvaluationError(msg)
+    if cfg.dataset.name != target:
+        msg = f"Loaded dataset config {cfg.dataset.name!r} does not match target dataset {target!r}"
+        raise EvaluationError(msg)
+    if cfg.eval.candidate_mode == "full_multimodal" and not any(
+        ch.modality == "eda" for ch in cfg.dataset.channels
+    ):
+        msg = f"full_multimodal is not supported on 0-EDA target dataset {target!r}"
+        raise EvaluationError(msg)
+    return cfg
+
+
+def _render_transfer_dry_run_plan(plan: TransferDryRunPlan) -> None:
+    table = Table(
+        title=f"Zero-Shot Transfer Dry-Run Plan ({plan.source_dataset} -> {plan.target_dataset})"
+    )
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    table.add_row("Modes", ", ".join(plan.evaluated_modes))
+    table.add_row("Trainer / Synthetic", f"{plan.trainer} / {plan.is_synthetic}")
+    table.add_row(
+        "Encoders",
+        ", ".join(f"{m}={r.encoder_name}" for m, r in sorted(plan.modality_parity.items())),
+    )
+    table.add_row("Target Subj / Win", f"{plan.target_n_subjects} / {plan.target_n_windows}")
+    table.add_row(
+        "Source Folds",
+        ", ".join(f"{p}={n}" for p, n in sorted(plan.source_folds_by_protocol.items())),
+    )
+    table.add_row(
+        "Expected Rows (Pred/Boot/Conc)",
+        (
+            f"{plan.expected_prediction_rows} / "
+            f"{plan.expected_bootstrap_rows} / "
+            f"{plan.expected_concordance_rows}"
+        ),
+    )
+    table.add_row("Transfer Dir", str(plan.transfer_dir))
+    _console.print(table)
+
+
+def _render_transfer_report(report: TransferAuditReport) -> None:
+    v_style = "bold green" if report.passed else "bold red"
+    o_style = "bold green" if report.transfer_overall_passed else "bold red"
+    s = report.gate_summary
+    enc_summary = ", ".join(
+        f"{m}={r.encoder_name}" for m, r in sorted(report.modality_parity.items())
+    )
+    _console.print(
+        f"[bold]Zero-Shot Transfer — {report.source_dataset} -> {report.target_dataset}[/bold] "
+        f"({enc_summary} | {report.target_n_subjects} subj, {report.target_n_windows} win | "
+        f"B={report.n_bootstrap})"
+    )
+    _console.print(
+        f"  Integrity Verification : [{v_style}]{'PASS' if report.passed else 'FAIL'}[/{v_style}] "
+        f"(cache_hit={report.cache_hit}, dvc={report.dvc_status}, {report.elapsed_sec:.2f}s, "
+        f"mlflow={report.mlflow_run_id or '-'})"
+    )
+    _console.print(
+        f"  Transfer Overall       : [{o_style}]"
+        f"{'PASS' if report.transfer_overall_passed else 'FAIL'}[/{o_style}] "
+        f"(vs_chance={s.vs_chance_checks_passed}/{s.vs_chance_checks_total} | "
+        f"vs_eeg_only={s.vs_eeg_only_checks_passed}/{s.vs_eeg_only_checks_total} | "
+        f"concordance={s.concordance_checks_passed}/{s.concordance_checks_total})"
+    )
+    if report.target_dataset_caveats:
+        _console.print(f"  Target Caveats         : {', '.join(report.target_dataset_caveats)}")
+    for warn in report.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+    for err in report.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+def _render_transfer_verification(result: TransferVerificationResult) -> None:
+    style = "bold green" if result.passed else "bold red"
+    title = f"Zero-Shot Transfer Verification ({result.source_dataset} -> {result.target_dataset})"
+    table = Table(title=title)
+    table.add_column("Check", style="cyan")
+    table.add_column("Value")
+    table.add_row("Verification", f"[{style}]{'PASS' if result.passed else 'FAIL'}[/{style}]")
+    table.add_row("Transfer Dir", str(result.transfer_dir))
+    table.add_row(
+        "Rows (Pred/Boot/Conc)",
+        (
+            f"{result.predictions_row_count} / "
+            f"{result.bootstrap_row_count} / "
+            f"{result.concordance_row_count}"
+        ),
+    )
+    table.add_row("Transfer Overall", str(result.transfer_overall_passed))
+    table.add_row("DVC Status", result.dvc_status)
+    _console.print(table)
+    for warn in result.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+    for err in result.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+@eval_app.command("transfer")
+def eval_transfer_cmd(
+    source: Annotated[str, typer.Option("--source", help="Source dataset (e.g., deap).")] = "deap",
+    target: Annotated[str, typer.Option("--target", help="Target dataset (e.g., dens).")] = "dens",
+    modes: Annotated[
+        TransferModesChoice,
+        typer.Option("--modes", help="Modes to transfer: all, multimodal, or eeg_only."),
+    ] = "all",
+    expected_trainer: Annotated[
+        Literal["torch", "mock"] | None,
+        typer.Option("--expected-trainer", help="Assert source trainer (torch|mock)."),
+    ] = None,
+    eeg_encoder: Annotated[
+        EncoderName | None,
+        typer.Option("--eeg-encoder", help="Optional assertion on source EEG encoder."),
+    ] = None,
+    ppg_encoder: Annotated[
+        EncoderName | None,
+        typer.Option("--ppg-encoder", help="Optional assertion on source PPG encoder."),
+    ] = None,
+    synthetic: SyntheticOpt = False,
+    strict_full: StrictFullOpt = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Bypass cache hit and recompute zero-shot transfer."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate upstream inputs without writing outputs."),
+    ] = False,
+    fail_on_gate: Annotated[
+        bool,
+        typer.Option("--fail-on-gate", help="Exit 1 when transfer_overall_passed is False."),
+    ] = False,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip MLflow logging for offline runs."),
+    ] = False,
+    skip_dvc: SkipDvcOpt = False,
+    data_dir: DataDirOpt = None,
+    source_data_dir: Annotated[
+        Path | None,
+        typer.Option("--source-data-dir", help="Override data root for source dataset."),
+    ] = None,
+    target_data_dir: Annotated[
+        Path | None,
+        typer.Option("--target-data-dir", help="Override data root for target dataset."),
+    ] = None,
+    transfer_dir: Annotated[
+        Path | None,
+        typer.Option("--transfer-dir", help="Override transfer output directory."),
+    ] = None,
+    config_dir: ConfigDirOpt = None,
+    override: OverridesOpt = None,
+    output_format: FormatOpt = "text",
+) -> None:
+    """Evaluate frozen source Teacher checkpoints zero-shot on a target dataset."""
+    try:
+        cfg = _load_transfer_config(target=target, config_dir=config_dir, overrides=override)
+        req = TransferPipelineRequest(
+            config=cfg,
+            source_dataset=source,
+            target_dataset=target,
+            modes=_resolve_transfer_modes(modes),
+            expected_trainer=expected_trainer,
+            eeg_encoder=eeg_encoder,
+            ppg_encoder=ppg_encoder,
+            synthetic=synthetic,
+            strict_full=strict_full,
+            force=force,
+            skip_cloud=resolve_skip_cloud(skip_cloud),
+            skip_dvc=skip_dvc,
+            data_dir=data_dir,
+            source_data_dir=source_data_dir,
+            target_data_dir=target_data_dir,
+            transfer_dir=transfer_dir,
+        )
+        if dry_run:
+            plan = plan_transfer_dry_run(req)
+            if output_format == "json":
+                typer.echo(json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True))
+            else:
+                _render_transfer_dry_run_plan(plan)
+            return
+        report = run_transfer_pipeline(req)
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_transfer_report(report)
+
+    if not report.passed or (fail_on_gate and not report.transfer_overall_passed):
+        raise typer.Exit(code=1)
+
+
+@eval_app.command("verify-transfer")
+def eval_verify_transfer_cmd(
+    source: Annotated[str, typer.Option("--source", help="Source dataset (e.g., deap).")] = "deap",
+    target: Annotated[str, typer.Option("--target", help="Target dataset (e.g., dens).")] = "dens",
+    modes: Annotated[
+        TransferModesChoice,
+        typer.Option("--modes", help="Modes expected: all, multimodal, or eeg_only."),
+    ] = "all",
+    synthetic: SyntheticOpt = False,
+    strict_full: StrictFullOpt = False,
+    skip_dvc: SkipDvcOpt = False,
+    data_dir: DataDirOpt = None,
+    source_data_dir: Annotated[
+        Path | None,
+        typer.Option("--source-data-dir", help="Override data root for source dataset."),
+    ] = None,
+    target_data_dir: Annotated[
+        Path | None,
+        typer.Option("--target-data-dir", help="Override data root for target dataset."),
+    ] = None,
+    transfer_dir: Annotated[
+        Path | None,
+        typer.Option("--transfer-dir", help="Override transfer output directory."),
+    ] = None,
+    config_dir: ConfigDirOpt = None,
+    override: OverridesOpt = None,
+    output_format: FormatOpt = "text",
+) -> None:
+    """Read-only 4-gate verification of persisted zero-shot transfer artifacts."""
+    try:
+        cfg = _load_transfer_config(target=target, config_dir=config_dir, overrides=override)
+        req = TransferPipelineRequest(
+            config=cfg,
+            source_dataset=source,
+            target_dataset=target,
+            modes=_resolve_transfer_modes(modes),
+            synthetic=synthetic,
+            strict_full=strict_full,
+            skip_dvc=skip_dvc,
+            data_dir=data_dir,
+            source_data_dir=source_data_dir,
+            target_data_dir=target_data_dir,
+            transfer_dir=transfer_dir,
+        )
+        result = verify_transfer(req, check_dvc=not skip_dvc)
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_transfer_verification(result)
 
     if not result.passed:
         raise typer.Exit(code=1)

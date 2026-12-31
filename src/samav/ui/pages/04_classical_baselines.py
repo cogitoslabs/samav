@@ -26,7 +26,12 @@ from samav.baselines.verifier import (
     compute_per_subject_scores,
     verify_baselines_dir,
 )
-from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
+from samav.config.loader import (
+    ConfigLoadRequest,
+    compose_dataset_split_overrides,
+    load_config,
+    resolve_default_config_dir,
+)
 from samav.config.schema import (
     BaselineModelName,
     BaselinesConfig,
@@ -39,8 +44,10 @@ from samav.errors import SamavError
 st.set_page_config(page_title="Classical Baselines — SAMAV Workbench", layout="wide")
 
 
-def _load_runtime_config() -> tuple[SamavConfig, BaselinesConfig]:
-    cfg = load_config(ConfigLoadRequest(config_dir=resolve_default_config_dir()))
+def _load_runtime_config(dataset: str = "deap") -> tuple[SamavConfig, BaselinesConfig]:
+    config_dir = resolve_default_config_dir()
+    overrides = compose_dataset_split_overrides(config_dir, dataset)
+    cfg = load_config(ConfigLoadRequest(config_dir=config_dir, overrides=overrides))
     if cfg.baselines is None or cfg.splits is None:
         msg = "config.baselines and config.splits are required"
         raise SamavError(msg)
@@ -309,15 +316,19 @@ def _render_summary(
 def main() -> None:
     st.title("Classical EEG & Peripheral Baselines (R1.1)")
 
-    try:
-        cfg, baselines_cfg = _load_runtime_config()
-    except SamavError as exc:
-        st.error(f"Failed to load SAMAV configuration: {exc}")
-        return
-
     with st.sidebar:
         st.header("Baseline Controls")
-        dataset = st.selectbox("Dataset", options=["deap"], index=0, key="baselines_dataset")
+        dataset = st.selectbox(
+            "Dataset",
+            options=["deap", "dens"],
+            index=0,
+            key="baselines_dataset",
+        )
+        try:
+            cfg, baselines_cfg = _load_runtime_config(dataset)
+        except SamavError as exc:
+            st.error(f"Failed to load SAMAV configuration: {exc}")
+            return
         scope = st.radio(
             "Scope",
             options=["Synthetic", "Real"],

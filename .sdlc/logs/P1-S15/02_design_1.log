@@ -1,0 +1,19 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature design P1-S15"
+
+--- OUTPUT ---
+Technical design specification created for **P1-S15 (Cross-Dataset Teacher Validation — DENS)**:
+
+- **Technical Spec:** [TS-P1-S15.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S15.md)
+- **Change Log Updated:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`P1-S15` $\rightarrow$ `Design Completed`, `2026-12-31`)
+
+### Key Live-Verified Design Highlights
+- **Track A (Native DENS):** Adapts `src/samav/features/` (`peripheral.py`, `schemas.py`, `cache.py`) for `cardiac_source == "chest_ecg"` (`neurokit2.ecg_process`) and `0`-EDA 4-column `CARDIAC_FEATURE_COLUMNS` while gating non-default hash fields so existing DEAP `feature_config_hash` caches stay bit-identical; extracts a shared `compose_dataset_split_overrides()` helper in `src/samav/config/loader.py` across `splits`, `baselines`, `norm`, `teacher`, and `eval`; adds `0`-EDA fail-fast `TeacherError` on `mode == "full_multimodal"`; and injects deterministic minority-subject quadrant discordance in `dens_synthetic.py`.
+- **Track B (Zero-Shot `DEAP -> DENS`):** Adds `torch`/`safetensors`/`scipy`/`sklearn`/`pandas`-free pure-NumPy checkpoint inference (`src/samav/eval/_safetensors_infer.py`, dispatching `erf`-GELU for `torch` and `tanh`-GELU for `mock`) and transfer orchestrator + 4-gate verifier (`src/samav/eval/transfer.py`). Computes target `window_embeddings_sha256` / `baseline_embeddings_sha256` live (since live `EmbeddingAuditReport` does not persist those digests) and records them in `TransferModalityParityRecord`, enforces exact `encoder_config_hash` parity, never reads target `splits/` or `normalized/`, locks Option 1A rollup & CLI exit policy, and excludes `transfer_*` fields from `compute_eval_config_hash()`.
+- **CLI, UI, DVC & CI:** Adds `samav eval transfer` / `verify-transfer`, Page 13 (`13_cross_dataset_validation.py` + `transfer_helpers.py`) with independent Track A/B missing vs. corrupt error handling, `"dens"` selector parity on Pages 4 & 10, 11 disjoint DVC stages in `dvc.yaml`, and offline synthetic DEAP + DENS CI smoke checks.
+
+Next step: run `/feature design-review P1-S15` or `/feature build P1-S15`.
+
+SESSION: c8b6afc8-4a5a-45d7-b8a1-4abc20489bd9
+[USAGE] 02_design: in=213682 cache_read=2409464 out=18942 total=232624
+
+STATUS: EXIT 0 (209.3s)

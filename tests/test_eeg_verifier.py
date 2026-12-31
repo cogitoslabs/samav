@@ -603,3 +603,47 @@ def test_verifier_catches_synthetic_mode_provenance_row_meta_and_nulls(
     )
     assert not res_null.passed
     assert any("null value" in e for e in res_null.errors)
+
+
+def test_single_trial_subject_not_falsely_flagged_as_collapsed() -> None:
+    """Single-baseline subject (b_mat shape (1, D)) has std==0 trivially and must not fail."""
+    from samav.embeddings.verifier import _compute_subject_summaries
+
+    win_subjects = ["s01", "s01", "s01", "s01", "s02", "s02", "s03", "s03", "s03", "s03"]
+    base_subjects = ["s01", "s02", "s02", "s03"]
+    win_mat = np.array(
+        [
+            # s01: 1 trial (4 distinct windows), 1 baseline -> healthy, must NOT collapse.
+            [1.0, 2.0, 3.0, 4.0],
+            [1.5, 2.2, 2.8, 3.9],
+            [0.8, 1.9, 3.3, 4.1],
+            [1.2, 2.5, 3.1, 3.7],
+            # s02: 2 distinct windows, 2 identical baselines -> MUST collapse.
+            [1.0, 0.5, 2.0, 3.0],
+            [2.0, 1.5, 1.0, 0.0],
+            # s03: 1 trial (4 identical windows), 1 baseline -> MUST collapse.
+            [0.5, 0.5, 0.5, 0.5],
+            [0.5, 0.5, 0.5, 0.5],
+            [0.5, 0.5, 0.5, 0.5],
+            [0.5, 0.5, 0.5, 0.5],
+        ],
+        dtype=np.float32,
+    )
+    base_mat = np.array(
+        [
+            [0.9, 1.8, 2.9, 3.8],
+            [0.25, 0.25, 0.25, 0.25],
+            [0.25, 0.25, 0.25, 0.25],
+            [0.4, 0.6, 0.7, 0.8],
+        ],
+        dtype=np.float32,
+    )
+    _, collapsed, _, _, invalid_sids = _compute_subject_summaries(
+        win_subjects,
+        win_mat,
+        base_subjects,
+        base_mat,
+        subject_collapse_std_eps=1.0e-6,
+    )
+    assert invalid_sids == []
+    assert list(collapsed) == ["s02", "s03"]

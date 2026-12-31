@@ -32,7 +32,7 @@ _BASE_QUADRANT_RATINGS: Final[tuple[tuple[float, float], ...]] = (
     (2.6, 7.4),  # 11: HALV
     (7.2, 2.7),  # 12: LAHV
 )
-_SYNTHETIC_SET_FORMAT: Final[str] = "samav_synthetic_fdt_v1"
+_SYNTHETIC_SET_FORMAT: Final[str] = "samav_synthetic_fdt_v2"
 _REST_START_SAMPLES: Final[int] = 500
 _REST_DURATION_SEC: Final[int] = 80
 _TRIAL_STRIDE_SEC: Final[int] = 64
@@ -79,10 +79,16 @@ def _generate_subject_ratings(
     sam_min: float,
     sam_max: float,
 ) -> list[tuple[str, float, float, float, float]]:
-    """Generate balanced 4-quadrant SAM ratings (3 per quadrant) with neutral-band coverage."""
+    """Generate balanced 4-quadrant SAM ratings with minority-subject discordance."""
     rows: list[tuple[str, float, float, float, float]] = []
+    is_discordant_subject = (subj_idx % 4) == 3
     for pos, stim_id in enumerate(stimulus_ids):
         base_v, base_a = _BASE_QUADRANT_RATINGS[(stim_id - 1) % len(_BASE_QUADRANT_RATINGS)]
+        if is_discordant_subject:
+            # Flip both axes across 5.0 (quadrant-preserving bijection) so 1/4 of subjects
+            # disagree with consensus quadrant while keeping valence/arousal classes balanced.
+            base_v = 10.0 - base_v
+            base_a = 10.0 - base_a
         if (stim_id + subj_idx) % 2 == 0 and pos == 0:
             # Keep the neutral-band sample on the same side of 5.0 so fold classes stay balanced.
             val = float(np.clip(base_v + rng.uniform(-0.35, 0.35), sam_min, sam_max))

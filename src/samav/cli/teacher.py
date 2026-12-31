@@ -19,6 +19,7 @@ from samav.compute.router import get_compute_backend
 from samav.compute.runtime import atomic_write_json, read_bounded_json
 from samav.config.loader import (
     ConfigLoadRequest,
+    compose_dataset_split_overrides,
     load_config,
     resolve_default_config_dir,
     resolve_skip_cloud,
@@ -114,7 +115,7 @@ def _load_teacher_config(
     extra_overrides = list(overrides or ())
     has_teacher_group = any(ov.startswith("teacher=") for ov in extra_overrides)
 
-    base_overrides: list[str] = [f"dataset={dataset}"]
+    base_overrides: list[str] = []
     if not has_teacher_group:
         preset = _TEACHER_PRESET_BY_MODE[mode]
         base_overrides.append(f"teacher={preset}")
@@ -133,10 +134,15 @@ def _load_teacher_config(
         elif backend == "colab":
             base_overrides.append("compute=colab_gpu")
 
+    composed = compose_dataset_split_overrides(
+        resolved_dir,
+        dataset,
+        [*base_overrides, *extra_overrides],
+    )
     cfg = load_config(
         ConfigLoadRequest(
             config_dir=resolved_dir,
-            overrides=tuple([*base_overrides, *extra_overrides]),
+            overrides=composed,
         )
     )
     if (
@@ -151,6 +157,14 @@ def _load_teacher_config(
         msg = (
             f"Loaded teacher config mode {cfg.teacher.mode!r} does not match "
             f"requested mode {mode!r} (check -o teacher=... overrides)"
+        )
+        raise TeacherError(msg)
+    if "eda" in cfg.teacher.modalities and not any(
+        ch.modality == "eda" for ch in cfg.dataset.channels
+    ):
+        msg = (
+            f"Teacher mode {cfg.teacher.mode!r} requires modality 'eda', "
+            f"but dataset {cfg.dataset.name!r} has 0 EDA channels."
         )
         raise TeacherError(msg)
     return cfg, cfg.dataset, cfg.teacher

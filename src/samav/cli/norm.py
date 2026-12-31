@@ -11,6 +11,7 @@ from rich.table import Table
 
 from samav.config.loader import (
     ConfigLoadRequest,
+    compose_dataset_split_overrides,
     load_config,
     resolve_default_config_dir,
     resolve_skip_cloud,
@@ -126,8 +127,12 @@ def _load_target_config(
 ) -> tuple[SamavConfig, DatasetConfig, SplitsConfig, NormalizationConfig]:
     resolved_dir = config_dir if config_dir is not None else resolve_default_config_dir()
     extra_overrides = list(overrides or ())
-    ov_list = [f"dataset={dataset}", f"embeddings={modality}_{encoder}", *extra_overrides]
-    cfg = load_config(ConfigLoadRequest(config_dir=resolved_dir, overrides=tuple(ov_list)))
+    ov_list = compose_dataset_split_overrides(
+        resolved_dir,
+        dataset,
+        [f"embeddings={modality}_{encoder}", *extra_overrides],
+    )
+    cfg = load_config(ConfigLoadRequest(config_dir=resolved_dir, overrides=ov_list))
     if cfg.dataset is None or cfg.splits is None or cfg.normalization is None:
         msg = "dataset, splits, and normalization config sections are all required"
         raise NormalizationError(msg)

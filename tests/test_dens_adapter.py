@@ -9,8 +9,13 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from samav.cli.main import _compose_dataset_split_overrides, app
-from samav.config.loader import ConfigLoadRequest, load_config, resolve_default_config_dir
+from samav.cli.main import app
+from samav.config.loader import (
+    ConfigLoadRequest,
+    compose_dataset_split_overrides,
+    load_config,
+    resolve_default_config_dir,
+)
 from samav.config.schema import DatasetConfig, SamavConfig
 from samav.data.adapters.dens import _condition_and_resample_real
 from samav.data.concordance import TrialLabelInput, compute_loso_concordance
@@ -156,12 +161,12 @@ def test_variable_trial_config_invariants_and_verifier_rejection(tmp_path: Path)
 def test_compose_dataset_split_overrides() -> None:
     """Auto-compose dataset=dens & splits=dens without altering DEAP defaults."""
     cfg_dir = resolve_default_config_dir()
-    assert _compose_dataset_split_overrides(cfg_dir, "dens", None) == (
+    assert compose_dataset_split_overrides(cfg_dir, "dens") == (
         "dataset=dens",
         "splits=dens",
     )
-    assert _compose_dataset_split_overrides(cfg_dir, "deap", None) == ("dataset=deap",)
-    assert _compose_dataset_split_overrides(cfg_dir, "dens", ["splits=default"]) == (
+    assert compose_dataset_split_overrides(cfg_dir, "deap") == ("dataset=deap",)
+    assert compose_dataset_split_overrides(cfg_dir, "dens", ["splits=default"]) == (
         "dataset=dens",
         "splits=default",
     )

@@ -329,12 +329,16 @@ def run_baselines_pipeline(
             baselines_dir=baselines_dir,
         )
 
+    cardiac_source = dataset_cfg.cardiac_source
+    eda_features_present = any(ch.modality == "eda" for ch in dataset_cfg.channels)
     bundle = extract_or_load_classical_features(
         processed_dir,
         features_dir,
         baselines_cfg,
         dataset=request.dataset,
         is_synthetic=request.synthetic,
+        cardiac_source=cardiac_source,
+        eda_features_present=eda_features_present,
         force_extract=request.force_extract,
         require_cache=request.require_cached_features,
         max_manifest_bytes=max_manifest_bytes,
