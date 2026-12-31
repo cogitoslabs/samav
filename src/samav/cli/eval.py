@@ -19,6 +19,7 @@ from samav.config.schema import (
     SAFE_IDENTIFIER_PATTERN,
     EncoderName,
     EvalCandidateMode,
+    IdentityProbeModesChoice,
     SamavConfig,
     TransferMode,
     TransferModesChoice,
@@ -29,15 +30,26 @@ from samav.eval._io import (
     read_bounded_eval_parquet,
     resolve_eval_context,
 )
+from samav.eval.identity_probe import (
+    IdentityProbeRequest,
+    plan_identity_probe_dry_run,
+    resolve_identity_probe_paths,
+    run_identity_probe_pipeline,
+    verify_identity_probe,
+)
 from samav.eval.pipeline import EvalPipelineRequest, plan_eval_dry_run, run_eval_pipeline
 from samav.eval.schemas import (
     BOOTSTRAP_FILENAME,
     CONCORDANCE_FILENAME,
     EVAL_PROTOCOLS,
+    PROBE_METRICS_FILENAME,
     TEACHER_MODE_TO_MODEL_NAME,
     EvalAuditReport,
     EvalDryRunPlan,
     EvalVerificationResult,
+    IdentityProbeAuditReport,
+    IdentityProbeDryRunPlan,
+    IdentityProbeVerificationResult,
     TransferAuditReport,
     TransferDryRunPlan,
     TransferVerificationResult,
@@ -923,6 +935,341 @@ def eval_verify_transfer_cmd(
         typer.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
     else:
         _render_transfer_verification(result)
+
+    if not result.passed:
+        raise typer.Exit(code=1)
+
+
+# ---------------------------------------------------------------------------
+# P1-S16 Subject-Identity Linear Probe CLI subcommands
+# ---------------------------------------------------------------------------
+
+ProbeModesOpt = Annotated[
+    IdentityProbeModesChoice,
+    typer.Option(
+        "--modes",
+        help="Teacher modes to audit: all, multimodal, eeg_only, or full_multimodal.",
+    ),
+]
+ProbeDirOpt = Annotated[
+    Path | None,
+    typer.Option("--probe-dir", help="Override identity-probe output directory."),
+]
+
+
+def _load_identity_probe_config(
+    *,
+    dataset: str,
+    config_dir: Path | None,
+    overrides: list[str] | None,
+) -> SamavConfig:
+    if not _SAFE_ID_RE.fullmatch(dataset):
+        msg = f"Invalid dataset identifier {dataset!r}: must match {SAFE_IDENTIFIER_PATTERN}"
+        raise EvaluationError(msg)
+    resolved_dir = config_dir if config_dir is not None else resolve_default_config_dir()
+    extra = list(overrides or ())
+    has_eval_preset = any(ov.lstrip("+~ ").split("=", 1)[0].strip() == "eval" for ov in extra)
+    if not has_eval_preset:
+        extra = ["eval=identity_probe", *extra]
+    resolved_overrides = build_eval_config_overrides(
+        dataset=dataset,
+        candidate_mode=None,
+        extra_overrides=extra,
+        config_dir=resolved_dir,
+    )
+    cfg = load_config(
+        ConfigLoadRequest(
+            config_dir=resolved_dir,
+            overrides=resolved_overrides,
+        )
+    )
+    if cfg.eval is None or cfg.dataset is None:
+        msg = "SamavConfig requires dataset and eval sections for identity-probe"
+        raise EvaluationError(msg)
+    if cfg.dataset.name != dataset:
+        msg = f"Loaded dataset config {cfg.dataset.name!r} does not match dataset {dataset!r}"
+        raise EvaluationError(msg)
+    return cfg
+
+
+def _render_identity_probe_dry_run_plan(plan: IdentityProbeDryRunPlan) -> None:
+    table = Table(title=f"Identity Probe Dry-Run Plan ({plan.dataset})")
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    table.add_row(
+        "Modes (Gating)", f"{', '.join(plan.evaluated_modes)} ({', '.join(plan.gating_modes)})"
+    )
+    table.add_row("Trainer / Synthetic", f"{plan.trainer} / {plan.is_synthetic}")
+    table.add_row(
+        "Encoders",
+        ", ".join(
+            f"{m}={r.encoder_name} ({r.embedding_dim}D)"
+            for m, r in sorted(plan.modality_provenance.items())
+        ),
+    )
+    table.add_row("Ridge Alpha / K-Folds", f"{plan.probe_ridge_alpha} / {plan.probe_n_folds}")
+    table.add_row("Gating Protocols", ", ".join(plan.probe_gating_protocols))
+    for proto in EVAL_PROTOCOLS:
+        skipped = plan.skipped_low_trial_subjects_by_protocol.get(proto, ())
+        skip_str = f" (skipped {len(skipped)})" if skipped else ""
+        table.add_row(
+            f"Protocol {proto}",
+            f"{plan.eligible_subjects_by_protocol[proto]} subj, "
+            f"{plan.eligible_windows_by_protocol[proto]} win, "
+            f"K_eff={plan.effective_folds_by_protocol[proto]}{skip_str}",
+        )
+    table.add_row(
+        "Expected Rows (Metrics / Recall)",
+        f"{plan.expected_metrics_rows} / {plan.expected_recall_rows}",
+    )
+    table.add_row("Probe Dir", str(plan.probe_dir))
+    table.add_row("Manifest SHA-256", plan.manifest_sha256[:16])
+    _console.print(table)
+    for warn in plan.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+
+
+def _render_identity_probe_report(
+    report: IdentityProbeAuditReport,
+    *,
+    probe_dir: Path,
+    max_parquet_bytes: int,
+) -> None:
+    v_style = "bold green" if report.passed else "bold red"
+    g_style = "bold green" if report.identity_probe_overall_passed else "bold red"
+    s = report.summary
+    enc_summary = ", ".join(
+        f"{m}={r.encoder_name}" for m, r in sorted(report.modality_provenance.items())
+    )
+    _console.print(
+        f"[bold]Subject-Identity Linear Probe — {report.dataset}[/bold] "
+        f"({enc_summary} | modes={', '.join(report.evaluated_modes)} | "
+        f"alpha={report.probe_ridge_alpha}, K={report.probe_n_folds})"
+    )
+    _console.print(
+        f"  Integrity Verification : [{v_style}]{'PASS' if report.passed else 'FAIL'}[/{v_style}] "
+        f"(cache_hit={report.cache_hit}, dvc={report.dvc_status}, {report.elapsed_sec:.2f}s, "
+        f"mlflow={report.mlflow_run_id or '-'})"
+    )
+    _console.print(
+        f"  Option 1A Suppression  : [{g_style}]"
+        f"{'PASS' if report.identity_probe_overall_passed else 'FAIL'}[/{g_style}] "
+        f"(suppression={s.suppression_checks_passed}/{s.suppression_checks_total} | "
+        f"diag<={report.probe_max_latent_balanced_acc:.2f}: "
+        f"{s.below_cap_checks_passed}/{s.below_cap_checks_total} | "
+        f"gating={','.join(report.probe_gating_protocols)})"
+    )
+
+    metric_rows = _load_eval_rows(probe_dir / PROBE_METRICS_FILENAME, max_bytes=max_parquet_bytes)
+    if metric_rows:
+        for proto in EVAL_PROTOCOLS:
+            p_rows = [r for r in metric_rows if str(r["protocol"]) == proto]
+            if not p_rows:
+                continue
+            has_confound = any(bool(r["has_cross_fold_ckpt_confound"]) for r in p_rows)
+            tag = " [ckpt-confound]" if has_confound else " [deconfounded]"
+            skipped = report.skipped_low_trial_subjects_by_protocol.get(proto, ())
+            skip_note = f", skipped={len(skipped)}" if skipped else ""
+            table = Table(
+                title=(
+                    f"{proto}{tag} — "
+                    f"{report.eligible_subjects_by_protocol[proto]} subj, "
+                    f"{report.eligible_windows_by_protocol[proto]} win, "
+                    f"K_eff={report.effective_folds_by_protocol[proto]}{skip_note}"
+                )
+            )
+            table.add_column("Stage", style="cyan")
+            table.add_column("Representation")
+            table.add_column("Ckpt", style="magenta")
+            table.add_column("Dim", justify="right")
+            table.add_column("Top-1", justify="right")
+            table.add_column("Bal Acc", justify="right")
+            table.add_column("Chance x", justify="right")
+            table.add_column("Supp vs Raw EEG", justify="right")
+            for r in p_rows:
+                supp = float(r["suppression_vs_raw_eeg"])
+                supp_str = "0.0000" if str(r["representation"]) == "raw_eeg" else f"{supp:+.4f}"
+                table.add_row(
+                    str(r["stage"]),
+                    str(r["representation"]),
+                    str(r["checkpoint_type"]),
+                    str(r["feature_dim"]),
+                    f"{float(r['top1_acc']):.4f}",
+                    f"{float(r['balanced_acc']):.4f}",
+                    f"{float(r['chance_ratio']):.2f}x",
+                    supp_str,
+                )
+            _console.print(table)
+    for warn in report.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+    for err in report.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+def _render_identity_probe_verification(result: IdentityProbeVerificationResult) -> None:
+    style = "bold green" if result.passed else "bold red"
+    table = Table(title=f"Identity Probe Verification ({result.dataset})")
+    table.add_column("Check", style="cyan")
+    table.add_column("Value")
+    table.add_row("Verification", f"[{style}]{'PASS' if result.passed else 'FAIL'}[/{style}]")
+    table.add_row("Modes", ", ".join(result.evaluated_modes))
+    table.add_row("Probe Dir", str(result.probe_dir))
+    table.add_row(
+        "Rows (Metrics / Recall)",
+        f"{result.probe_metrics_row_count} / {result.per_subject_recall_row_count}",
+    )
+    table.add_row("Overall Passed", str(result.identity_probe_overall_passed))
+    table.add_row("DVC Status", result.dvc_status)
+    _console.print(table)
+    for warn in result.warnings:
+        _console.print(f"[yellow]WARN:[/yellow] {warn}")
+    for err in result.errors:
+        _console.print(f"[red]ERROR:[/red] {err}")
+
+
+@eval_app.command("identity-probe")
+def eval_identity_probe_cmd(
+    dataset: DatasetArg,
+    modes: ProbeModesOpt = "all",
+    expected_trainer: Annotated[
+        Literal["torch", "mock"] | None,
+        typer.Option("--expected-trainer", help="Assert teacher trainer (torch|mock)."),
+    ] = None,
+    eeg_encoder: Annotated[
+        EncoderName | None,
+        typer.Option("--eeg-encoder", help="Optional assertion on active EEG encoder."),
+    ] = None,
+    ppg_encoder: Annotated[
+        EncoderName | None,
+        typer.Option("--ppg-encoder", help="Optional assertion on active PPG encoder."),
+    ] = None,
+    eda_encoder: Annotated[
+        EncoderName | None,
+        typer.Option("--eda-encoder", help="Optional assertion on active EDA encoder."),
+    ] = None,
+    synthetic: SyntheticOpt = False,
+    strict_full: StrictFullOpt = False,
+    force: Annotated[
+        bool,
+        typer.Option("--force", help="Bypass cache hit and recompute identity probe."),
+    ] = False,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Validate upstream inputs without writing outputs."),
+    ] = False,
+    fail_on_gate: Annotated[
+        bool,
+        typer.Option(
+            "--fail-on-gate",
+            help="Exit 1 when identity_probe_overall_passed is False.",
+        ),
+    ] = False,
+    skip_cloud: Annotated[
+        bool,
+        typer.Option("--skip-cloud", help="Skip MLflow logging for offline runs."),
+    ] = False,
+    skip_dvc: SkipDvcOpt = False,
+    data_dir: DataDirOpt = None,
+    probe_dir: ProbeDirOpt = None,
+    config_dir: ConfigDirOpt = None,
+    override: OverridesOpt = None,
+    output_format: FormatOpt = "text",
+) -> None:
+    """Run trial-disjoint L2-Ridge subject-identity linear probe audit."""
+    try:
+        cfg = _load_identity_probe_config(
+            dataset=dataset,
+            config_dir=config_dir,
+            overrides=override,
+        )
+        req = IdentityProbeRequest(
+            config=cfg,
+            dataset=dataset,
+            modes=modes,
+            expected_trainer=expected_trainer,
+            eeg_encoder=eeg_encoder,
+            ppg_encoder=ppg_encoder,
+            eda_encoder=eda_encoder,
+            synthetic=synthetic,
+            strict_full=strict_full,
+            force=force,
+            skip_cloud=resolve_skip_cloud(skip_cloud),
+            skip_dvc=skip_dvc,
+            data_dir=data_dir,
+            probe_dir=probe_dir,
+        )
+        if dry_run:
+            plan = plan_identity_probe_dry_run(req)
+            if output_format == "json":
+                typer.echo(json.dumps(plan.model_dump(mode="json"), indent=2, sort_keys=True))
+            else:
+                _render_identity_probe_dry_run_plan(plan)
+            return
+        report = run_identity_probe_pipeline(req)
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        paths = resolve_identity_probe_paths(
+            config=cfg,
+            dataset=dataset,
+            synthetic=synthetic,
+            data_dir=data_dir,
+            probe_dir=probe_dir,
+        )
+        eval_cfg = cfg.eval
+        _render_identity_probe_report(
+            report,
+            probe_dir=paths.probe_dir,
+            max_parquet_bytes=eval_cfg.max_parquet_bytes if eval_cfg is not None else 67_108_864,
+        )
+
+    if not report.passed or (fail_on_gate and not report.identity_probe_overall_passed):
+        raise typer.Exit(code=1)
+
+
+@eval_app.command("verify-identity-probe")
+def eval_verify_identity_probe_cmd(
+    dataset: DatasetArg,
+    modes: ProbeModesOpt = "all",
+    synthetic: SyntheticOpt = False,
+    strict_full: StrictFullOpt = False,
+    skip_dvc: SkipDvcOpt = False,
+    data_dir: DataDirOpt = None,
+    probe_dir: ProbeDirOpt = None,
+    config_dir: ConfigDirOpt = None,
+    override: OverridesOpt = None,
+    output_format: FormatOpt = "text",
+) -> None:
+    """Read-only 4-gate verification of persisted identity-probe audit artifacts."""
+    try:
+        cfg = _load_identity_probe_config(
+            dataset=dataset,
+            config_dir=config_dir,
+            overrides=override,
+        )
+        req = IdentityProbeRequest(
+            config=cfg,
+            dataset=dataset,
+            modes=modes,
+            synthetic=synthetic,
+            strict_full=strict_full,
+            skip_dvc=skip_dvc,
+            data_dir=data_dir,
+            probe_dir=probe_dir,
+        )
+        result = verify_identity_probe(req, check_dvc=not skip_dvc)
+    except SamavError as exc:
+        _console.print(f"[red]ERROR:[/red] {exc}")
+        raise typer.Exit(code=1) from None
+
+    if output_format == "json":
+        typer.echo(json.dumps(result.model_dump(mode="json"), indent=2, sort_keys=True))
+    else:
+        _render_identity_probe_verification(result)
 
     if not result.passed:
         raise typer.Exit(code=1)

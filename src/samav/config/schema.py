@@ -73,6 +73,8 @@ EvalModelName = Literal[
 ]
 TransferMode = Literal["multimodal", "eeg_only"]
 TransferModesChoice = Literal["all", "multimodal", "eeg_only"]
+IdentityProbeModesChoice = Literal["all", "multimodal", "eeg_only", "full_multimodal"]
+IdentityProbeStage = Literal["raw", "normalized", "teacher_latent"]
 
 HF_COMMIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
 HF_REPO_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
@@ -1556,6 +1558,18 @@ class EvalConfig(BaseModel):
     transfer_max_windows: int = Field(default=100_000, ge=2)
     transfer_max_subjects: int = Field(default=1_000, ge=2)
     transfer_max_source_folds: int = Field(default=64, ge=1, le=256)
+    probe_subdir: str = "eval/identity_probe"
+    synthetic_probe_subdir: str = "synthetic/eval/identity_probe"
+    probe_n_folds: int = Field(default=5, ge=2, le=32)
+    probe_ridge_alpha: float = Field(default=10.0, gt=0.0, le=1_000_000.0, allow_inf_nan=False)
+    probe_zscore_eps: float = Field(default=1e-6, gt=0.0, le=1.0, allow_inf_nan=False)
+    probe_min_suppression_delta: float = Field(default=0.0, ge=-1.0, lt=1.0, allow_inf_nan=False)
+    probe_max_latent_balanced_acc: float = Field(default=0.35, gt=0.0, le=1.0, allow_inf_nan=False)
+    probe_gating_protocols: Annotated[
+        tuple[SplitProtocol, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ] = ("lso",)
+    probe_require_below_cap: bool = False
 
     @property
     def candidate_model_name(self) -> EvalModelName:
@@ -1646,6 +1660,27 @@ class EvalConfig(BaseModel):
                     f"must match {SAFE_IDENTIFIER_PATTERN}"
                 )
                 raise ValueError(msg)
+
+        probe_norm = _validate_safe_rel_posix_path(
+            self.probe_subdir,
+            field_name="probe_subdir",
+        )
+        synth_probe_norm = _validate_safe_rel_posix_path(
+            self.synthetic_probe_subdir,
+            field_name="synthetic_probe_subdir",
+        )
+        if probe_norm == synth_probe_norm:
+            msg = "synthetic_probe_subdir must differ from probe_subdir"
+            raise ValueError(msg)
+        if not self.probe_gating_protocols:
+            msg = "probe_gating_protocols must be non-empty"
+            raise ValueError(msg)
+        if len(set(self.probe_gating_protocols)) != len(self.probe_gating_protocols):
+            msg = (
+                "probe_gating_protocols must contain unique values, got "
+                f"{self.probe_gating_protocols!r}"
+            )
+            raise ValueError(msg)
         return self
 
 

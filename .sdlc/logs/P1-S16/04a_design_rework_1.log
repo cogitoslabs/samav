@@ -1,0 +1,20 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions --output-format stream-json --conversation 2fd64fe3-4f59-4462-8963-197ffffceb5a -p "/feature design-rework P1-S16"
+
+--- OUTPUT ---
+Completed design rework for **P1-S16**, addressing all 8 review items (`D-1`–`D-8`) in [TS-P1-S16.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S16.md), marking them `accepted` (with `action status: open`) in [P1-S16.md](file:///E:/dev/samav/.sdlc/design_review/P1-S16.md), and updating [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L20) to `Design Updated`:
+
+- **D-1 (Fold balance):** Added a deterministic per-subject seeded fold offset `(rank + offset) % effective_n_folds` in §4.4 and a fold-size spread test in §8.1.
+- **D-2 (Partial confound & runtime check):** Refined `has_cross_fold_ckpt_confound` to `min_distinct_folds < 2`, added `min_distinct_teacher_folds_by_protocol` and `median_distinct_teacher_folds_by_protocol` to `IdentityProbeAuditReport`, added a runtime gating-protocol warning when `min_distinct_folds < 2`, and added truth-table tests in §8.1.
+- **D-3 (Fixed Ridge alpha caveat):** Added Decision Table entry **D7** documenting fixed `probe_ridge_alpha` across 64–768-D vs 128-D representations and `-o eval.probe_ridge_alpha=<v>` sensitivity sweeps.
+- **D-4 (UI/CLI `ridge_alpha` plumbing):** Specified `-o eval.probe_ridge_alpha=<v>` in `format_identity_probe_cli_command()` and Hydra override composition in Page 14, plus a UI-vs-CLI `probe_config_hash` parity test in §8.2.
+- **D-5 (DVC encoder deps):** Reconciled §5.2 against live `dvc.yaml` `train_teacher_{deap,dens}_*` canonical encoders (`luna`, `normwear2`, `edamame`) and documented lockstep update rules when switching to `reve`.
+- **D-6 (UI runner & table bounds):** Added `st.spinner`, expected CPU runtimes (`< 2 s` DEAP / `< 0.5 s` DENS), upstream `eval_cfg` size/window/subject bounds, and a `200`-row cap on the displayed per-subject table in §6.2.
+- **D-7 (Contract/drift tests):** Added explicit schema/constant drift tests (`PROBE_METRICS_ARROW_SCHEMA`, `PER_SUBJECT_RECALL_ARROW_SCHEMA`, `PROBE_STAGE_ORDER`, `<= 64`-char MLflow keys), `centered_artifacts_emitted == False` Stage-2 absence test, and confound truth-table tests in §8.1.
+- **D-8 (Minor consistency):** Designated `manifest.parquet` authoritative for `trial_idx` with equality assertion when present in embedding Parquets (§4.3), added a zero-gated-rows `EvaluationError` guard clause (§4.6), and verified `_flatten_mapping` serializes `probe_gating_protocols` as 1 JSON-string key (`321 / 384` `MAX_RUN_PARAMS`, §1).
+
+Next step: run `/feature design-rework-verify P1-S16`.
+
+SESSION: 2fd64fe3-4f59-4462-8963-197ffffceb5a
+[USAGE] 04a_design_rework: in=159214 cache_read=1763504 out=37953 total=197167
+
+STATUS: EXIT 0 (95.7s)

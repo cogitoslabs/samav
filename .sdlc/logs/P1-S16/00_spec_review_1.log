@@ -1,0 +1,50 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature spec-review P1-S16"
+
+--- OUTPUT ---
+Read the `P1-S16` backlog specification, coding standards, `dvc.yaml`, `.gitignore`, and `pyproject.toml`. Next, inspecting the live upstream schemas (`config`, `eval`, `teacher`, `normalization`, `embeddings`), `cli/eval.py`, `test_boundaries.py`, UI wiring, and Solution Spec / Implementation Plan sections to verify exact contracts.
+Launched a read-only empirical probe check against the live DEAP and DENS manifests, splits, and teacher latent caches; waiting for the task to finish.
+Completed inspecting the live upstream schemas (`config`, `eval`, `teacher`, `normalization`), `dvc.yaml`, `test_boundaries.py`, and empirical DEAP/DENS representation caches on disk. Next, checking the synthetic cache parity and conducting the critical gap and contention review across all eight `spec-review` dimensions.
+Completed the critical gap and empirical review of `P1-S16`, identifying one high-severity scientific/product gating contention (`SPEC-1` / `OQ-1`, deferred to human approval) alongside eight concrete contract, algorithm, schema, security, DVC, MLflow, and UI gaps (`SPEC-2`–`SPEC-9`). Next, writing the revised functional specification to `.specs/features/FS/FS-P1-S16.md` and the spec review log to `.sdlc/spec_review/P1-S16.md`.
+Wrote the revised functional specification to `.specs/features/FS/FS-P1-S16.md` and the spec review log to `.sdlc/spec_review/P1-S16.md`. Next, verifying workspace file status and presenting the summary of gaps closed, the deferred human decision (`SPEC-1` / `OQ-1`), and Solution Specification enhancement candidates.
+Spec review for **`P1-S16` (Subject-Identity Linear Probe Audit)** is complete (`SPEC-1`–`SPEC-9`). Original [P1-S16.md](file:///E:/dev/samav/.specs/features/backlog/P1-S16.md) and [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) were left untouched.
+
+- **Revised Functional Spec:** [FS-P1-S16.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S16.md) (`v0.2`)
+- **Spec Review Log:** [P1-S16.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S16.md)
+- **Final Verdict:** **`Paused — human review and approval required`** (`SPEC-1` / `OQ-1` marked `decision deferred to human`)
+
+---
+
+### 1. Deferred Contention Requiring Human Approval (`SPEC-1` / `OQ-1`)
+
+Running the pure-NumPy trial-disjoint Ridge probe empirically against the live on-disk caches (`data/teacher/deap/*` and `data/teacher/dens/*`) exposed two scientific/product gating contentions in raw [P1-S16.md](file:///E:/dev/samav/.specs/features/backlog/P1-S16.md) (§1.4, §2.2):
+
+1. **Cross-Fold Checkpoint Rotation Confound (`loso` & `bi_disjoint` vs. `lso`):** Under `loso` and diagonal `bi_disjoint`, every `role == "test"` window of subject $s$ is produced by a **single fold MLP $M_{f(s)}$** whose internal $128$-D coordinate basis (`lt_0..lt_127`) is unaligned across folds, injecting synthetic fold-checkpoint collinearity with `subject_id` (on DENS: `loso` $L_T$ is `0.8489–0.9433` vs. `raw_eeg = 0.8017`, whereas checkpoint-deconfounded **`lso`**—where every subject spans all fold checkpoints—drops sharply to **`0.3040–0.3455`**, $+45.6\text{ to }+49.8\text{ pp}$ suppression).
+2. **Hard `probe_max_latent_balanced_acc = 0.35` Cap vs. Relative Suppression Rollup (`identity_probe_overall_passed` for `P1-S17`):** [Phase 1 Implementation Plan.md](file:///E:/dev/samav/.specs/Phase%201%20Implementation%20Plan.md#L102) §3.3 specifies relative suppression (*"confirms baseline normalization reduces subject-ID accuracy in $L_T$"*). On live DEAP (`32` subjects, trained strictly with binary affect BCE and zero adversarial unlearning per §3.3 Out of Scope), **all `18/18` slices strictly reduce subject-ID accuracy vs. Raw EEG** (`lso`: `1.0000` $\rightarrow$ `0.7850` `eeg_only/final`, `0.7521` `multimodal/final`, `0.6320` `full_multimodal/final`, up to $+36.80\text{ pp}$), **but `0/18` DEAP slices fall below `0.35`** (and synthetic `--subjects 4` has random chance `1/4 = 0.25`).
+
+**Please approve one option for `OQ-1` ([FS-P1-S16.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S16.md#L68-L119)):**
+- **Option 1A (Recommended):** Audit and persist all 3 protocols (`loso`, `lso`, `bi_disjoint` with `has_cross_fold_ckpt_confound` flag), default `probe_gating_protocols: ["lso"]` and `probe_require_below_cap: false` so `identity_probe_overall_passed` gates on **checkpoint-deconfounded relative suppression** (`suppression_vs_raw_eeg > 0.0`, passing on both live DEAP and live DENS), while recording `latent_id_below_cap_passed` (`<= 0.35`) diagnostically.
+- **Option 1B:** Gate relative suppression across all 3 protocols (`["loso", "lso", "bi_disjoint"]`, `probe_require_below_cap: false`; passes DEAP `12/12` multimodal slices, fails DENS `loso`/`bi_disjoint`).
+- **Option 1C:** Require **both** relative suppression and the hard `<= 0.35` cap (`probe_require_below_cap: true`; fails live DEAP unless the cap is adjusted or adversarial subject-unlearning + Teacher retraining are added to Phase 1 scope).
+
+---
+
+### 2. Technical & Architectural Gaps Closed (`SPEC-2`–`SPEC-9`)
+
+- **`SPEC-2` (Stage 1/2 Contracts & Per-Protocol Subset Alignment):** Aligned Stage 1 (`raw_eeg`, `raw_ppg`, `raw_eda`) and Stage 2 (`norm_<mod>` strictly when `norm_audit.centered_artifacts_emitted == True`, since `ppg`/`eda` do not emit `window_embeddings_centered.parquet`) to evaluate on the **exact per-protocol `role == "test"` eligible window subset** (`5,120` vs. `1,280` on DEAP; `624` vs. `100` on DENS).
+- **`SPEC-3` (Trial-Disjoint Fold Math & Edge Cases):** Fixed `min_trials` clamping (which degraded `24`-subject DENS `loso`/`lso` to `2`-fold CV) to `effective_n_folds = min(probe_n_folds, max_eligible_trials_in_protocol)` with seeded per-subject round-robin assignment, keyed `skipped_low_trial_subjects_by_protocol` by `SplitProtocol`, left the Ridge bias column unpenalized (`reg[-1, -1] = 0.0`), and defined `top_confused_subject_id = "none"` / `0` on `100%`-recall rows (`raw_eeg` on DEAP).
+- **`SPEC-4` (Auto-Resolved Encoders & `0`-EDA DENS Parity):** Auto-resolves active encoders (`reve` on live DEAP vs. `luna` on DENS/`dvc.yaml`) from `teacher_audit.modality_provenance` with controlled-ablation SHA-256 parity across modes, and maps `--modes all` to `("multimodal", "eeg_only")` on `0`-EDA datasets (failing fast on explicit `full_multimodal`).
+- **`SPEC-5` & `SPEC-6` (Exact Schemas, Param Budget & Hash Preservation):** Locked non-nullable `zstd` schemas `PROBE_METRICS_ARROW_SCHEMA` (`16` cols) and `PER_SUBJECT_RECALL_ARROW_SCHEMA` (`11` cols), `UpstreamLatentTeacherProvenance` (`latents_sha256` without `samav.teacher` import), and `9` `probe_*` fields on `EvalConfig` (`321 / 384` `MAX_RUN_PARAMS`), excluding `("transfer_", "probe_")` in `compute_eval_config_hash()` so existing `data/eval/*` caches remain bit-identical.
+- **`SPEC-7`–`SPEC-9` (4-Gate Verifier, DVC, MLflow & Page 14 UI):** Locked sibling lock `.<dataset>.idprobe.lock`, 4-gate staged verification (`atol = 1e-9`), `audit_is_concordant` token quarantine, disjoint `eval_identity_probe_deap` + `eval_identity_probe_dens` stages in [dvc.yaml](file:///E:/dev/samav/dvc.yaml), `<= 64`-char `idp.*` MLflow keys, and Page 14 (`14_identity_probe.py`) missing/error state handling + offline CI smokes.
+
+---
+
+### 3. Candidate Enhancements for `Solution Specificaiton.md` (Logged Only — Not Modified)
+
+1. **§7 (`R1.3` / Gate 1) & §8 (*"The Identity Trap"*):** Codify why subject-ID probing uses trial-disjoint CV on checkpoint-deconfounded `LSO` OOF test latents (vs. single-fold-per-subject `LOSO`/`Bi-Disjoint` rotation confounding) and distinguish first-order resting centroid subtraction from bottleneck/adversarial suppression.
+2. **§3.1, §3.2, §7 & §9 (DENS Live Cohort Counts):** Reconcile pre-ingestion `34`-subject / `1,456`-window DENS estimates with canonical `P1-S14 (v0.5)` `data/processed/dens/` (`27` subjects, `159` trials / `636` windows across `19` stimuli, including `1`-trial recovered subjects excluded from trial-disjoint within-subject probes).
+3. **§2.2, §6.1 & §7 (Cross-Dataset & `0`-EDA Contracts):** Document the two-track DENS validation protocol (Native DENS + pure-NumPy `.safetensors` zero-shot `DEAP -> DENS` transfer) and `4`-column `CARDIAC_FEATURE_COLUMNS` on `0`-EDA chest-ECG datasets.
+
+SESSION: 2db466de-2533-44ab-8473-baee08eb16a0
+[USAGE] 00_spec_review: in=220995 cache_read=2471639 out=54202 total=275197
+
+STATUS: EXIT 0 (638.0s)

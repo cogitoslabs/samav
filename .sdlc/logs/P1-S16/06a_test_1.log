@@ -1,0 +1,33 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature test P1-S16"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running lint, type checks, and targeted tests for P1-S16 in the background. Waiting for the test run to finish so I can fix the reported formatting/typing errors and the failing assertion in one pass.
+I filled the targeted test gaps in [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py) and [test_ui_identity_probe.py](file:///E:/dev/samav/tests/test_ui_identity_probe.py), fixed the formatting/typing issues and the 2-trial fold-balance anchor subject, and launched the full quality gate (`ruff format --check .`, `ruff check .`, `mypy`, `dvc dag`, `dvc stage list`, and `pytest`). Waiting for the test suite to complete before writing `.sdlc/test_results/P1-S16.md`.
+P1-S16 testing passed with **15/15 rows passing (`0` failed)** and full quality-gate results recorded in [P1-S16.md](file:///E:/dev/samav/.sdlc/test_results/P1-S16.md).
+
+### Quality Gate Summary
+- `uv sync --frozen --inexact --no-install-project --group ui --group biosignal --group mlops`: **PASS** (`Checked 208 packages in 103ms`)
+- `uv run ruff format --check .`: **PASS** (`207 files already formatted`)
+- `uv run ruff check .`: **PASS** (`All checks passed!`)
+- `uv run mypy`: **PASS** (`Success: no issues found in 203 source files`)
+- `uv run dvc dag` / `uv run dvc stage list`: **PASS** (`29` stages, including `eval_identity_probe_deap` and `eval_identity_probe_dens`)
+- `uv run pytest`: **PASS** (`426 passed, 9 skipped, 1 warning in 953.80s (0:15:53)` — single pre-existing SQLAlchemy `SADeprecationWarning` in `tests/test_mlflow_client.py`)
+- **Fixture & Network Isolation:** No external APIs or new fixtures added; 100% offline with zero live network, GPU, or AWS calls.
+
+### Test Gaps Filled
+- [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py):
+  - Added `compute_transfer_config_hash()` invariance check alongside `compute_eval_config_hash()`.
+  - Added `nullable=False` assertions on `PROBE_METRICS_ARROW_SCHEMA` and `PER_SUBJECT_RECALL_ARROW_SCHEMA`.
+  - Added 2-trial fold-offset balance assertion across all 5 folds (using a 5-trial `s_anchor` subject so `effective_n_folds == 5`).
+  - Added `test_cross_fold_ckpt_confound_truth_table` (all-1, mixed, and `>= 2` fold cases + gating-protocol confound warning).
+  - Added `per_subject_recall.parquet` byte-tampering, Gate 4 silent `top1_acc` drift (with re-stamped SHA-256), `is_synthetic` mismatch, symlinked `identity_probe_audit.json` (skipped cleanly if OS disallows unprivileged symlinks), controlled-ablation encoder mismatch across modes, and direct `_extract_embedding_matrix(..., manifest_trials=...)` `trial_idx` mismatch checks.
+- [test_ui_identity_probe.py](file:///E:/dev/samav/tests/test_ui_identity_probe.py):
+  - Added `AppTest` checks clicking `idp_run_btn` to verify the in-process CPU runner completion banner and lock-contention `st.warning`.
+
+No production code defects were found and no test rows failed. Ready to proceed to build review.
+
+SESSION: b4a40592-67e6-471e-9c83-1c18546a1dd5
+[USAGE] 06a_test: in=218358 cache_read=2326573 out=18538 total=236896
+
+STATUS: EXIT 0 (1154.8s)

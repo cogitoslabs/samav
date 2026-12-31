@@ -1,0 +1,21 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature design-review P1-S16"
+
+--- OUTPUT ---
+I reviewed the P1-S16 technical design and wrote the findings to [P1-S16.md](file:///E:/dev/samav/.sdlc/design_review/P1-S16.md). The verdict is **Needs changes**. I only read the spec and a few live files (`verifier.py`, `schemas.py`, `dvc.yaml`, `configs/eval/default.yaml`); I ran no tests or builds.
+
+There are 4 medium and 4 low issues, all open. The medium ones:
+- **D-1:** The trial-to-fold assignment is imbalanced. Subjects with few trials only ever land in the first few folds, so later folds hold only the subjects with the most trials.
+- **D-2:** The checkpoint-confound flag is all-or-nothing. The design assumes `lso` is clean but never checks it, so a partly confounded protocol could pass the gate unnoticed.
+- **D-3:** A single fixed ridge alpha is used for inputs from 64 to 768 dimensions. The suppression delta may then reflect regularization mismatch rather than identity information.
+- **D-4:** Nothing says how the UI's ridge alpha reaches the in-process run or the generated CLI command.
+
+The low ones cover the hardcoded encoders in the DVC deps, missing bounds on the UI runner, thin drift-protection tests and small spec inconsistencies.
+
+The spec's reuse of the existing provenance models and the config-hash exclusion check out against the live code.
+
+The next step in the workflow is `design-rework P1-S16`.
+
+SESSION: eafdd5e2-29b5-4235-b4cc-8e4db5a5e108
+[USAGE] 03_design_review: in=94072 cache_read=476638 out=8735 total=102807
+
+STATUS: EXIT 0 (96.9s)

@@ -296,3 +296,40 @@ stages:
       - data/embeddings/dens/ppg/normwear2
     outs:
       - data/eval/transfer/deap_to_dens
+  eval_identity_probe_deap:
+    cmd: uv run samav eval identity-probe deap --modes all --skip-cloud --skip-dvc
+    deps:
+      - configs/eval/default.yaml
+      - configs/eval/identity_probe.yaml
+      - src/samav/eval
+      - data/processed/deap/manifest.parquet
+      - data/splits/deap
+      - data/embeddings/deap/eeg/luna
+      - data/embeddings/deap/ppg/normwear2
+      - data/embeddings/deap/eda/edamame
+      - data/normalized/deap/eeg/luna
+      - data/normalized/deap/ppg/normwear2
+      - data/normalized/deap/eda/edamame
+      - data/teacher/deap/eeg_only
+      - data/teacher/deap/multimodal
+      - data/teacher/deap/full_multimodal
+    outs:
+      - data/eval/identity_probe/deap
+  eval_identity_probe_dens:
+    cmd: uv run samav eval identity-probe dens --modes all --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/splits/dens.yaml
+      - configs/eval/default.yaml
+      - configs/eval/identity_probe.yaml
+      - src/samav/eval
+      - data/processed/dens/manifest.parquet
+      - data/splits/dens
+      - data/embeddings/dens/eeg/luna
+      - data/embeddings/dens/ppg/normwear2
+      - data/normalized/dens/eeg/luna
+      - data/normalized/dens/ppg/normwear2
+      - data/teacher/dens/eeg_only
+      - data/teacher/dens/multimodal
+    outs:
+      - data/eval/identity_probe/dens

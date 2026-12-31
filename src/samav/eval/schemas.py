@@ -18,9 +18,11 @@ from samav.config.schema import (
     EvalMetricName,
     EvalModelName,
     EvalReferenceTeacherMode,
+    IdentityProbeStage,
     Modality,
     SplitProtocol,
     StrictPath,
+    TeacherMode,
     TransferMode,
 )
 from samav.data.schemas import DvcStatus
@@ -674,5 +676,359 @@ class TransferVerificationResult(BaseModel):
     transfer_overall_passed: bool | None = None
     dvc_status: DvcStatus
     audit_report: TransferAuditReport | None = None
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+
+# ---------------------------------------------------------------------------
+# P1-S16 Subject-Identity Linear Probe Audit schemas & constants
+# ---------------------------------------------------------------------------
+
+PROBE_METRICS_FILENAME: Final[str] = "probe_metrics.parquet"
+PER_SUBJECT_RECALL_FILENAME: Final[str] = "per_subject_recall.parquet"
+IDENTITY_PROBE_AUDIT_FILENAME: Final[str] = "identity_probe_audit.json"
+IDENTITY_PROBE_EXPECTED_FILES: Final[frozenset[str]] = frozenset(
+    {PROBE_METRICS_FILENAME, PER_SUBJECT_RECALL_FILENAME, IDENTITY_PROBE_AUDIT_FILENAME}
+)
+PROBE_STAGE_ORDER: Final[dict[IdentityProbeStage, int]] = {
+    "raw": 0,
+    "normalized": 1,
+    "teacher_latent": 2,
+}
+
+
+def identity_probe_lock_path(probe_dir: Path, dataset: str) -> Path:
+    """Return sibling lockfile path outside probe_dir so probe_dir stays orphan-free."""
+    return probe_dir.parent / f".{dataset}.idprobe.lock"
+
+
+class UpstreamLatentTeacherProvenance(BaseModel):
+    """Self-contained reader for teacher_audit.json with latent fields (no samav.teacher import)."""
+
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    mode: TeacherMode
+    model_name: str = Field(min_length=1)
+    trainer: Literal["torch", "mock"]
+    modalities: tuple[Modality, ...]
+    modality_provenance: dict[Modality, UpstreamTransferModalityProvenance]
+    latent_dim: int = Field(ge=4, le=1024)
+    is_synthetic: bool
+    n_subjects: int = Field(ge=2)
+    n_windows: int = Field(ge=2)
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    split_sha256_by_protocol: dict[SplitProtocol, str]
+    latents_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    passed: bool
+
+    @model_validator(mode="after")
+    def _validate_digests(self) -> "UpstreamLatentTeacherProvenance":
+        if not self.modalities:
+            msg = "modalities must be non-empty"
+            raise ValueError(msg)
+        if not self.split_sha256_by_protocol:
+            msg = "split_sha256_by_protocol must be non-empty"
+            raise ValueError(msg)
+        for proto, digest in self.split_sha256_by_protocol.items():
+            if not _is_sha256_hex(digest):
+                msg = f"Invalid split SHA-256 digest for {proto!r}: {digest!r}"
+                raise ValueError(msg)
+        return self
+
+
+class UpstreamProbeNormProvenance(BaseModel):
+    """Self-contained reader for normalization_audit.json (no samav.normalization import)."""
+
+    model_config = ConfigDict(strict=True, extra="ignore", frozen=True)
+
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    modality: Modality
+    encoder_name: str = Field(min_length=1)
+    is_synthetic: bool
+    config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    encoder_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    embedding_dim: int = Field(ge=1)
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    window_embeddings_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    centered_artifacts_emitted: bool
+    apply_subject_baseline_centering: bool
+    passed: bool
+
+
+class IdentityProbeModalityProvenance(BaseModel):
+    """Verified upstream raw/centered embedding provenance for one active modality."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    modality: Modality
+    encoder_name: str = Field(min_length=1)
+    embedding_dim: int = Field(ge=1)
+    encoder_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    raw_window_embeddings_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    embedding_audit_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    centered_artifacts_emitted: bool
+    centered_window_embeddings_sha256: str | None = Field(default=None, pattern=SHA256_HEX_PATTERN)
+    normalization_audit_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+
+    @model_validator(mode="after")
+    def _validate_centered_digest(self) -> "IdentityProbeModalityProvenance":
+        has_digest = self.centered_window_embeddings_sha256 is not None
+        if self.centered_artifacts_emitted != has_digest:
+            msg = (
+                "centered_window_embeddings_sha256 must be present iff "
+                "centered_artifacts_emitted is True"
+            )
+            raise ValueError(msg)
+        return self
+
+
+class IdentityProbeMetricRow(BaseModel):
+    """Single Stage 1/2/3 subject-identity linear probe metric row."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    protocol: SplitProtocol
+    stage: IdentityProbeStage
+    representation: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    checkpoint_type: EvalCheckpointType
+    feature_dim: int = Field(ge=1)
+    n_subjects: int = Field(ge=2)
+    n_skipped_subjects: int = Field(ge=0)
+    n_trials: int = Field(ge=4)
+    n_windows: int = Field(ge=4)
+    effective_n_folds: int = Field(ge=2)
+    has_cross_fold_ckpt_confound: bool
+    top1_acc: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    balanced_acc: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    chance_acc: float = Field(gt=0.0, le=0.5, allow_inf_nan=False)
+    chance_ratio: float = Field(ge=0.0, allow_inf_nan=False)
+    suppression_vs_raw_eeg: float = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _validate_stage_fields(self) -> "IdentityProbeMetricRow":
+        if self.stage in ("raw", "normalized"):
+            if self.checkpoint_type != "none":
+                msg = (
+                    f"checkpoint_type must be 'none' for stage {self.stage!r}, "
+                    f"got {self.checkpoint_type!r}"
+                )
+                raise ValueError(msg)
+            if self.has_cross_fold_ckpt_confound:
+                msg = f"has_cross_fold_ckpt_confound must be False for stage {self.stage!r}"
+                raise ValueError(msg)
+        elif self.checkpoint_type == "none":
+            msg = "checkpoint_type must be 'vk' or 'final' for stage 'teacher_latent'"
+            raise ValueError(msg)
+        return self
+
+
+class PerSubjectRecallRow(BaseModel):
+    """Single per-subject recall and top-confused subject row for an identity probe slice."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    protocol: SplitProtocol
+    stage: IdentityProbeStage
+    representation: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    checkpoint_type: EvalCheckpointType
+    subject_id: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    n_trials: int = Field(ge=2)
+    n_windows: int = Field(ge=2)
+    n_correct: int = Field(ge=0)
+    recall: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    top_confused_subject_id: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    top_confused_count: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _validate_counts_and_confusion(self) -> "PerSubjectRecallRow":
+        if self.n_correct > self.n_windows:
+            msg = f"n_correct ({self.n_correct}) must be <= n_windows ({self.n_windows})"
+            raise ValueError(msg)
+        expected_recall = self.n_correct / self.n_windows
+        if abs(self.recall - expected_recall) > 1e-12:
+            msg = f"recall ({self.recall}) must match n_correct/n_windows ({expected_recall})"
+            raise ValueError(msg)
+        if self.n_correct == self.n_windows:
+            if self.top_confused_subject_id != "none" or self.top_confused_count != 0:
+                msg = (
+                    "100% recall row must have top_confused_subject_id='none' and "
+                    "top_confused_count=0"
+                )
+                raise ValueError(msg)
+        else:
+            max_errors = self.n_windows - self.n_correct
+            if self.top_confused_subject_id == "none":
+                msg = "Non-perfect recall row must record a confused subject_id (not 'none')"
+                raise ValueError(msg)
+            if self.top_confused_subject_id == self.subject_id:
+                msg = "top_confused_subject_id must differ from subject_id"
+                raise ValueError(msg)
+            if not (1 <= self.top_confused_count <= max_errors):
+                msg = f"top_confused_count ({self.top_confused_count}) must be in [1, {max_errors}]"
+                raise ValueError(msg)
+        return self
+
+
+class IdentityProbeSummary(BaseModel):
+    """Summary counts and bounds for gated identity-probe suppression checks."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    suppression_checks_passed: int = Field(ge=0)
+    suppression_checks_total: int = Field(ge=1)
+    below_cap_checks_passed: int = Field(ge=0)
+    below_cap_checks_total: int = Field(ge=1)
+    failed_suppression_slices: tuple[str, ...] = ()
+    failed_below_cap_slices: tuple[str, ...] = ()
+    best_gated_balanced_acc: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    worst_gated_balanced_acc: float = Field(ge=0.0, le=1.0, allow_inf_nan=False)
+    best_gated_suppression_vs_raw_eeg: float = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
+    worst_gated_suppression_vs_raw_eeg: float = Field(ge=-1.0, le=1.0, allow_inf_nan=False)
+
+
+class IdentityProbeAuditReport(BaseModel):
+    """Persisted provenance, suppression verdicts, and verification report for P1-S16."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    schema_version: Literal["1.0"] = "1.0"
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    evaluated_modes: tuple[TeacherMode, ...]
+    gating_modes: tuple[TeacherMode, ...]
+    trainer: Literal["torch", "mock"]
+    is_synthetic: bool
+    modality_provenance: dict[Modality, IdentityProbeModalityProvenance]
+    probe_n_folds: int = Field(ge=2, le=32)
+    probe_ridge_alpha: float = Field(gt=0.0, le=1_000_000.0, allow_inf_nan=False)
+    probe_zscore_eps: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    probe_min_suppression_delta: float = Field(ge=-1.0, lt=1.0, allow_inf_nan=False)
+    probe_max_latent_balanced_acc: float = Field(gt=0.0, le=1.0, allow_inf_nan=False)
+    probe_gating_protocols: tuple[SplitProtocol, ...]
+    probe_require_below_cap: bool
+    gating_checkpoints: tuple[CheckpointType, ...]
+    seed: int = Field(ge=0)
+    eligible_subjects_by_protocol: dict[SplitProtocol, int]
+    eligible_windows_by_protocol: dict[SplitProtocol, int]
+    effective_folds_by_protocol: dict[SplitProtocol, int]
+    skipped_low_trial_subjects_by_protocol: dict[SplitProtocol, tuple[str, ...]]
+    min_distinct_teacher_folds_by_protocol: dict[SplitProtocol, int]
+    median_distinct_teacher_folds_by_protocol: dict[SplitProtocol, float]
+    generated_at_utc: str = Field(min_length=1, max_length=64)
+    git_sha: str = Field(min_length=1, max_length=64)
+    config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    probe_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    split_sha256_by_protocol: dict[SplitProtocol, str]
+    teacher_audit_sha256_by_mode: dict[TeacherMode, str]
+    teacher_latents_sha256_by_mode: dict[TeacherMode, str]
+    probe_metrics_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    per_subject_recall_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    probe_metrics_row_count: int = Field(ge=0)
+    per_subject_recall_row_count: int = Field(ge=0)
+    summary: IdentityProbeSummary
+    suppression_vs_raw_passed: bool
+    latent_id_below_cap_passed: bool
+    identity_probe_overall_passed: bool
+    cache_hit: bool = False
+    elapsed_sec: float = Field(gt=0.0, allow_inf_nan=False)
+    dvc_status: DvcStatus
+    mlflow_run_id: str | None = Field(default=None, max_length=128)
+    passed: bool
+    errors: tuple[str, ...] = ()
+    warnings: tuple[str, ...] = ()
+
+    @field_validator(
+        "elapsed_sec",
+        "probe_ridge_alpha",
+        "probe_zscore_eps",
+        "probe_min_suppression_delta",
+        "probe_max_latent_balanced_acc",
+    )
+    @classmethod
+    def _validate_probe_finite(cls, value: float) -> float:
+        return _assert_finite(value, "IdentityProbeAuditReport float field")
+
+    @model_validator(mode="after")
+    def _validate_probe_digests_and_verdict(self) -> "IdentityProbeAuditReport":
+        if not self.evaluated_modes:
+            msg = "evaluated_modes must be non-empty"
+            raise ValueError(msg)
+        if not self.gating_modes:
+            msg = "gating_modes must be non-empty"
+            raise ValueError(msg)
+        if not set(self.gating_modes).issubset(set(self.evaluated_modes)):
+            msg = (
+                f"gating_modes {self.gating_modes!r} must be a subset of "
+                f"evaluated_modes {self.evaluated_modes!r}"
+            )
+            raise ValueError(msg)
+        for map_name, mapping in (
+            ("split_sha256_by_protocol", self.split_sha256_by_protocol),
+            ("teacher_audit_sha256_by_mode", self.teacher_audit_sha256_by_mode),
+            ("teacher_latents_sha256_by_mode", self.teacher_latents_sha256_by_mode),
+        ):
+            if not mapping:
+                msg = f"{map_name} must be non-empty"
+                raise ValueError(msg)
+            for key, digest in mapping.items():
+                if not _is_sha256_hex(digest):
+                    msg = f"Invalid SHA-256 digest in {map_name}[{key!r}]: {digest!r}"
+                    raise ValueError(msg)
+        expected_overall = self.suppression_vs_raw_passed and (
+            not self.probe_require_below_cap or self.latent_id_below_cap_passed
+        )
+        if self.identity_probe_overall_passed != expected_overall:
+            msg = (
+                f"identity_probe_overall_passed ({self.identity_probe_overall_passed}) "
+                f"must equal {expected_overall}"
+            )
+            raise ValueError(msg)
+        return self
+
+
+class IdentityProbeDryRunPlan(BaseModel):
+    """Side-effect-free pre-flight plan returned by plan_identity_probe_dry_run()."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    evaluated_modes: tuple[TeacherMode, ...]
+    gating_modes: tuple[TeacherMode, ...]
+    trainer: Literal["torch", "mock"]
+    is_synthetic: bool
+    modality_provenance: dict[Modality, IdentityProbeModalityProvenance]
+    probe_n_folds: int = Field(ge=2, le=32)
+    probe_ridge_alpha: float = Field(gt=0.0, le=1_000_000.0, allow_inf_nan=False)
+    probe_gating_protocols: tuple[SplitProtocol, ...]
+    eligible_subjects_by_protocol: dict[SplitProtocol, int]
+    eligible_windows_by_protocol: dict[SplitProtocol, int]
+    effective_folds_by_protocol: dict[SplitProtocol, int]
+    skipped_low_trial_subjects_by_protocol: dict[SplitProtocol, tuple[str, ...]]
+    expected_metrics_rows: int = Field(ge=1)
+    expected_recall_rows: int = Field(ge=2)
+    processed_dir: StrictPath
+    splits_dir: StrictPath
+    teacher_root: StrictPath
+    probe_dir: StrictPath
+    manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    warnings: tuple[str, ...] = ()
+
+
+class IdentityProbeVerificationResult(BaseModel):
+    """Read-only 4-gate verification outcome for P1-S16 identity-probe outputs."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True, validate_default=True)
+
+    dataset: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    evaluated_modes: tuple[TeacherMode, ...]
+    is_synthetic: bool
+    probe_dir: StrictPath
+    passed: bool
+    probe_metrics_row_count: int = Field(ge=0)
+    per_subject_recall_row_count: int = Field(ge=0)
+    identity_probe_overall_passed: bool | None = None
+    dvc_status: DvcStatus
+    audit_report: IdentityProbeAuditReport | None = None
     errors: tuple[str, ...] = ()
     warnings: tuple[str, ...] = ()
