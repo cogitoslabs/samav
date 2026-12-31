@@ -25,6 +25,7 @@ from samav.config.schema import (
     SamavEnv,
     StrictPath,
     TrackingConfig,
+    validate_safe_rel_posix_path,
 )
 from samav.config.schema import RESERVED_PROVENANCE_TAGS as RESERVED_PROVENANCE_TAGS
 from samav.errors import TrackingError
@@ -566,22 +567,6 @@ class ChampionRegistrationResult(BaseModel):
     alias: ModelAlias
 
 
-def _validate_artifact_subpath(artifact_subpath: str) -> str:
-    if not isinstance(artifact_subpath, str) or not artifact_subpath.strip():
-        msg = "artifact_subpath must be a non-empty relative POSIX path"
-        raise TrackingError(msg)
-    if "\x00" in artifact_subpath or any(ord(ch) < 32 for ch in artifact_subpath):
-        msg = "artifact_subpath contains null bytes or control characters"
-        raise TrackingError(msg)
-    if "\\" in artifact_subpath or artifact_subpath.startswith("/") or ":" in artifact_subpath:
-        msg = f"Invalid relative artifact_subpath: {artifact_subpath!r}"
-        raise TrackingError(msg)
-    if ".." in Path(artifact_subpath).parts:
-        msg = f"artifact_subpath must not contain traversal segments: {artifact_subpath!r}"
-        raise TrackingError(msg)
-    return artifact_subpath.strip("/")
-
-
 def register_champion_teacher(
     *,
     handle: TrackedRunHandle,
@@ -592,9 +577,8 @@ def register_champion_teacher(
     bundle_status: Literal["champion", "diagnostic_only"],
     tags: Mapping[str, str] | None = None,
     description: str | None = None,
-    existing_version: str | None = None,
 ) -> ChampionRegistrationResult:
-    """Register (or reuse existing_version) and bind @champion alias with hard Gate 1 guards."""
+    """Register a model version and bind @champion alias with hard pre-mutation Gate 1 guards."""
     if os.environ.get("SAMAV_SKIP_CLOUD", "").strip().lower() in {"1", "true", "yes"}:
         msg = "Refusing @champion promotion because SAMAV_SKIP_CLOUD=1 is set in the environment"
         raise TrackingError(msg)
@@ -606,25 +590,25 @@ def register_champion_teacher(
         raise TrackingError(msg)
 
     _validate_identifier(model_name, label="model_name")
-    clean_subpath = _validate_artifact_subpath(artifact_subpath)
+    try:
+        clean_subpath = validate_safe_rel_posix_path(
+            artifact_subpath,
+            field_name="artifact_subpath",
+        )
+    except ValueError as exc:
+        raise TrackingError(str(exc)) from exc
     validated_tags = _validate_user_tags(tags, source="champion_tags") if tags is not None else {}
 
-    if existing_version is not None:
-        if not _MODEL_VERSION_REGEX.fullmatch(existing_version):
-            msg = f"Invalid model version {existing_version!r}: expected positive integer string"
-            raise TrackingError(msg)
-        version = existing_version
-    else:
-        version = handle.backend.register_run_model_version(
-            model_name,
-            handle.summary.run_id,
-            clean_subpath,
-            tags=validated_tags,
-            description=description,
-        )
-        if not isinstance(version, str) or not _MODEL_VERSION_REGEX.fullmatch(version):
-            msg = f"Invalid model version {version!r} returned by tracking backend"
-            raise TrackingError(msg)
+    version = handle.backend.register_run_model_version(
+        model_name,
+        handle.summary.run_id,
+        clean_subpath,
+        tags=validated_tags,
+        description=description,
+    )
+    if not isinstance(version, str) or not _MODEL_VERSION_REGEX.fullmatch(version):
+        msg = f"Invalid model version {version!r} returned by tracking backend"
+        raise TrackingError(msg)
 
     handle.backend.set_registered_model_alias(model_name, "champion", version)
     return ChampionRegistrationResult(

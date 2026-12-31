@@ -1,0 +1,24 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation 54baa1cb-26bf-4aa8-b3ab-1d441e3810a9 -p "/feature retest P1-S17"
+
+--- OUTPUT ---
+Completed `/feature retest P1-S17` from the verified post-rework log [08c_verify_fixes_1.log](file:///E:/dev/samav/.sdlc/logs/P1-S17/08c_verify_fixes_1.log) (`STATUS: EXIT 0 (1342.5s)`, matching `visit_counts["08c_verify_fixes"] == 1`) without re-running `test_cmd`.
+
+### Summary
+- `uv run ruff check .` — **PASS** (`All checks passed!`)
+- `uv run mypy` — **PASS** (`Success: no issues found in 211 source files`)
+- `uv run pytest` — **PASS** (`456 passed, 10 skipped, 0 failed, 1 warning in 1334.65s`; warning is upstream `mlflow` SQLAlchemy `SADeprecationWarning` on `noload`)
+
+### Updates to [P1-S17.md](file:///E:/dev/samav/.sdlc/test_results/P1-S17.md)
+- Refreshed **Summary** with the latest `08c_verify_fixes_1.log` counts (noting prior `ruff format --check .` and `dvc dag` / `dvc stage list` checks were untouched by the rework diff).
+- Updated affected rows `T-10`, `T-11`, `T-12`, `T-14`, `T-16`, and `T-19` to reflect rework verification.
+- Added `T-20` for `test_rework_traversal_budget_lineage_cap_and_parity` (traversal path rejection, `lineage_errors` cap at 64, DENS `candidate_mode` mismatch, `multimodal` R1.2 parity cross-check, manifest `seed` tamper check, and exact `full_multimodal` byte budget formula).
+- Recorded the post build-review rework (`B-1`–`B-7`) summary under **Previous Failures / Rework History**.
+
+**Failing rows:** None (`T-1` through `T-20` all `pass`).
+
+No commits were made. Ready for `08d_build_review_rework_verify` (`/feature build-rework-verify P1-S17`).
+
+SESSION: 54baa1cb-26bf-4aa8-b3ab-1d441e3810a9
+[USAGE] 08b_retest: in=431030 cache_read=6302653 out=29213 total=460243
+
+STATUS: EXIT 0 (47.5s)

@@ -1,0 +1,22 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json -p "/feature build-review P1-S17"
+
+--- OUTPUT ---
+Build review for **P1-S17** is recorded in [P1-S17.md](file:///E:/dev/samav/.sdlc/build_review/P1-S17.md).
+
+**Final Verdict:** **Needs changes** — `0` `high`, `3` `med`, `4` `low`.
+
+### Key Findings
+- **`B-1` (`med`):** Path containment and symlink-chain validation run *after* stat/hash/safetensors reads in [\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L1243-L1405), and `UpstreamChampionFoldRecord` in [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py#L1108-L1126) omits `validate_safe_rel_posix_path`.
+- **`B-2` (`med`):** `evaluate_gate1_dir` in [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py#L436-L532) skips parity checks for several `ChampionTeacherManifest` / `Gate1Report` metadata fields (e.g., `trainer`, `latent_dim`, `proj_dim`, `teacher_config_hash`, `gate1_config_hash`), `multimodal` skips `r12_boot_ok` cross-checking ([\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L596)), and `dens/multimodal/eval_audit.json` skips `candidate_mode == "multimodal"` ([\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L801)).
+- **`B-3` (`med`):** `_run_mlflow_phase2_and_3` in [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py#L659-L679) calls `handle.backend.register_run_model_version(...)` directly before `register_champion_teacher(..., existing_version=version)`, bypassing pre-registration guards until after a model version is already created.
+- **`B-4` (`low`):** Stale `_SKIP_CLOUD_FREEZE_WARNING` persists after cached online promotion, and MLflow vs. disk `dvc_status` diverge on non-cache runs with `skip_dvc=False` ([gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py#L704-L996)).
+- **`B-5` (`low`):** `byte_budget` in [\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L1236) reserves `8 * max_parquet_bytes` vs. up to 12 Parquets + 4 audit JSONs for `full_multimodal`.
+- **`B-6` (`low`):** Oversized modules/functions and small duplications (`_read_*_audit_and_sha`, `_validate_artifact_subpath` in [mlflow\_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py#L569)), no-op `strict_full` / CLI-only `allow_diagnostic_freeze`, and green `st.success` run banner on blocked runs in [15\_gate1\_freeze.py](file:///E:/dev/samav/src/samav/ui/pages/15_gate1_freeze.py#L140-L157).
+- **`B-7` (`low`):** Minor test hygiene and persistence assertion gaps in [test\_gate1\_freeze.py](file:///E:/dev/samav/tests/test_gate1_freeze.py) (dead `_ = Gate1CheckItem`, unused `fail_register_version` run with `freeze=False`, missing SQLite alias read-back and cached-promotion-after-skip-cloud assertions, and missing tests for `lineage_errors` capping, byte budget, and traversal paths).
+
+Verified clean: branch hygiene, `data/registry/` `.gitignore`/`dvc.yaml`/`ci.yml` parity, `mlflow` isolation in `_mlflow_adapter.py`, zero `audit_is_concordant` or `# type: ignore` occurrences, 1-way manifest→report DAG, and `TrackingBackend` stub updates in sibling tests. Note: `.sdlc/state/P1-S17/state.json` and `.sdlc/logs/P1-S17/07_build_review_1.log` were already dirty from the active SDLC runner.
+
+SESSION: b587323a-9856-4a1c-8158-6c435bc02f60
+[USAGE] 07_build_review: in=216172 cache_read=2273578 out=29294 total=245466
+
+STATUS: EXIT 0 (168.7s)

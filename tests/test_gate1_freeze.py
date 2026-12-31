@@ -47,7 +47,6 @@ from samav.eval.schemas import (
     BootstrapComparisonResult,
     ChampionTeacherManifest,
     EvalAuditReport,
-    Gate1CheckItem,
     Gate1CheckName,
     Gate1CheckSummary,
     Gate1Report,
@@ -1191,6 +1190,17 @@ def test_mlflow_three_phase_commit_retry_idempotency_and_refusals(
     assert offline_rep.mlflow_alias is None
     assert any("skip_cloud=True" in w for w in offline_rep.warnings)
 
+    # Direct online --freeze promotes via cached-bundle path AND clears stale offline warning.
+    direct_promo_backend = _FakeGate1Backend()
+    direct_promoted = run_gate1_pipeline(base_req, tracking_backend=direct_promo_backend)
+    assert direct_promoted.cache_hit is True
+    assert direct_promoted.mlflow_alias == "champion"
+    assert not any("skip_cloud=True" in w for w in direct_promoted.warnings)
+    assert ("run-1", CHAMPION_MANIFEST_FILENAME, "champion_bundle") in (
+        direct_promo_backend.artifacts
+    )
+    assert ("run-1", GATE1_REPORT_FILENAME, "champion_bundle") in direct_promo_backend.artifacts
+
     # Alias-bind failure propagates loudly and leaves committed local bundle retryable.
     failing_alias_backend = _FakeGate1Backend(fail_set_alias=True)
     with pytest.raises(TrackingError, match="alias bind"):
@@ -1199,6 +1209,10 @@ def test_mlflow_three_phase_commit_retry_idempotency_and_refusals(
         )
     assert (paths.registry_dir / CHAMPION_MANIFEST_FILENAME).is_file()
     assert (paths.registry_dir / GATE1_REPORT_FILENAME).is_file()
+    failed_persisted = Gate1Report.model_validate_json(
+        (paths.registry_dir / GATE1_REPORT_FILENAME).read_text(encoding="utf-8")
+    )
+    assert failed_persisted.mlflow_alias is None
 
     # Retry promotes via cached-bundle path cleanly.
     ok_backend = _FakeGate1Backend()
@@ -1208,16 +1222,19 @@ def test_mlflow_three_phase_commit_retry_idempotency_and_refusals(
     assert promoted.mlflow_model_version == "1"
     assert len(ok_backend.versions) == 1
     assert ok_backend.aliases == [("samav-teacher-deap", "champion", "1")]
+    assert ("run-1", CHAMPION_MANIFEST_FILENAME, "champion_bundle") in ok_backend.artifacts
+    assert ("run-1", GATE1_REPORT_FILENAME, "champion_bundle") in ok_backend.artifacts
 
     # Repeat --freeze is an idempotent no-op (no double registration).
     repeat = run_gate1_pipeline(base_req, tracking_backend=ok_backend)
     assert repeat.cache_hit is True
     assert len(ok_backend.versions) == 1
 
-    # Hard refusal checks on register_champion_teacher.
+    # Hard refusal checks run BEFORE any version creation in MLflow (no orphan versions).
+    guard_backend = _FakeGate1Backend()
     with mlflow_run(
         TrackedRunRequest(config=cfg, run_name="refusal-check"),
-        backend=ok_backend,
+        backend=guard_backend,
     ) as handle:
         with pytest.raises(TrackingError, match="synthetic"):
             register_champion_teacher(
@@ -1237,6 +1254,15 @@ def test_mlflow_three_phase_commit_retry_idempotency_and_refusals(
                 gate1_overall_passed=False,
                 bundle_status="diagnostic_only",
             )
+        with pytest.raises(TrackingError, match="traversal"):
+            register_champion_teacher(
+                handle=handle,
+                model_name="samav-teacher-deap",
+                artifact_subpath="../escape",
+                is_synthetic=False,
+                gate1_overall_passed=True,
+                bundle_status="champion",
+            )
         monkeypatch.setenv("SAMAV_SKIP_CLOUD", "1")
         with pytest.raises(TrackingError, match="SAMAV_SKIP_CLOUD"):
             register_champion_teacher(
@@ -1247,10 +1273,13 @@ def test_mlflow_three_phase_commit_retry_idempotency_and_refusals(
                 gate1_overall_passed=True,
                 bundle_status="champion",
             )
+    assert guard_backend.versions == []
+    assert guard_backend.aliases == []
 
 
 def test_mlflow_sqlite_end_to_end_champion_registration(tmp_path: Path) -> None:
     pytest.importorskip("mlflow")
+    tracking_mod = pytest.importorskip("mlflow.tracking")
     db_path = tmp_path / "mlflow.db"
     tracking_uri = f"sqlite:///{db_path.as_posix()}"
     cfg = _load_gate1_cfg((f"tracking.tracking_uri={tracking_uri}",))
@@ -1272,6 +1301,10 @@ def test_mlflow_sqlite_end_to_end_champion_registration(tmp_path: Path) -> None:
     assert rep.mlflow_alias == "champion"
     assert rep.mlflow_model_name == "samav-teacher-deap"
     assert rep.mlflow_model_version == "1"
+    client = tracking_mod.MlflowClient(tracking_uri=tracking_uri)
+    mv = client.get_model_version_by_alias("samav-teacher-deap", "champion")
+    assert str(mv.version) == "1"
+    assert str(mv.run_id) == rep.mlflow_run_id
 
 
 def test_gate1_cli_commands_and_exit_codes(tmp_path: Path) -> None:
@@ -1365,7 +1398,6 @@ def test_gate1_cli_commands_and_exit_codes(tmp_path: Path) -> None:
         ).passed
         is True
     )
-    _ = Gate1CheckItem
 
 
 @pytest.mark.parametrize(
@@ -1503,22 +1535,6 @@ def test_mlflow_fault_injection_and_non_fatal_tracking(tmp_path: Path) -> None:
     non_fatal_paths = _make_phase1_stack(
         tmp_path / "nonfatal", cfg=cfg, synthetic=False, trainer="torch"
     )
-    warn_rep = run_gate1_pipeline(
-        Gate1PipelineRequest(
-            config=cfg,
-            freeze=False,
-            synthetic=False,
-            skip_cloud=False,
-            skip_dvc=True,
-            deap_data_dir=non_fatal_paths.deap_data_dir,
-            dens_data_dir=non_fatal_paths.dens_data_dir,
-            transfer_dir=non_fatal_paths.transfer_dir,
-            registry_dir=non_fatal_paths.registry_dir,
-        ),
-        tracking_backend=_FakeGate1Backend(fail_register_version=True),
-    )
-    # With freeze=False, register_run_model_version is never called; simulate start_run error.
-    assert warn_rep.mlflow_alias is None
 
     class _FailStartBackend(_FakeGate1Backend):
         def start_run(
@@ -1531,11 +1547,10 @@ def test_mlflow_fault_injection_and_non_fatal_tracking(tmp_path: Path) -> None:
             _ = (experiment_id, run_name, tags)
             raise TrackingError("mlflow server unreachable")
 
-    warn_rep2 = run_gate1_pipeline(
+    warn_rep = run_gate1_pipeline(
         Gate1PipelineRequest(
             config=cfg,
             freeze=False,
-            force=True,
             synthetic=False,
             skip_cloud=False,
             skip_dvc=True,
@@ -1546,9 +1561,9 @@ def test_mlflow_fault_injection_and_non_fatal_tracking(tmp_path: Path) -> None:
         ),
         tracking_backend=_FailStartBackend(),
     )
-    assert warn_rep2.passed is True
-    assert warn_rep2.mlflow_alias is None
-    assert any("non-fatal" in w for w in warn_rep2.warnings)
+    assert warn_rep.passed is True
+    assert warn_rep.mlflow_alias is None
+    assert any("non-fatal" in w for w in warn_rep.warnings)
 
 
 def test_mlflow_adapter_resource_already_exists_race(
@@ -1611,3 +1626,188 @@ def test_symlink_registry_dir_rejected(tmp_path: Path, monkeypatch: pytest.Monke
     )
     assert ver.passed is False
     assert any("symlink" in e.lower() for e in ver.errors)
+
+
+def test_rework_traversal_budget_lineage_cap_and_parity(tmp_path: Path) -> None:
+    """Cover B-1 traversal rejection, B-2 parity checks, B-5 byte budget, and B-7 error cap."""
+    from samav.eval._gate1_lineage import _cap_lineage_errors, verify_and_collect_frozen_bundle
+    from samav.eval.schemas import ChampionTeacherManifest, UpstreamChampionFoldRecord
+
+    # B-1: UpstreamChampionFoldRecord rejects traversal checkpoint paths.
+    with pytest.raises(ValidationError):
+        UpstreamChampionFoldRecord(
+            protocol="loso",
+            fold_id=0,
+            fold_seed=42,
+            n_train_windows=8,
+            n_val_windows=4,
+            n_test_windows=4,
+            vk_epoch=1,
+            final_epoch=2,
+            vk_checkpoint_rel_path="../escape.safetensors",
+            vk_checkpoint_sha256=_HEX_A,
+            final_checkpoint_rel_path="checkpoints/loso/fold_0/final_epoch.safetensors",
+            final_checkpoint_sha256=_HEX_B,
+            pos_weight_valence=1.0,
+            pos_weight_arousal=1.0,
+        )
+
+    # B-7: lineage_errors capping at 64 entries.
+    capped = _cap_lineage_errors([f"err-{i}" for i in range(80)])
+    assert len(capped) == 64
+    assert "+17 more lineage errors" in capped[-1]
+
+    cfg = _load_gate1_cfg()
+    assert cfg.eval is not None
+
+    # B-2: dens candidate_mode != "multimodal" fails loudly.
+    dens_paths = _make_phase1_stack(
+        tmp_path / "dens_mode", cfg=cfg, synthetic=True, include_full_mm=False
+    )
+    dens_audit_path = dens_paths.dens_eval_multimodal_dir / EVAL_AUDIT_FILENAME
+    dens_data = json.loads(dens_audit_path.read_text(encoding="utf-8"))
+    dens_data["candidate_mode"] = "full_multimodal"
+    dens_audit_path.write_text(json.dumps(dens_data, indent=2), encoding="utf-8")
+    with pytest.raises(EvaluationError, match="candidate_mode mismatch"):
+        run_gate1_pipeline(
+            Gate1PipelineRequest(
+                config=cfg,
+                synthetic=True,
+                skip_cloud=True,
+                skip_dvc=True,
+                deap_data_dir=dens_paths.deap_data_dir,
+                dens_data_dir=dens_paths.dens_data_dir,
+                transfer_dir=dens_paths.transfer_dir,
+                registry_dir=dens_paths.registry_dir,
+            )
+        )
+
+    # B-2: multimodal gate1_overall_passed inconsistent with r12_boot_ok raises EvaluationError.
+    mm_paths = _make_phase1_stack(
+        tmp_path / "mm_r12", cfg=cfg, synthetic=True, mm_passed=False, include_full_mm=False
+    )
+    mm_audit_path = mm_paths.deap_eval_multimodal_dir / EVAL_AUDIT_FILENAME
+    mm_data = json.loads(mm_audit_path.read_text(encoding="utf-8"))
+    mm_data["gate1_overall_passed"] = True
+    mm_audit_path.write_text(json.dumps(mm_data, indent=2), encoding="utf-8")
+    with pytest.raises(EvaluationError, match=r"recomputed R1\.2"):
+        run_gate1_pipeline(
+            Gate1PipelineRequest(
+                config=cfg,
+                synthetic=True,
+                skip_cloud=True,
+                skip_dvc=True,
+                deap_data_dir=mm_paths.deap_data_dir,
+                dens_data_dir=mm_paths.dens_data_dir,
+                transfer_dir=mm_paths.transfer_dir,
+                registry_dir=mm_paths.registry_dir,
+            )
+        )
+
+    # B-2: manifest/report field tampering caught by verify_gate1.
+    tamper_paths = _make_phase1_stack(
+        tmp_path / "parity", cfg=cfg, synthetic=True, include_full_mm=False
+    )
+    req = Gate1PipelineRequest(
+        config=cfg,
+        synthetic=True,
+        skip_cloud=True,
+        skip_dvc=True,
+        deap_data_dir=tamper_paths.deap_data_dir,
+        dens_data_dir=tamper_paths.dens_data_dir,
+        transfer_dir=tamper_paths.transfer_dir,
+        registry_dir=tamper_paths.registry_dir,
+    )
+    rep = run_gate1_pipeline(req)
+    man_path = tamper_paths.registry_dir / CHAMPION_MANIFEST_FILENAME
+    rep_path = tamper_paths.registry_dir / GATE1_REPORT_FILENAME
+    man = ChampionTeacherManifest.model_validate_json(man_path.read_text(encoding="utf-8"))
+    tampered_man = man.model_copy(update={"seed": man.seed + 1})
+    man_path.write_text(tampered_man.model_dump_json(), encoding="utf-8")
+    tampered_rep = rep.model_copy(
+        update={"champion_manifest_sha256": compute_file_sha256(man_path)}
+    )
+    rep_path.write_text(tampered_rep.model_dump_json(), encoding="utf-8")
+    ver = verify_gate1(
+        config=cfg,
+        synthetic=True,
+        check_dvc=False,
+        deap_data_dir=tamper_paths.deap_data_dir,
+        dens_data_dir=tamper_paths.dens_data_dir,
+        transfer_dir=tamper_paths.transfer_dir,
+        registry_dir=tamper_paths.registry_dir,
+    )
+    assert ver.passed is False
+    assert any("manifest.seed mismatch" in err for err in ver.errors), ver.errors
+
+    # B-5: byte budget formula covers full_multimodal Parquets + audit JSONs without false trip.
+    fmm_paths = _make_phase1_stack(
+        tmp_path / "budget", cfg=cfg, synthetic=True, include_full_mm=True
+    )
+    t_audit_path = fmm_paths.deap_teacher_root / "full_multimodal" / "teacher_audit.json"
+    t_audit = UpstreamChampionTeacherAudit.model_validate_json(
+        t_audit_path.read_text(encoding="utf-8")
+    )
+    t_sha = compute_file_sha256(t_audit_path)
+    tight_cfg = cfg.eval.model_copy(
+        update={
+            "gate1_max_referenced_checkpoints": 6,
+            "transfer_max_checkpoint_bytes": 1024,
+            "max_parquet_bytes": 1024,
+            "max_audit_json_bytes": 1024,
+        }
+    )
+    with pytest.raises(EvaluationError, match=r"(?:exceeds size bound|byte budget)"):
+        verify_and_collect_frozen_bundle(
+            paths=fmm_paths,
+            eval_cfg=tight_cfg,
+            champion_audit=t_audit,
+            champion_audit_path=t_audit_path,
+            champion_audit_sha=t_sha,
+        )
+    # Tight exact budget derived from formula (parquet + audit counts) succeeds.
+    parq_sizes = [
+        fmm_paths.deap_manifest_path.stat().st_size,
+        *((fmm_paths.deap_splits_dir / f"{p}.parquet").stat().st_size for p in EVAL_PROTOCOLS),
+        (fmm_paths.deap_teacher_root / "full_multimodal" / "oof_predictions.parquet")
+        .stat()
+        .st_size,
+        (fmm_paths.deap_teacher_root / "full_multimodal" / "teacher_latents.parquet")
+        .stat()
+        .st_size,
+        *(
+            (fmm_paths.deap_normalized_root / m / "mock" / fname).stat().st_size
+            for m in ("eeg", "ppg", "eda")
+            for fname in ("window_embeddings_centered.parquet", "fold_stats.parquet")
+        ),
+    ]
+    audit_sizes = [
+        t_audit_path.stat().st_size,
+        *(
+            (fmm_paths.deap_normalized_root / m / "mock" / "normalization_audit.json")
+            .stat()
+            .st_size
+            for m in ("eeg", "ppg", "eda")
+        ),
+    ]
+    ckpt_sizes = [
+        (fmm_paths.deap_teacher_root / "full_multimodal" / rel).stat().st_size
+        for rec in t_audit.fold_records
+        for rel in (rec.vk_checkpoint_rel_path, rec.final_checkpoint_rel_path)
+    ]
+    exact_cfg = cfg.eval.model_copy(
+        update={
+            "gate1_max_referenced_checkpoints": len(ckpt_sizes),
+            "transfer_max_checkpoint_bytes": max(ckpt_sizes),
+            "max_parquet_bytes": max(parq_sizes),
+            "max_audit_json_bytes": max(audit_sizes),
+        }
+    )
+    frozen = verify_and_collect_frozen_bundle(
+        paths=fmm_paths,
+        eval_cfg=exact_cfg,
+        champion_audit=t_audit,
+        champion_audit_path=t_audit_path,
+        champion_audit_sha=t_sha,
+    )
+    assert frozen.verified_checkpoint_count == 6

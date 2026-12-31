@@ -1125,6 +1125,18 @@ class UpstreamChampionFoldRecord(BaseModel):
     pos_weight_valence: float = Field(gt=0.0, allow_inf_nan=False)
     pos_weight_arousal: float = Field(gt=0.0, allow_inf_nan=False)
 
+    @model_validator(mode="after")
+    def _validate_rel_paths(self) -> "UpstreamChampionFoldRecord":
+        validate_safe_rel_posix_path(
+            self.vk_checkpoint_rel_path,
+            field_name="vk_checkpoint_rel_path",
+        )
+        validate_safe_rel_posix_path(
+            self.final_checkpoint_rel_path,
+            field_name="final_checkpoint_rel_path",
+        )
+        return self
+
 
 class UpstreamChampionTeacherAudit(BaseModel):
     """Self-contained reader for P1-S11/P1-S13 teacher_audit.json without samav.teacher import."""

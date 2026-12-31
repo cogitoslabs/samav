@@ -94,8 +94,10 @@ class Gate1PipelineRequest(BaseModel):
     candidate_mode: Gate1CandidateModeChoice | None = None
     expected_trainer: TeacherTrainerName | None = None
     freeze: bool = False
+    # Inspected by CLI layer to control exit code when gate1_overall_passed is False.
     allow_diagnostic_freeze: bool = False
     synthetic: bool = False
+    # Accepted for TS §4.1/§6 contract parity; Gate 1 always enforces strict upstream integrity.
     strict_full: bool = False
     force: bool = False
     skip_cloud: bool = False
@@ -448,6 +450,37 @@ def evaluate_gate1_dir(
                 f"Gate 2 manifest.status ({manifest_obj.status!r}) != "
                 f"report.status ({report_obj.status!r})"
             )
+        if manifest_obj.selection_mode_requested != report_obj.selection_mode_requested:
+            errors.append(
+                "Gate 2 manifest.selection_mode_requested "
+                f"({manifest_obj.selection_mode_requested!r}) != "
+                f"report.selection_mode_requested ({report_obj.selection_mode_requested!r})"
+            )
+        if manifest_obj.gate1_config_hash != expected_gate1_hash:
+            errors.append(
+                "Gate 2 manifest.gate1_config_hash mismatch: "
+                f"{manifest_obj.gate1_config_hash[:12]} != {expected_gate1_hash[:12]}"
+            )
+        if manifest_obj.config_hash != report_obj.config_hash:
+            errors.append(
+                "Gate 2 manifest.config_hash mismatch vs report.config_hash: "
+                f"{manifest_obj.config_hash[:12]} != {report_obj.config_hash[:12]}"
+            )
+        if report_obj.trainer != loaded.trainer:
+            errors.append(
+                f"Gate 2 report.trainer ({report_obj.trainer!r}) != "
+                f"loaded trainer ({loaded.trainer!r})"
+            )
+        expected_means = {m: b.mean_primary_metric for m, b in loaded.candidates.items()}
+        if report_obj.candidate_mean_primary_metric_by_mode != expected_means:
+            errors.append(
+                "Gate 2 report.candidate_mean_primary_metric_by_mode mismatch vs live upstream"
+            )
+        expected_gates = {m: b.deap_gate_passed for m, b in loaded.candidates.items()}
+        if report_obj.candidate_deap_gate_passed_by_mode != expected_gates:
+            errors.append(
+                "Gate 2 report.candidate_deap_gate_passed_by_mode mismatch vs live upstream"
+            )
 
         lineage_ok, lineage_errors, deap_sha, dens_sha = verify_cross_story_lineage(
             loaded=loaded,
@@ -531,6 +564,27 @@ def evaluate_gate1_dir(
                 errors.append("Gate 4 manifest.modality_records mismatch")
             if manifest_obj.fold_checkpoints != frozen.fold_checkpoints:
                 errors.append("Gate 4 manifest.fold_checkpoints mismatch")
+            for field_name, actual_val, expected_val in (
+                ("model_name", manifest_obj.model_name, champ_t.model_name),
+                ("trainer", manifest_obj.trainer, champ_t.trainer),
+                ("modalities", manifest_obj.modalities, champ_t.modalities),
+                ("latent_dim", manifest_obj.latent_dim, champ_t.latent_dim),
+                ("proj_dim", manifest_obj.proj_dim, champ_t.proj_dim),
+                ("param_count", manifest_obj.param_count, champ_t.param_count),
+                ("n_subjects", manifest_obj.n_subjects, champ_t.n_subjects),
+                ("n_windows", manifest_obj.n_windows, champ_t.n_windows),
+                ("seed", manifest_obj.seed, champ_t.seed),
+                (
+                    "teacher_config_hash",
+                    manifest_obj.teacher_config_hash,
+                    champ_t.teacher_config_hash,
+                ),
+                ("window_ids_sha256", manifest_obj.window_ids_sha256, champ_t.window_ids_sha256),
+            ):
+                if actual_val != expected_val:
+                    errors.append(
+                        f"Gate 4 manifest.{field_name} mismatch: {actual_val!r} != {expected_val!r}"
+                    )
         except EvaluationError as exc:
             errors.append(f"Gate 4 frozen bundle integrity error: {exc}")
 
@@ -655,18 +709,11 @@ def _run_mlflow_phase2_and_3(
             handle.log_artifact(paths.manifest_path, artifact_path=_BUNDLE_ARTIFACT_SUBPATH)
             updated = report.model_copy(update={"mlflow_run_id": handle.summary.run_id})
             if should_promote:
-                # Phase 2: create model version WITHOUT binding @champion alias yet.
-                version = handle.backend.register_run_model_version(
-                    eval_cfg.gate1_mlflow_model_name,
-                    handle.summary.run_id,
-                    _BUNDLE_ARTIFACT_SUBPATH,
-                    tags=tags,
-                    description=(
-                        f"SAMAV Phase 1 Teacher ({report.selected_champion_mode}, "
-                        f"manifest={report.champion_manifest_sha256[:12]})"
-                    ),
+                # Clear stale offline-freeze warning once promoted to @champion.
+                cleaned_warnings = tuple(
+                    w for w in updated.warnings if w != _SKIP_CLOUD_FREEZE_WARNING
                 )
-                # Phase 3: bind @champion alias LAST via guarded helper.
+                # Guarded helper validates inputs BEFORE creating version, then binds alias LAST.
                 promo = register_champion_teacher(
                     handle=handle,
                     model_name=eval_cfg.gate1_mlflow_model_name,
@@ -675,13 +722,17 @@ def _run_mlflow_phase2_and_3(
                     gate1_overall_passed=report.gate1_overall_passed,
                     bundle_status=report.status,
                     tags=tags,
-                    existing_version=version,
+                    description=(
+                        f"SAMAV Phase 1 Teacher ({report.selected_champion_mode}, "
+                        f"manifest={report.champion_manifest_sha256[:12]})"
+                    ),
                 )
                 updated = updated.model_copy(
                     update={
                         "mlflow_model_name": promo.model_name,
                         "mlflow_model_version": promo.version,
                         "mlflow_alias": promo.alias,
+                        "warnings": cleaned_warnings,
                     }
                 )
             _atomic_rewrite_report(
@@ -972,7 +1023,26 @@ def run_gate1_pipeline(
             if backup_dir.exists():
                 shutil.rmtree(backup_dir, ignore_errors=True)
 
-        # Phase 2 & 3: MLflow tracking run + version creation + @champion alias bind LAST
+        # Check DVC status after Phase 1 swap & BEFORE MLflow upload so disk and MLflow match.
+        if not request.skip_dvc:
+            timeout = cfg.splits.dvc_status_timeout_seconds if cfg.splits is not None else 15
+            dvc_stat, dvc_warn = check_dvc_status(paths.registry_dir, timeout_seconds=timeout)
+            dvc_warns = (
+                (*candidate_report.warnings, dvc_warn) if dvc_warn else candidate_report.warnings
+            )
+            candidate_report = candidate_report.model_copy(
+                update={
+                    "dvc_status": dvc_stat,
+                    "warnings": dvc_warns,
+                }
+            )
+            _atomic_rewrite_report(
+                registry_dir=paths.registry_dir,
+                report_path=paths.report_path,
+                report=candidate_report,
+            )
+
+        # Phase 2 & 3: MLflow tracking run + guarded version creation + @champion alias bind LAST
         final_report = _run_mlflow_phase2_and_3(
             request=request,
             paths=paths,
@@ -981,22 +1051,5 @@ def run_gate1_pipeline(
             tracking_backend=tracking_backend,
             run_name=f"gate1-{loaded.selected_mode}",
         )
-
-        # Post-commit DVC status check
-        if not request.skip_dvc:
-            timeout = cfg.splits.dvc_status_timeout_seconds if cfg.splits is not None else 15
-            dvc_stat, dvc_warn = check_dvc_status(paths.registry_dir, timeout_seconds=timeout)
-            final_warns = (*final_report.warnings, dvc_warn) if dvc_warn else final_report.warnings
-            final_report = final_report.model_copy(
-                update={
-                    "dvc_status": dvc_stat,
-                    "warnings": final_warns,
-                }
-            )
-            _atomic_rewrite_report(
-                registry_dir=paths.registry_dir,
-                report_path=paths.report_path,
-                report=final_report,
-            )
 
         return final_report

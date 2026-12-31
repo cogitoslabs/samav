@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Final
 
 import numpy as np
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from samav.compute.runtime import read_bounded_json
 from samav.config.schema import (
@@ -310,60 +310,16 @@ def _safe_optional_rel_posix(path: Path, root: Path) -> str | None:
         return None
 
 
-def _read_eval_audit_and_sha(
+def _read_audit_and_sha[T: BaseModel](
     path: Path,
+    model_cls: type[T],
     *,
     max_bytes: int,
     label: str,
-) -> tuple[EvalAuditReport, str]:
+) -> tuple[T, str]:
     check_regular_bounded_file(path, max_bytes=max_bytes, label=label)
     try:
-        parsed = read_bounded_json(path, EvalAuditReport, max_bytes=max_bytes)
-    except (ComputeError, ValidationError) as exc:
-        msg = f"Failed reading/validating {label} ({path}): {exc}"
-        raise EvaluationError(msg) from exc
-    return parsed, compute_file_sha256(path)
-
-
-def _read_teacher_audit_and_sha(
-    path: Path,
-    *,
-    max_bytes: int,
-    label: str,
-) -> tuple[UpstreamChampionTeacherAudit, str]:
-    check_regular_bounded_file(path, max_bytes=max_bytes, label=label)
-    try:
-        parsed = read_bounded_json(path, UpstreamChampionTeacherAudit, max_bytes=max_bytes)
-    except (ComputeError, ValidationError) as exc:
-        msg = f"Failed reading/validating {label} ({path}): {exc}"
-        raise EvaluationError(msg) from exc
-    return parsed, compute_file_sha256(path)
-
-
-def _read_transfer_audit_and_sha(
-    path: Path,
-    *,
-    max_bytes: int,
-    label: str,
-) -> tuple[TransferAuditReport, str]:
-    check_regular_bounded_file(path, max_bytes=max_bytes, label=label)
-    try:
-        parsed = read_bounded_json(path, TransferAuditReport, max_bytes=max_bytes)
-    except (ComputeError, ValidationError) as exc:
-        msg = f"Failed reading/validating {label} ({path}): {exc}"
-        raise EvaluationError(msg) from exc
-    return parsed, compute_file_sha256(path)
-
-
-def _read_identity_probe_audit_and_sha(
-    path: Path,
-    *,
-    max_bytes: int,
-    label: str,
-) -> tuple[IdentityProbeAuditReport, str]:
-    check_regular_bounded_file(path, max_bytes=max_bytes, label=label)
-    try:
-        parsed = read_bounded_json(path, IdentityProbeAuditReport, max_bytes=max_bytes)
+        parsed = read_bounded_json(path, model_cls, max_bytes=max_bytes)
     except (ComputeError, ValidationError) as exc:
         msg = f"Failed reading/validating {label} ({path}): {exc}"
         raise EvaluationError(msg) from exc
@@ -502,8 +458,9 @@ def _load_deap_candidate_eval(
     boot_path = eval_dir / BOOTSTRAP_FILENAME
     label = f"deap/{mode} eval"
 
-    report, audit_sha = _read_eval_audit_and_sha(
+    report, audit_sha = _read_audit_and_sha(
         audit_path,
+        EvalAuditReport,
         max_bytes=eval_cfg.max_audit_json_bytes,
         label=f"{label} audit",
     )
@@ -593,7 +550,14 @@ def _load_deap_candidate_eval(
             else report.gate1_overall_passed
         )
     else:
-        deap_gate_ok = report.gate1_overall_passed
+        recomputed_mm_ok = r12_boot_ok and report.gate1_concordance_passed
+        if report.gate1_overall_passed != recomputed_mm_ok:
+            msg = (
+                f"{label} gate1_overall_passed ({report.gate1_overall_passed}) mismatches "
+                f"recomputed R1.2 bootstrap & concordance verdict ({recomputed_mm_ok})"
+            )
+            raise EvaluationError(msg)
+        deap_gate_ok = recomputed_mm_ok
 
     return CandidateEvalBundle(
         mode=mode,
@@ -748,8 +712,9 @@ def load_upstream_audits(
         check_not_symlink_dir(t_dir.parent, label=f"deap teacher parent ({t_mode})")
         check_not_symlink_dir(t_dir, label=f"deap teacher_dir ({t_mode})")
         t_audit_path = t_dir / TEACHER_AUDIT_FILENAME
-        t_audit, t_sha = _read_teacher_audit_and_sha(
+        t_audit, t_sha = _read_audit_and_sha(
             t_audit_path,
+            UpstreamChampionTeacherAudit,
             max_bytes=eval_cfg.max_audit_json_bytes,
             label=f"deap/{t_mode} teacher_audit",
         )
@@ -790,8 +755,9 @@ def load_upstream_audits(
             msg = f"Refusing symlink directory for dens eval_dir: {paths.dens_eval_multimodal_dir}"
             raise EvaluationError(msg)
         if dens_eval_path.exists() or dens_eval_path.is_symlink():
-            d_report, d_sha = _read_eval_audit_and_sha(
+            d_report, d_sha = _read_audit_and_sha(
                 dens_eval_path,
+                EvalAuditReport,
                 max_bytes=eval_cfg.max_audit_json_bytes,
                 label="dens/multimodal eval_audit",
             )
@@ -800,6 +766,12 @@ def load_upstream_audits(
                 raise EvaluationError(msg)
             if d_report.dataset != _DENS_DATASET:
                 msg = f"dens/multimodal eval dataset mismatch: got {d_report.dataset!r}"
+                raise EvaluationError(msg)
+            if d_report.candidate_mode != "multimodal":
+                msg = (
+                    "dens/multimodal eval candidate_mode mismatch: "
+                    f"expected 'multimodal', got {d_report.candidate_mode!r}"
+                )
                 raise EvaluationError(msg)
             if d_report.is_synthetic != synthetic:
                 msg = (
@@ -821,8 +793,9 @@ def load_upstream_audits(
         msg = f"Refusing symlink directory for transfer_dir: {paths.transfer_dir}"
         raise EvaluationError(msg)
     if transfer_path.exists() or transfer_path.is_symlink():
-        tr_report, tr_sha = _read_transfer_audit_and_sha(
+        tr_report, tr_sha = _read_audit_and_sha(
             transfer_path,
+            TransferAuditReport,
             max_bytes=eval_cfg.max_audit_json_bytes,
             label="deap_to_dens transfer_audit",
         )
@@ -854,8 +827,9 @@ def load_upstream_audits(
         )
         raise EvaluationError(msg)
     if deap_idp_path.exists() or deap_idp_path.is_symlink():
-        dp_report, dp_sha = _read_identity_probe_audit_and_sha(
+        dp_report, dp_sha = _read_audit_and_sha(
             deap_idp_path,
+            IdentityProbeAuditReport,
             max_bytes=eval_cfg.max_audit_json_bytes,
             label="deap identity_probe_audit",
         )
@@ -889,8 +863,9 @@ def load_upstream_audits(
         )
         raise EvaluationError(msg)
     if dens_idp_path.exists() or dens_idp_path.is_symlink():
-        dsp_report, dsp_sha = _read_identity_probe_audit_and_sha(
+        dsp_report, dsp_sha = _read_audit_and_sha(
             dens_idp_path,
+            IdentityProbeAuditReport,
             max_bytes=eval_cfg.max_audit_json_bytes,
             label="dens identity_probe_audit",
         )
@@ -1233,15 +1208,19 @@ def verify_and_collect_frozen_bundle(
         )
         raise EvaluationError(msg)
 
+    n_parquets = 1 + len(EVAL_PROTOCOLS) + 2 + 2 * len(champion_audit.modalities)
+    n_audits = 1 + len(champion_audit.modalities)
     byte_budget = (
         eval_cfg.gate1_max_referenced_checkpoints * eval_cfg.transfer_max_checkpoint_bytes
-        + 8 * eval_cfg.max_parquet_bytes
+        + n_parquets * eval_cfg.max_parquet_bytes
+        + n_audits * eval_cfg.max_audit_json_bytes
     )
     bytes_used = 0
     artifact_count = 0
 
     def _verify_file_sha(path: Path, expected_sha: str, *, max_bytes: int, label: str) -> str:
         nonlocal bytes_used, artifact_count
+        rel_path = _rel_posix_under(path, paths.deap_data_dir, label=label)
         size = check_regular_bounded_file(path, max_bytes=max_bytes, label=label)
         bytes_used = _charge_bytes(bytes_used, size, budget=byte_budget, label=label)
         actual_sha = compute_file_sha256(path)
@@ -1252,7 +1231,7 @@ def verify_and_collect_frozen_bundle(
             )
             raise EvaluationError(msg)
         artifact_count += 1
-        return _rel_posix_under(path, paths.deap_data_dir, label=label)
+        return rel_path
 
     manifest_rel = _verify_file_sha(
         paths.deap_manifest_path,
@@ -1326,23 +1305,24 @@ def verify_and_collect_frozen_bundle(
             label=f"deap fold_stats ({mod}/{prov.encoder_name})",
         )
         norm_audit_path = norm_dir / _NORM_AUDIT_FILENAME
+        norm_audit_label = f"deap normalization_audit ({mod}/{prov.encoder_name})"
+        norm_audit_rel = _rel_posix_under(
+            norm_audit_path,
+            paths.deap_data_dir,
+            label=norm_audit_label,
+        )
         norm_audit_size = check_regular_bounded_file(
             norm_audit_path,
             max_bytes=eval_cfg.max_audit_json_bytes,
-            label=f"deap normalization_audit ({mod}/{prov.encoder_name})",
+            label=norm_audit_label,
         )
         bytes_used = _charge_bytes(
             bytes_used,
             norm_audit_size,
             budget=byte_budget,
-            label=f"deap normalization_audit ({mod}/{prov.encoder_name})",
+            label=norm_audit_label,
         )
         norm_audit_sha = compute_file_sha256(norm_audit_path)
-        norm_audit_rel = _rel_posix_under(
-            norm_audit_path,
-            paths.deap_data_dir,
-            label=f"deap normalization_audit ({mod}/{prov.encoder_name})",
-        )
         artifact_count += 1
 
         modality_records[mod] = FrozenModalityRecord(
@@ -1375,10 +1355,17 @@ def verify_and_collect_frozen_bundle(
     for rec in sorted_folds:
         vk_path = teacher_dir / rec.vk_checkpoint_rel_path
         fin_path = teacher_dir / rec.final_checkpoint_rel_path
+        rel_by_tag: dict[str, str] = {}
         for tag, ckpt_path, expected_sha in (
             ("vk", vk_path, rec.vk_checkpoint_sha256),
             ("final", fin_path, rec.final_checkpoint_sha256),
         ):
+            ckpt_label = f"{rec.protocol}/fold_{rec.fold_id}/{tag}.safetensors"
+            rel_by_tag[tag] = _rel_posix_under(
+                ckpt_path,
+                paths.deap_data_dir,
+                label=ckpt_label,
+            )
             if not ckpt_path.name.endswith(".safetensors"):
                 msg = (
                     f"Refusing non-.safetensors checkpoint for "
@@ -1388,13 +1375,13 @@ def verify_and_collect_frozen_bundle(
             ckpt_size = check_regular_bounded_file(
                 ckpt_path,
                 max_bytes=eval_cfg.transfer_max_checkpoint_bytes,
-                label=f"{rec.protocol}/fold_{rec.fold_id}/{tag}.safetensors",
+                label=ckpt_label,
             )
             bytes_used = _charge_bytes(
                 bytes_used,
                 ckpt_size,
                 budget=byte_budget,
-                label=f"{rec.protocol}/fold_{rec.fold_id}/{tag}.safetensors",
+                label=ckpt_label,
             )
             read_verified_f32_safetensors(
                 ckpt_path,
@@ -1406,16 +1393,8 @@ def verify_and_collect_frozen_bundle(
             ckpt_count += 1
             artifact_count += 1
 
-        vk_rel = _rel_posix_under(
-            vk_path,
-            paths.deap_data_dir,
-            label=f"{rec.protocol}/fold_{rec.fold_id}/vk",
-        )
-        fin_rel = _rel_posix_under(
-            fin_path,
-            paths.deap_data_dir,
-            label=f"{rec.protocol}/fold_{rec.fold_id}/final",
-        )
+        vk_rel = rel_by_tag["vk"]
+        fin_rel = rel_by_tag["final"]
         frozen_folds.append(
             FrozenFoldCheckpointRecord(
                 protocol=rec.protocol,

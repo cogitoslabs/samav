@@ -137,10 +137,17 @@ if run_clicked:
                     data_dir=data_root,
                 )
             )
+        banner_level: Literal["success", "warning", "info"] = (
+            "success"
+            if report_out.status == "champion"
+            else ("warning" if report_out.gate1_overall_passed else "info")
+        )
+        cache_note = " (cache hit)" if report_out.cache_hit else ""
         st.session_state["g1_last_banner"] = (
-            f"Completed Gate 1 check: status={report_out.status}, "
+            banner_level,
+            f"Completed Gate 1 check{cache_note}: status={report_out.status}, "
             f"{report_out.required_checks_passed}/{report_out.required_checks_total} "
-            "required checks passed."
+            "required checks passed.",
         )
         if report_out.warnings:
             st.session_state["g1_last_warning"] = " | ".join(report_out.warnings[:3])
@@ -154,7 +161,17 @@ if st.session_state["g1_last_error"]:
 if st.session_state["g1_last_warning"]:
     st.warning(str(st.session_state["g1_last_warning"]))
 if st.session_state["g1_last_banner"]:
-    st.success(str(st.session_state["g1_last_banner"]))
+    raw_banner = st.session_state["g1_last_banner"]
+    if isinstance(raw_banner, tuple) and len(raw_banner) == 2:
+        b_level, b_text = raw_banner
+        if b_level == "success":
+            st.success(str(b_text))
+        elif b_level == "warning":
+            st.warning(str(b_text))
+        else:
+            st.info(str(b_text))
+    else:
+        st.info(str(raw_banner))
 
 
 @st.cache_data(max_entries=16, show_spinner=False)

@@ -1,0 +1,35 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation 40f4c640-7aea-4b28-b8f6-035717cd2bea -p "/feature build-rework P1-S17"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Fixed the 3 minor lint findings (`E501` comment wrap in `gate1.py` and two `RUF043` raw regex patterns in `tests/test_gate1_freeze.py`); waiting for `task-239` to finish.
+Addressed all 7 review items (`B-1`–`B-7`) from [P1-S17.md](file:///E:/dev/samav/.sdlc/build_review/P1-S17.md) (all marked `acceptance status: accepted`, `action status: open` per `build-rework.md`). [P1-S17.md](file:///E:/dev/samav/.sdlc/test_results/P1-S17.md) had no `fail` rows.
+
+### Fixes Applied
+
+- **`B-1` (med) — Pre-read containment & traversal validation:** Added `validate_safe_rel_posix_path` validation to `UpstreamChampionFoldRecord` in [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py) and moved `_rel_posix_under(..., paths.deap_data_dir)` *before* stat/hash/safetensors reads in `_verify_file_sha`, `norm_audit_path`, and the `fold_records` loop in [_gate1_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py).
+- **`B-2` (med) — Full manifest/report & DENS parity checks:** Verified `model_name`, `trainer`, `modalities`, `latent_dim`, `proj_dim`, `param_count`, `n_subjects`, `n_windows`, `seed`, `teacher_config_hash`, `window_ids_sha256`, `gate1_config_hash`, `config_hash`, and `selection_mode_requested` on `manifest_obj` plus `trainer`, `candidate_mean_primary_metric_by_mode`, and `candidate_deap_gate_passed_by_mode` on `report_obj` in [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py). Added `r12_boot_ok and report.gate1_concordance_passed` cross-check for `multimodal` and `d_report.candidate_mode == "multimodal"` check for DENS in [_gate1_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py).
+- **`B-3` (med) — Pre-registration guards ahead of MLflow mutation:** Updated `_run_mlflow_phase2_and_3` in [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py) to call `register_champion_teacher()` directly (removing the redundant `existing_version` branch from [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py)) so all guards run before creating any MLflow model version.
+- **`B-4` (low) — Stale warning cleanup & `dvc_status` parity:** Cleared `_SKIP_CLOUD_FREEZE_WARNING` when cached promotion binds `@champion`, and ran `check_dvc_status` after Phase 1 swap and before MLflow upload so disk and MLflow `gate1_report.json` match in [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py).
+- **`B-5` (low) — Dynamic `full_multimodal` byte budget:** Updated `byte_budget` in [_gate1_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py) to `(1 + len(EVAL_PROTOCOLS) + 2 + 2 * len(modalities)) * max_parquet_bytes + (1 + len(modalities)) * max_audit_json_bytes`.
+- **`B-6` (low) — Deduplication, flag comments & UI banner severity:** Collapsed the 4 `_read_*_audit_and_sha` helpers into one generic `_read_audit_and_sha[T: BaseModel]` helper in [_gate1_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py); replaced `_validate_artifact_subpath` with `validate_safe_rel_posix_path` in [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py); documented `strict_full` and `allow_diagnostic_freeze` in [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py); and updated `g1_last_banner` in [15_gate1_freeze.py](file:///E:/dev/samav/src/samav/ui/pages/15_gate1_freeze.py) to store `(level, text)` with cache-hit note and `st.success`/`st.warning`/`st.info` severity.
+- **`B-7` (low) — Test hygiene & new coverage:** In [test_gate1_freeze.py](file:///E:/dev/samav/tests/test_gate1_freeze.py), removed dead `_ = Gate1CheckItem` and unused `fail_register_version=True` call; asserted `@champion` resolution in SQLite via `MlflowClient.get_model_version_by_alias`; verified direct online `--freeze` clears `_SKIP_CLOUD_FREEZE_WARNING`, persisted `mlflow_alias is None` after alias-bind failure, both artifacts uploaded under `champion_bundle`, and traversal refusal leaves zero orphan versions; and added `test_rework_traversal_budget_lineage_cap_and_parity` covering traversal paths, `lineage_errors` capping (`> 64`), `dens` `candidate_mode`, `multimodal` R1.2 cross-check, manifest field tampering, and exact byte-budget formula.
+
+### Verification
+
+| Check | Result |
+| :--- | :--- |
+| `uv run ruff format --check .` | Passed (`216 files already formatted`) |
+| `uv run ruff check .` | Passed (`All checks passed!`) |
+| `uv run mypy` | Passed (`Success: no issues found in 211 source files`) |
+| `uv run pytest tests/test_gate1_freeze.py tests/test_ui_gate1_freeze.py tests/test_boundaries.py tests/test_repo_hygiene.py tests/test_mlflow_client.py` | Passed (`50 passed, 1 warning`) |
+| `uv run pytest tests/test_gate1_freeze.py -k "test_rework_traversal_budget_lineage_cap_and_parity"` | Passed (`1 passed in 3.44s`, after raw regex lint fix) |
+
+*(Note: Full repository `uv run pytest` — which took ~16 min in the prior run — was not re-run here; run it before final merge if needed.)*
+
+Next step: run `/feature build-rework-verify P1-S17`.
+
+SESSION: 40f4c640-7aea-4b28-b8f6-035717cd2bea
+[USAGE] 08a_build_review_rework: in=637248 cache_read=14058523 out=132326 total=769574
+
+STATUS: EXIT 0 (283.8s)
