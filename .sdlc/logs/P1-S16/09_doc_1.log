@@ -1,0 +1,20 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature doc P1-S16"
+
+--- OUTPUT ---
+Created [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`P1-S16` → `Docs Completed`, `2026-12-31`).
+
+### Summary of Updates
+- **[Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md)** — Task-first user documentation verified directly against the live P1-S16 implementation (`identity_probe.py`, `_identity_probe_io.py`, `_identity_probe_verifier.py`, `schemas.py`, `src/samav/cli/eval.py`, `14_identity_probe.py`, `identity_probe_helpers.py`, `dvc.yaml`, `.github/workflows/ci.yml`, `configs/eval/identity_probe.yaml`, and [P1-S16.md](file:///E:/dev/samav/.sdlc/test_results/P1-S16.md)):
+  - **Overview & Glossary** with mode/protocol comparison table (including locked Option 1A gating and cross-fold checkpoint confound explanation).
+  - **How to Use** opening with un-automatable prerequisites, combined `uv sync --frozen --group dev --group ui --group mlops` commands (PowerShell 5.1 & bash), `--dry-run`-first live/synthetic/sweep workflows, and a full **Page 14 (`14_identity_probe.py`)** section covering `idp_*` session-state keys, post-switch behavior, KPIs/warnings/charts, and CLI-only flags.
+  - **Common Operations & Troubleshooting** with Day-2 commands and a table quoting exact source error/warning strings (including the quiet sibling lock timeout behavior).
+  - **Appendix: Architecture & Reference** with `EvalConfig` `probe_*` fields (`321 / 384` `MAX_RUN_PARAMS`), hash-preservation notes, MLflow metric/artifact contract, environment variables (`SAMAV_SKIP_CLOUD`, `SAMAV_UI_HOST`; `.env` not auto-loaded), CLI flags & exit codes (`0`/`1`/`2`), DVC stages, complete changed-files list, and relative link to [P1-S16.md](file:///E:/dev/samav/.sdlc/test_results/P1-S16.md) (`15/15` checks passed, `427 passed, 10 skipped, 1 warning`).
+  - **Limitations & Known Issues** covering fixed `probe_ridge_alpha`, cross-fold checkpoint confound on `loso`/`bi_disjoint`, DEAP `dvc.yaml` `luna` vs. runtime `reve` encoder deps note, deferred P1-S17/Phase 2 scope, and unprivileged Windows symlink test skips.
+- **[changes.md](file:///E:/dev/samav/.guidelines/changes.md#L20)** — Updated `P1-S16` status from `Build in Progress` to `Docs Completed` (`2026-12-31`).
+
+No files were committed. Let me know if you want to proceed with `/feature doc-review P1-S16` or commit these changes.
+
+SESSION: 2afcf37c-8ed6-4d96-8f14-b6ea4f85343c
+[USAGE] 09_doc: in=151004 cache_read=1377459 out=15017 total=166021
+
+STATUS: EXIT 0 (136.6s)

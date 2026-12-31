@@ -1,0 +1,19 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json --conversation 6c004a34-6210-40b0-83db-e7f9d46ad212 -p "/feature build-rework-verify P1-S16"
+
+--- OUTPUT ---
+Verified rework commit `4bac59f` against [P1-S16.md](file:///E:/dev/samav/.sdlc/build_review/P1-S16.md) and [08c_verify_fixes_1.log](file:///E:/dev/samav/.sdlc/logs/P1-S16/08c_verify_fixes_1.log) (`ruff check .` clean, `mypy` `0` issues across `205` source files, `pytest` `427 passed, 10 skipped, 1 warning`):
+
+- **B-1 (`closed`):** `trainer` added to `compute_probe_config_hash()` ([_identity_probe_io.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_io.py#L303-L331)) and `_try_cache_hit()`; `_check_audit_provenance_and_config()` ([_identity_probe_verifier.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_verifier.py#L568-L680)) checks `trainer`, config-echo fields, and all 4 fold-plan maps; tamper tests added in [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py#L858-L875).
+- **B-2 (`closed`):** `UpstreamProbeNormProvenance` ([schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py#L740-L768)) validates `split_sha256_by_protocol`; `_load_modality_embeddings()`, `_load_teacher_modes()`, `_extract_embedding_matrix()`, and `_validate_teacher_latents_table()` enforce split SHA/centering-flag parity, teacher manifest counts and exact mode modalities, `subject_id` parity, and fail-fast rejection of unexpected `protocol`/`checkpoint_type` values; negative tests added in `test_upstream_provenance_negative_checks()`.
+- **B-3 (`closed`):** Split into [identity_probe.py](file:///E:/dev/samav/src/samav/eval/identity_probe.py) (`547` lines, max fn `143`), [_identity_probe_io.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_io.py) (`1,155` lines, max fn `161`), and [_identity_probe_verifier.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_verifier.py) (`987` lines, max fn `151`); [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py#L1075-L1191) covers all 3 modules.
+- **B-4 (`closed`):** Page 14 ([14_identity_probe.py](file:///E:/dev/samav/src/samav/ui/pages/14_identity_probe.py#L101-L113)) clears stale banners on `ridge_alpha` change, lowers `min_value=1e-6`, warns on cached `modes`/`alpha` mismatch (`L244-L255`), names `best_row.representation` in KPI 3 (`L282`), and resets stale `idp_recall_slice` (`L339-L340`).
+- **B-5 (`closed`):** `_load_manifest_for_probe()` uses `dataset_cfg.max_manifest_bytes` and selects `["window_id", "subject_id", "trial_idx"]` after split verification; keeping the 7 non-audit `EVAL_MANIFEST_COLUMNS` is confirmed required by `MANIFEST_VERIFY_COLUMNS` in [verifier.py](file:///E:/dev/samav/src/samav/splits/verifier.py#L32-L40).
+- **B-6 (`closed`):** Removed hardcoded `67_108_864` fallback in [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py#L1224-L1230), added Parquet row-count cross-checks in [identity_probe_helpers.py](file:///E:/dev/samav/src/samav/ui/identity_probe_helpers.py#L164-L175), switched `if idx_col >= 0:` to `assert idx_col >= 0`, and moved symlink tests into `test_identity_probe_symlink_rejection()` using explicit `pytest.skip(...)`.
+
+**Counts:** `6 closed`, `0 open`.
+**Verdict:** Fixes verified
+
+SESSION: 6c004a34-6210-40b0-83db-e7f9d46ad212
+[USAGE] 08d_build_review_rework_verify: in=443273 cache_read=3701468 out=37240 total=480513
+
+STATUS: EXIT 0 (79.9s)
