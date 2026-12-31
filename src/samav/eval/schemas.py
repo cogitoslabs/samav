@@ -750,10 +750,22 @@ class UpstreamProbeNormProvenance(BaseModel):
     encoder_config_hash: str = Field(pattern=SHA256_HEX_PATTERN)
     embedding_dim: int = Field(ge=1)
     manifest_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
+    split_sha256_by_protocol: dict[SplitProtocol, str]
     window_embeddings_sha256: str = Field(pattern=SHA256_HEX_PATTERN)
     centered_artifacts_emitted: bool
     apply_subject_baseline_centering: bool
     passed: bool
+
+    @model_validator(mode="after")
+    def _validate_digests(self) -> "UpstreamProbeNormProvenance":
+        if not self.split_sha256_by_protocol:
+            msg = "split_sha256_by_protocol must be non-empty"
+            raise ValueError(msg)
+        for proto, digest in self.split_sha256_by_protocol.items():
+            if not _is_sha256_hex(digest):
+                msg = f"Invalid split SHA-256 digest for {proto!r}: {digest!r}"
+                raise ValueError(msg)
+        return self
 
 
 class IdentityProbeModalityProvenance(BaseModel):

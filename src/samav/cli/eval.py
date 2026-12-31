@@ -1221,10 +1221,13 @@ def eval_identity_probe_cmd(
             probe_dir=probe_dir,
         )
         eval_cfg = cfg.eval
+        if eval_cfg is None:
+            msg = "SamavConfig requires eval section for identity-probe"
+            raise typer.Exit(code=1) from EvaluationError(msg)
         _render_identity_probe_report(
             report,
             probe_dir=paths.probe_dir,
-            max_parquet_bytes=eval_cfg.max_parquet_bytes if eval_cfg is not None else 67_108_864,
+            max_parquet_bytes=eval_cfg.max_parquet_bytes,
         )
 
     if not report.passed or (fail_on_gate and not report.identity_probe_overall_passed):

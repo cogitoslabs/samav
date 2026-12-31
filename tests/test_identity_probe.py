@@ -29,6 +29,9 @@ from samav.embeddings.eda_pipeline import EdaEmbeddingRequest, run_eda_embedding
 from samav.embeddings.eeg_pipeline import EegEmbeddingRequest, run_eeg_embedding_pipeline
 from samav.embeddings.ppg_pipeline import PpgEmbeddingRequest, run_ppg_embedding_pipeline
 from samav.errors import EvaluationError
+from samav.eval._identity_probe_verifier import (
+    compute_all_probe_rows as _compute_all_probe_rows,
+)
 from samav.eval._transfer_io import compute_transfer_config_hash
 from samav.eval.identity_probe import (
     PER_SUBJECT_RECALL_ARROW_SCHEMA,
@@ -37,7 +40,6 @@ from samav.eval.identity_probe import (
     IdentityProbeRequest,
     LoadedIdentityProbeInputs,
     _build_identity_probe_mlflow_metrics,
-    _compute_all_probe_rows,
     _evaluate_gating_rollup,
     _extract_embedding_matrix,
     _log_identity_probe_to_mlflow,
@@ -319,9 +321,30 @@ def test_config_bounds_param_budget_and_eval_hash_invariance() -> None:
         == h_transfer_default
     )
     assert compute_probe_config_hash(
-        eval_cfg=mutated, seed=cfg.seed, dataset="deap", evaluated_modes=("multimodal",)
+        eval_cfg=mutated,
+        seed=cfg.seed,
+        dataset="deap",
+        evaluated_modes=("multimodal",),
+        trainer="mock",
     ) != compute_probe_config_hash(
-        eval_cfg=cfg.eval, seed=cfg.seed, dataset="deap", evaluated_modes=("multimodal",)
+        eval_cfg=cfg.eval,
+        seed=cfg.seed,
+        dataset="deap",
+        evaluated_modes=("multimodal",),
+        trainer="mock",
+    )
+    assert compute_probe_config_hash(
+        eval_cfg=cfg.eval,
+        seed=cfg.seed,
+        dataset="deap",
+        evaluated_modes=("multimodal",),
+        trainer="mock",
+    ) != compute_probe_config_hash(
+        eval_cfg=cfg.eval,
+        seed=cfg.seed,
+        dataset="deap",
+        evaluated_modes=("multimodal",),
+        trainer="torch",
     )
 
     with pytest.raises(ValidationError):
@@ -832,43 +855,24 @@ def test_deap_end_to_end_cache_dry_run_tampering_cli_and_mlflow(tmp_path: Path) 
     )
     assert ver_synth.passed is False
 
-    # Symlinked identity_probe_audit.json fails Gate 1 (skip if OS disallows unprivileged symlinks).
-    real_audit_copy = tmp_path / "real_audit_copy.json"
-    real_audit_copy.write_text(orig_a_text, encoding="utf-8")
-    try:
-        a_path.unlink()
-        os.symlink(real_audit_copy, a_path)
-        ver_sym_audit = verify_identity_probe(req, check_dvc=False)
-        assert ver_sym_audit.passed is False and any(
-            "symlink" in e.lower() for e in ver_sym_audit.errors
+    # B-1: Direct audit JSON metadata tampering (trainer, probe_ridge_alpha, skipped subjects).
+    for field_name, bad_val in (
+        ("trainer", "torch"),
+        ("probe_ridge_alpha", 99.0),
+        (
+            "skipped_low_trial_subjects_by_protocol",
+            {"loso": ("s99",), "lso": (), "bi_disjoint": ()},
+        ),
+    ):
+        tampered_obj = IdentityProbeAuditReport.model_validate_json(orig_a_text).model_copy(
+            update={field_name: bad_val}
         )
-    except OSError:
-        pass
-    finally:
-        if a_path.is_symlink() or a_path.exists():
-            a_path.unlink()
-        a_path.write_text(orig_a_text, encoding="utf-8")
-
-    # Symlinked probe_dir fails Gate 1 (skip if OS disallows unprivileged symlinks).
-    sym_dir = tmp_path / "sym_probe_dir"
-    try:
-        os.symlink(paths.probe_dir, sym_dir, target_is_directory=True)
-    except OSError:
-        sym_dir = Path()
-    if sym_dir != Path():
-        sym_ver = verify_identity_probe(
-            IdentityProbeRequest(
-                config=cfg,
-                dataset="deap",
-                modes="all",
-                synthetic=True,
-                skip_dvc=True,
-                data_dir=data_dir,
-                probe_dir=sym_dir,
-            ),
-            check_dvc=False,
+        a_path.write_text(tampered_obj.model_dump_json(indent=2), encoding="utf-8")
+        ver_meta = verify_identity_probe(req, check_dvc=False)
+        assert ver_meta.passed is False and any(field_name in e for e in ver_meta.errors), (
+            f"Expected Gate 2 failure on tampered {field_name}, got {ver_meta.errors}"
         )
-        assert sym_ver.passed is False and any("symlink" in e.lower() for e in sym_ver.errors)
+    a_path.write_text(orig_a_text, encoding="utf-8")
 
     # CLI smoke: text + json + verify + --fail-on-gate.
     res_json = _RUNNER.invoke(
@@ -1008,7 +1012,7 @@ def test_dens_0_eda_and_trial_idx_mismatch(tmp_path: Path) -> None:
     finally:
         eeg_only_audit_path.write_text(orig_eeg_only_audit, encoding="utf-8")
 
-    # Direct trial_idx mismatch check inside _extract_embedding_matrix (bypassing norm SHA check).
+    # Direct subject_id & trial_idx mismatch checks inside _extract_embedding_matrix.
     raw_emb_path = (
         data_dir
         / "synthetic"
@@ -1021,31 +1025,161 @@ def test_dens_0_eda_and_trial_idx_mismatch(tmp_path: Path) -> None:
     emb_tbl = pq.read_table(raw_emb_path)
     emb_dim = sum(1 for col in emb_tbl.column_names if col.startswith("emb_"))
     idx_col = emb_tbl.schema.get_field_index("trial_idx")
-    if idx_col >= 0:
-        first_wid = int(emb_tbl.column("window_id").to_pylist()[0])
-        first_tidx = int(emb_tbl.column("trial_idx").to_pylist()[0])
-        with pytest.raises(EvaluationError, match="trial_idx mismatch"):
-            _extract_embedding_matrix(
-                emb_tbl,
-                prefix="emb_",
-                dim=emb_dim,
-                label="test_raw",
-                manifest_trials={first_wid: first_tidx + 999},
+    assert idx_col >= 0
+    first_wid = int(emb_tbl.column("window_id").to_pylist()[0])
+    first_tidx = int(emb_tbl.column("trial_idx").to_pylist()[0])
+    first_sid = str(emb_tbl.column("subject_id").to_pylist()[0])
+    with pytest.raises(EvaluationError, match="subject_id mismatch"):
+        _extract_embedding_matrix(
+            emb_tbl,
+            prefix="emb_",
+            dim=emb_dim,
+            label="test_raw",
+            manifest_subjects={first_wid: f"{first_sid}_bad"},
+        )
+    with pytest.raises(EvaluationError, match="trial_idx mismatch"):
+        _extract_embedding_matrix(
+            emb_tbl,
+            prefix="emb_",
+            dim=emb_dim,
+            label="test_raw",
+            manifest_trials={first_wid: first_tidx + 999},
+        )
+    # Corrupted raw embedding Parquet also fails norm SHA check in pipeline.
+    bad_trials = [int(v) + 999 for v in emb_tbl.column("trial_idx").to_pylist()]
+    emb_tbl = emb_tbl.set_column(idx_col, "trial_idx", pa.array(bad_trials, type=pa.int64()))
+    pq.write_table(emb_tbl, raw_emb_path)
+    with pytest.raises(EvaluationError, match="SHA-256 mismatch"):
+        run_identity_probe_pipeline(
+            IdentityProbeRequest(
+                config=cfg_dens,
+                dataset="dens",
+                modes="all",
+                synthetic=True,
+                force=True,
+                skip_cloud=True,
+                skip_dvc=True,
+                data_dir=data_dir,
             )
-        # Corrupted raw embedding Parquet also fails norm SHA check in pipeline.
-        bad_trials = [int(v) + 999 for v in emb_tbl.column("trial_idx").to_pylist()]
-        emb_tbl = emb_tbl.set_column(idx_col, "trial_idx", pa.array(bad_trials, type=pa.int64()))
-        pq.write_table(emb_tbl, raw_emb_path)
-        with pytest.raises(EvaluationError, match="SHA-256 mismatch"):
-            run_identity_probe_pipeline(
-                IdentityProbeRequest(
-                    config=cfg_dens,
-                    dataset="dens",
-                    modes="all",
-                    synthetic=True,
-                    force=True,
-                    skip_cloud=True,
-                    skip_dvc=True,
-                    data_dir=data_dir,
-                )
-            )
+        )
+
+
+def test_upstream_provenance_negative_checks(tmp_path: Path) -> None:
+    """Cover B-2 negative checks: norm split SHA/flag drift, teacher counts/modalities & latents."""
+    import json as _json
+
+    from samav.eval._identity_probe_io import _validate_teacher_latents_table
+
+    data_dir = tmp_path / "neg_data"
+    cfg_dens = _build_synthetic_dens_stack(data_dir)
+    req = IdentityProbeRequest(
+        config=cfg_dens,
+        dataset="dens",
+        modes="all",
+        synthetic=True,
+        skip_cloud=True,
+        skip_dvc=True,
+        data_dir=data_dir,
+    )
+
+    # B-2(d): Unexpected protocol in teacher_latents.parquet fails fast (no silent skip).
+    lat_path = data_dir / "synthetic" / "teacher" / "dens" / "eeg_only" / "teacher_latents.parquet"
+    lat_tbl = pq.read_table(lat_path)
+    proto_idx = lat_tbl.schema.get_field_index("protocol")
+    bad_protos = ["bogus_proto", *lat_tbl.column("protocol").to_pylist()[1:]]
+    bad_lat_tbl = lat_tbl.set_column(proto_idx, "protocol", pa.array(bad_protos, type=pa.string()))
+    lt_dim = sum(1 for col in lat_tbl.column_names if col.startswith("lt_"))
+    with pytest.raises(EvaluationError, match="unexpected protocol"):
+        _validate_teacher_latents_table(
+            table=bad_lat_tbl,
+            mode="eeg_only",
+            latent_dim=lt_dim,
+            test_pairs_by_protocol={
+                "loso": frozenset(),
+                "lso": frozenset(),
+                "bi_disjoint": frozenset(),
+            },
+            manifest_subjects={},
+        )
+
+    # B-2(a): norm_audit split SHA drift & centering emission flag mismatch.
+    norm_audit_path = (
+        data_dir / "synthetic" / "normalized" / "dens" / "eeg" / "mock" / "normalization_audit.json"
+    )
+    orig_norm = norm_audit_path.read_text(encoding="utf-8")
+    try:
+        bad_norm = _json.loads(orig_norm)
+        bad_norm["split_sha256_by_protocol"]["lso"] = "0" * 64
+        norm_audit_path.write_text(_json.dumps(bad_norm), encoding="utf-8")
+        with pytest.raises(EvaluationError, match="split_sha256_by_protocol drift"):
+            run_identity_probe_pipeline(req)
+
+        bad_norm = _json.loads(orig_norm)
+        bad_norm["centered_artifacts_emitted"] = False
+        norm_audit_path.write_text(_json.dumps(bad_norm), encoding="utf-8")
+        with pytest.raises(EvaluationError, match="centered_artifacts_emitted"):
+            run_identity_probe_pipeline(req)
+    finally:
+        norm_audit_path.write_text(orig_norm, encoding="utf-8")
+
+    # B-2(b): teacher_audit n_subjects drift & unexpected modality for mode.
+    t_audit_path = data_dir / "synthetic" / "teacher" / "dens" / "eeg_only" / "teacher_audit.json"
+    orig_t = t_audit_path.read_text(encoding="utf-8")
+    try:
+        bad_t = _json.loads(orig_t)
+        bad_t["n_subjects"] = 999
+        t_audit_path.write_text(_json.dumps(bad_t), encoding="utf-8")
+        with pytest.raises(EvaluationError, match="manifest count mismatch"):
+            run_identity_probe_pipeline(req)
+
+        bad_t = _json.loads(orig_t)
+        bad_t["modalities"] = ["eeg", "ppg"]
+        t_audit_path.write_text(_json.dumps(bad_t), encoding="utf-8")
+        with pytest.raises(EvaluationError, match="unexpected modalities"):
+            run_identity_probe_pipeline(req)
+    finally:
+        t_audit_path.write_text(orig_t, encoding="utf-8")
+
+
+def test_identity_probe_symlink_rejection(tmp_path: Path) -> None:
+    """Explicitly skip when OS disallows unprivileged symlinks; never silently pass."""
+    target_dir = tmp_path / "real_dir"
+    target_dir.mkdir()
+    sym_dir = tmp_path / "sym_dir"
+    try:
+        os.symlink(target_dir, sym_dir, target_is_directory=True)
+    except OSError:
+        pytest.skip("OS disallows unprivileged symlink creation")
+
+    cfg = _load_cfg("dataset=deap", "eval=identity_probe")
+    ver = verify_identity_probe(
+        IdentityProbeRequest(
+            config=cfg,
+            dataset="deap",
+            modes="all",
+            synthetic=True,
+            skip_dvc=True,
+            data_dir=tmp_path / "data",
+            probe_dir=sym_dir,
+        ),
+        check_dvc=False,
+    )
+    assert ver.passed is False and any("symlink" in e.lower() for e in ver.errors)
+
+    real_file = target_dir / "real_audit.json"
+    real_file.write_text("{}", encoding="utf-8")
+    sym_audit = target_dir / IDENTITY_PROBE_AUDIT_FILENAME
+    os.symlink(real_file, sym_audit)
+    ver_audit = verify_identity_probe(
+        IdentityProbeRequest(
+            config=cfg,
+            dataset="deap",
+            modes="all",
+            synthetic=True,
+            skip_dvc=True,
+            data_dir=tmp_path / "data",
+            probe_dir=target_dir,
+        ),
+        check_dvc=False,
+    )
+    assert ver_audit.passed is False and any("symlink" in e.lower() for e in ver_audit.errors)

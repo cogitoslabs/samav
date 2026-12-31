@@ -1079,6 +1079,7 @@ def test_runtime_import_isolation_subprocesses() -> None:
                 "import sys, samav.eval, samav.eval.schemas, samav.eval._metrics, "
                 "samav.eval._safetensors_infer, samav.eval._transfer_io, "
                 "samav.eval._transfer_verifier, samav.eval.transfer, "
+                "samav.eval._identity_probe_io, samav.eval._identity_probe_verifier, "
                 "samav.eval.identity_probe, "
                 "samav.eval.bootstrap, samav.eval.concordance, samav.eval.pipeline, "
                 "samav.eval.verifier, samav.cli.eval; "
@@ -1147,32 +1148,35 @@ def test_runtime_import_isolation_subprocesses() -> None:
 def test_identity_probe_files_and_boundaries() -> None:
     """Explicitly assert P1-S16 files exist and obey layer/streamlit isolation."""
     src_root = REPO_ROOT / "src" / "samav"
+    id_io = src_root / "eval" / "_identity_probe_io.py"
+    id_verifier = src_root / "eval" / "_identity_probe_verifier.py"
     id_engine = src_root / "eval" / "identity_probe.py"
     id_helpers = src_root / "ui" / "identity_probe_helpers.py"
     id_page = src_root / "ui" / "pages" / "14_identity_probe.py"
-    for path in (id_engine, id_helpers, id_page):
+    for path in (id_io, id_verifier, id_engine, id_helpers, id_page):
         assert path.is_file(), f"Missing expected P1-S16 file: {path}"
 
-    engine_mods = _extract_imported_modules(id_engine)
-    for forbidden in (
-        "torch",
-        "safetensors",
-        "scipy",
-        "sklearn",
-        "pandas",
-        "mlflow",
-        "boto3",
-        "streamlit",
-        "plotly",
-        "typer",
-        "hydra",
-        "samav.teacher",
-        "samav.normalization",
-        "samav.embeddings",
-    ):
-        assert not _has_prefix(engine_mods, forbidden), (
-            f"identity_probe.py must not import {forbidden}"
-        )
+    for engine_path in (id_io, id_verifier, id_engine):
+        engine_mods = _extract_imported_modules(engine_path)
+        for forbidden in (
+            "torch",
+            "safetensors",
+            "scipy",
+            "sklearn",
+            "pandas",
+            "mlflow",
+            "boto3",
+            "streamlit",
+            "plotly",
+            "typer",
+            "hydra",
+            "samav.teacher",
+            "samav.normalization",
+            "samav.embeddings",
+        ):
+            assert not _has_prefix(engine_mods, forbidden), (
+                f"{engine_path.name} must not import {forbidden}"
+            )
 
     helper_mods = _extract_imported_modules(id_helpers)
     for forbidden in ("streamlit", "torch", "safetensors", "typer", "hydra", "mlflow", "boto3"):

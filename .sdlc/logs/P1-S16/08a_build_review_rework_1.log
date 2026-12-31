@@ -1,0 +1,36 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation c2c7d192-bbc1-4897-8dee-3c1edf0289a7 -p "/feature build-rework P1-S16"
+
+--- OUTPUT ---
+root agent idle; waiting for 2 background task(s) to finish
+Fixed the import in [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py) (`compute_all_probe_rows` from `_identity_probe_verifier`). Waiting for `task-176` (targeted `pytest`) and `task-177` (live `deap`/`dens` refresh & verification) to finish before running the clean final quality gate.
+Live `deap` and `dens` identity probe artifacts were refreshed with the updated `probe_config_hash` (now including `trainer`) and passed 4-gate verification with unchanged metrics. Waiting on `task-176` before running the final clean quality gate.
+`ruff format --check` (209 files), `ruff check`, and `mypy` (205 source files) all passed with exit `0`. Waiting for the full `pytest` suite (`task-187`) to finish.
+The full `pytest` suite (`task-187`) is about 50% complete with all tests passing so far. Waiting for it to finish.
+Addressed all build review comments (**B-1** through **B-6**) in [P1-S16.md](file:///E:/dev/samav/.sdlc/build_review/P1-S16.md), marked `acceptance status` as `accepted` (with `action status` left `open` for verify), and verified the full quality gate green.
+
+### Fixes Applied
+- **B-1 (Gate 2 provenance, fold-plan & config-echo verification):** Added required `trainer` to `compute_probe_config_hash()` in [_identity_probe_io.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_io.py), and added `_check_audit_provenance_and_config()` in [_identity_probe_verifier.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_verifier.py) to enforce exact equality on `trainer`, all 9 config-echo fields (`probe_n_folds`, `probe_ridge_alpha`, `probe_zscore_eps`, `probe_min_suppression_delta`, `probe_max_latent_balanced_acc`, `probe_gating_protocols`, `probe_require_below_cap`, `gating_checkpoints`, `seed`), and all 4 fold-plan dicts (`eligible_subjects_by_protocol`, `eligible_windows_by_protocol`, `effective_folds_by_protocol`, `skipped_low_trial_subjects_by_protocol`). Added targeted tamper tests in [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py) and refreshed live `data/eval/identity_probe/{deap,dens}`.
+- **B-2 (Upstream provenance validation):**
+  - Added `split_sha256_by_protocol` + hex/non-empty validator to `UpstreamProbeNormProvenance` in [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py) and asserted `split_sha256_by_protocol` parity plus `centered_artifacts_emitted == apply_subject_baseline_centering`.
+  - Asserted `t_audit.n_subjects`/`n_windows` match manifest counts, exact expected modalities per `mode`, and exact `modality_provenance` keys.
+  - Added `subject_id` parity checking against `manifest_subjects` in `_extract_embedding_matrix()`.
+  - Changed `_validate_teacher_latents_table()` to fail fast with `EvaluationError` on unexpected `protocol` or `checkpoint_type` values instead of silently skipping.
+  - Added negative tests for each check in [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py).
+- **B-3 (Modular split):** Split monolithic `identity_probe.py` (`2,281` lines) into the P1-S15 3-module pattern: [_identity_probe_io.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_io.py) (`1,155` lines), [_identity_probe_verifier.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_verifier.py) (`987` lines), and [identity_probe.py](file:///E:/dev/samav/src/samav/eval/identity_probe.py) (`547` lines), keeping public exports unchanged and extending [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) to cover all three modules.
+- **B-4 (Page 14 parity & context hygiene):** In [14_identity_probe.py](file:///E:/dev/samav/src/samav/ui/pages/14_identity_probe.py), included `ridge_alpha` in `cur_context` to clear stale banners, added an `st.info` mismatch notice when cached `evaluated_modes` or `probe_ridge_alpha` differs from the sidebar, included `best_row.representation` in KPI 3's label, lowered `Ridge alpha` `min_value` to `1e-6`, and explicitly reset `idp_recall_slice` when absent from `slice_labels`.
+- **B-5 (Manifest bounds & projection — partial):** Switched `manifest.parquet` read to `dataset_cfg.max_manifest_bytes` (`128 MiB`) and projected down to `("window_id", "subject_id", "trial_idx")` right after `_load_and_verify_splits()` (keeping the 7 non-audit `EVAL_MANIFEST_COLUMNS` required by `assert_no_leakage()`, with zero `audit_is_concordant` access). Noted in [P1-S16.md](file:///E:/dev/samav/.sdlc/build_review/P1-S16.md).
+- **B-6 (CLI fallback, UI row counts & strict test guards):** Removed hardcoded `67_108_864` fallback in [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py), added `probe_metrics_row_count` / `per_subject_recall_row_count` checks in [identity_probe_helpers.py](file:///E:/dev/samav/src/samav/ui/identity_probe_helpers.py), replaced silent symlink `except OSError: pass` with an explicit `pytest.skip(...)` test (`test_identity_probe_symlink_rejection`), and replaced `if idx_col >= 0:` with `assert idx_col >= 0` in [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py).
+
+### Verification Results
+- `uv run ruff format --check .`: **PASS** (`209 files already formatted`)
+- `uv run ruff check .`: **PASS** (`All checks passed!`)
+- `uv run mypy`: **PASS** (`205 source files`)
+- `uv run pytest`: **PASS** (`427 passed, 10 skipped, 1 pre-existing warning` in `test_mlflow_client.py`)
+- Live refresh & 4-gate verify (`deap`, `dens`): **PASS** (exit `0` on all 4 commands, identical metrics)
+
+Nothing has been committed yet. Let me know when you'd like to run `/feature build-rework-verify P1-S16` or commit these changes.
+
+SESSION: c2c7d192-bbc1-4897-8dee-3c1edf0289a7
+[USAGE] 08a_build_review_rework: in=720628 cache_read=13253593 out=141155 total=861783
+
+STATUS: EXIT 0 (2412.8s)

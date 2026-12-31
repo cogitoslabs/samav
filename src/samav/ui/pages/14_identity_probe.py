@@ -16,6 +16,7 @@ from samav.errors import SamavError
 from samav.eval._io import build_eval_config_overrides
 from samav.eval.identity_probe import (
     IdentityProbeRequest,
+    resolve_identity_probe_modes,
     resolve_identity_probe_paths,
     run_identity_probe_pipeline,
 )
@@ -84,13 +85,6 @@ with st.sidebar:
         key="idp_modes",
     )
 
-    cur_context = (dataset, synthetic, modes_choice)
-    if st.session_state["idp_prev_context"] != cur_context:
-        st.session_state["idp_prev_context"] = cur_context
-        st.session_state["idp_last_error"] = None
-        st.session_state["idp_last_warning"] = None
-        st.session_state["idp_last_banner"] = None
-
     protocol: SplitProtocol = st.selectbox(
         "Protocol view",
         options=["lso", "loso", "bi_disjoint"],
@@ -104,12 +98,19 @@ with st.sidebar:
     ridge_alpha: float = float(
         st.number_input(
             "Ridge alpha",
-            min_value=0.01,
+            min_value=1e-6,
             max_value=1_000_000.0,
             step=1.0,
+            format="%.4g",
             key="idp_ridge_alpha",
         )
     )
+    cur_context = (dataset, synthetic, modes_choice, ridge_alpha)
+    if st.session_state["idp_prev_context"] != cur_context:
+        st.session_state["idp_prev_context"] = cur_context
+        st.session_state["idp_last_error"] = None
+        st.session_state["idp_last_warning"] = None
+        st.session_state["idp_last_banner"] = None
     force_rerun: bool = st.checkbox("Force recompute", key="idp_force")
     skip_cloud_locked = synthetic or resolve_skip_cloud(False)
     if skip_cloud_locked:
@@ -243,6 +244,21 @@ else:
     recall_rows = tuple(PerSubjectRecallRow.model_validate(r) for r in recall_dicts)
     s = report.summary
 
+    resolved_modes = resolve_identity_probe_modes(dataset_cfg=cfg.dataset, modes=modes_choice)
+    stale_notes: list[str] = []
+    if set(report.evaluated_modes) != set(resolved_modes):
+        stale_notes.append(
+            f"modes `{', '.join(report.evaluated_modes)}` vs selected `{modes_choice}`"
+        )
+    if abs(report.probe_ridge_alpha - ridge_alpha) > 1e-12:
+        stale_notes.append(f"alpha `{report.probe_ridge_alpha}` vs selected `{ridge_alpha}`")
+    if stale_notes:
+        st.info(
+            "Showing cached identity-probe artifacts generated with "
+            + " and ".join(stale_notes)
+            + ". Re-run to update for the current sidebar selection."
+        )
+
     proto_latent_rows = [
         r
         for r in metric_rows
@@ -268,7 +284,7 @@ else:
     )
     if best_row is not None:
         k3.metric(
-            f"Best L_T Bal Acc ({protocol}/{checkpoint_type})",
+            f"Best L_T Bal Acc ({best_row.representation}, {protocol}/{checkpoint_type})",
             f"{best_row.balanced_acc:.3f}",
             f"chance {best_row.chance_acc:.3f} ({best_row.chance_ratio:.1f}x)",
         )
@@ -324,10 +340,11 @@ else:
     )
     if proto_slices:
         slice_labels = [f"{rep} ({ckpt})" for rep, ckpt in proto_slices]
+        if st.session_state.get("idp_recall_slice") not in slice_labels:
+            st.session_state["idp_recall_slice"] = slice_labels[-1]
         selected_label = st.selectbox(
             "Representation slice",
             options=slice_labels,
-            index=len(slice_labels) - 1,
             key="idp_recall_slice",
         )
         sel_rep, sel_ckpt = proto_slices[slice_labels.index(selected_label)]

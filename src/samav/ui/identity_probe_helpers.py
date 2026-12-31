@@ -161,6 +161,18 @@ def load_identity_probe_artifacts(
             IdentityProbeMetricRow.model_validate(r) for r in metrics_table.to_pylist()
         )
         recall_rows = tuple(PerSubjectRecallRow.model_validate(r) for r in recall_table.to_pylist())
+        if len(metric_rows) != report.probe_metrics_row_count:
+            msg = (
+                f"{PROBE_METRICS_FILENAME} row count mismatch: "
+                f"{len(metric_rows)} != {report.probe_metrics_row_count}"
+            )
+            raise EvaluationError(msg)
+        if len(recall_rows) != report.per_subject_recall_row_count:
+            msg = (
+                f"{PER_SUBJECT_RECALL_FILENAME} row count mismatch: "
+                f"{len(recall_rows)} != {report.per_subject_recall_row_count}"
+            )
+            raise EvaluationError(msg)
     except (EvaluationError, ComputeError, ValueError, pa.ArrowException, OSError) as exc:
         return ("error", None, (), (), f"Corrupt or unreadable identity-probe artifacts: {exc}")
 

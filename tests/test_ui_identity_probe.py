@@ -250,9 +250,17 @@ def test_identity_probe_helpers_states_and_hash_parity(tmp_path: Path) -> None:
     )
     assert cfg_ui.eval is not None and cfg_cli.eval is not None
     assert compute_probe_config_hash(
-        eval_cfg=cfg_ui.eval, seed=cfg_ui.seed, dataset="deap", evaluated_modes=("multimodal",)
+        eval_cfg=cfg_ui.eval,
+        seed=cfg_ui.seed,
+        dataset="deap",
+        evaluated_modes=("multimodal",),
+        trainer="mock",
     ) == compute_probe_config_hash(
-        eval_cfg=cfg_cli.eval, seed=cfg_cli.seed, dataset="deap", evaluated_modes=("multimodal",)
+        eval_cfg=cfg_cli.eval,
+        seed=cfg_cli.seed,
+        dataset="deap",
+        evaluated_modes=("multimodal",),
+        trainer="mock",
     )
 
     pop_dir = tmp_path / "pop_idp"
@@ -265,6 +273,18 @@ def test_identity_probe_helpers_states_and_hash_parity(tmp_path: Path) -> None:
 
     bad_ctx, _, _, _, bad_err = load_identity_probe_artifacts(pop_dir, expected_is_synthetic=False)
     assert bad_ctx == "error" and bad_err is not None and "is_synthetic" in bad_err
+
+    # B-6(b): Row-count mismatch between Parquet and audit JSON returns 'error'.
+    import json as _json
+
+    audit_path = pop_dir / IDENTITY_PROBE_AUDIT_FILENAME
+    orig_audit = audit_path.read_text(encoding="utf-8")
+    tampered_audit = _json.loads(orig_audit)
+    tampered_audit["probe_metrics_row_count"] = 999
+    audit_path.write_text(_json.dumps(tampered_audit), encoding="utf-8")
+    rc_status, _, _, _, rc_err = load_identity_probe_artifacts(pop_dir)
+    assert rc_status == "error" and rc_err is not None and "row count mismatch" in rc_err
+    audit_path.write_text(orig_audit, encoding="utf-8")
 
     fig_traj = build_suppression_trajectory_figure(
         rows=ok_m, protocol="lso", checkpoint_type="final", max_latent_cap=0.35
@@ -329,6 +349,12 @@ def test_page_14_apptest_missing_corrupt_populated_and_dens(
     assert not at_ok.error
     assert len(at_ok.metric) >= 4
     assert any(m.label == "4-Gate Integrity" and m.value == "PASS" for m in at_ok.metric)
+    assert any("Best L_T Bal Acc (multimodal," in m.label for m in at_ok.metric)
+
+    # B-4(a): Changing ridge_alpha clears stale banner and surfaces cached-alpha mismatch note.
+    at_ok.number_input(key="idp_ridge_alpha").set_value(25.0).run()
+    assert not at_ok.exception
+    assert any("alpha `10.0` vs selected `25.0`" in info.value for info in at_ok.info)
 
     # Switch to DENS -> full_multimodal hidden from modes options.
     ds_box = next(sb for sb in at_ok.selectbox if sb.key == "idp_dataset")
