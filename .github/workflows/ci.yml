@@ -146,6 +146,9 @@ jobs:
           rm -rf "${SMOKE_TMP_DIR}"
           uv run samav eval run deap --candidate-mode full_multimodal --synthetic --skip-cloud --skip-dvc -o eval.n_bootstrap=200
           uv run samav eval verify deap --candidate-mode full_multimodal --synthetic --skip-dvc -o eval.n_bootstrap=200
+          uv run samav eval identity-probe deap --modes all --synthetic --dry-run --skip-cloud --skip-dvc
+          uv run samav eval identity-probe deap --modes all --synthetic --skip-cloud --skip-dvc
+          uv run samav eval verify-identity-probe deap --modes all --synthetic --skip-dvc --format json
 
       - name: Run synthetic DENS onboarding, splits, embed, norm & 0-EDA fail-fast smoke check
         run: |
@@ -179,6 +182,13 @@ jobs:
           uv run samav eval transfer --source deap --target dens --modes all --expected-trainer mock --synthetic --source-data-dir data --target-data-dir "${SMOKE_TMP_DIR}" --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" --dry-run --skip-cloud --skip-dvc -o eval.n_bootstrap=200
           uv run samav eval transfer --source deap --target dens --modes all --expected-trainer mock --synthetic --source-data-dir data --target-data-dir "${SMOKE_TMP_DIR}" --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" --skip-cloud --skip-dvc -o eval.n_bootstrap=200
           uv run samav eval verify-transfer --source deap --target dens --modes all --synthetic --source-data-dir data --target-data-dir "${SMOKE_TMP_DIR}" --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" --skip-dvc -o eval.n_bootstrap=200
+          uv run samav eval identity-probe dens --modes all --synthetic --data-dir "${SMOKE_TMP_DIR}" --dry-run --skip-cloud --skip-dvc
+          uv run samav eval identity-probe dens --modes all --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav eval verify-identity-probe dens --modes all --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc --format json
+          if uv run samav eval identity-probe dens --modes full_multimodal --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc; then
+            echo "ERROR: expected samav eval identity-probe dens --modes full_multimodal to fail fast on 0-EDA dataset"
+            exit 1
+          fi
 
   terraform-validate:
     runs-on: ubuntu-latest

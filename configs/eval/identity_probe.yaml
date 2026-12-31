@@ -1,0 +1,13 @@
+defaults:
+  - /eval/default@_here_
+  - _self_
+
+probe_subdir: eval/identity_probe
+synthetic_probe_subdir: synthetic/eval/identity_probe
+probe_n_folds: 5
+probe_ridge_alpha: 10.0
+probe_zscore_eps: 1.0e-6
+probe_min_suppression_delta: 0.0
+probe_max_latent_balanced_acc: 0.35
+probe_gating_protocols: [lso]
+probe_require_below_cap: false

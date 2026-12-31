@@ -1,0 +1,16 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature design P1-S16"
+
+--- OUTPUT ---
+Created the technical design specification for **P1-S16** and updated the changelog:
+
+- **Technical Spec:** [TS-P1-S16.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S16.md)
+  - Verified live upstream schemas, file sizes (`teacher_latents.parquet` `46.8 MB < 64 MiB`), MLflow `MAX_RUN_PARAMS` headroom (`312 -> 321 / 384`), and the full SHA-256 provenance chain (`manifest -> raw window_embeddings -> centered/teacher input_parquet_sha256 -> teacher_latents`).
+  - Specified `EvalConfig` `probe_*` extensions, `configs/eval/identity_probe.yaml`, `compute_eval_config_hash()` backward-compatibility exclusion, strict Pydantic v2 + non-nullable PyArrow schemas (`probe_metrics.parquet`, `per_subject_recall.parquet`, `identity_probe_audit.json`), deterministic trial-disjoint CV + closed-form `float64` L2-Ridge solver (`src/samav/eval/identity_probe.py`), sibling-locked atomic staging/rollback + 4-gate verification, CLI (`samav eval identity-probe` / `verify-identity-probe`), DVC stages, offline CI checks, Workbench Page 14 (`14_identity_probe.py` & `identity_probe_helpers.py`), and test plan.
+- **Changelog Updated:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L20) (`P1-S16` marked `Design Completed`, `2026-12-31`).
+
+Next step: run `/feature design-review P1-S16` or proceed to `/feature build P1-S16`.
+
+SESSION: 2fd64fe3-4f59-4462-8963-197ffffceb5a
+[USAGE] 02_design: in=139263 cache_read=1236443 out=25017 total=164280
+
+STATUS: EXIT 0 (218.9s)

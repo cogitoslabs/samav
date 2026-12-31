@@ -1,0 +1,22 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json -p "/feature doc-review P1-S16"
+
+--- OUTPUT ---
+Completed documentation review for **P1-S16** and wrote feedback to [P1-S16.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S16.md) against [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md), [TS-P1-S16.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S16.md), [P1-S16.md](file:///E:/dev/samav/.sdlc/test_results/P1-S16.md), source code, CLI `--help`, `dvc stage list`, and live `data/eval/identity_probe/{deap,dens}/` artifacts.
+
+### Findings (`4 open`: `2 med`, `2 low`, `0 high`)
+- **DOC-1 (`med`):** [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md#L21), [L195](file:///E:/dev/samav/docs/Doc-P1-S16.md#L195), and [L292](file:///E:/dev/samav/docs/Doc-P1-S16.md#L292) claim `lso` is always checkpoint-deconfounded (`has_cross_fold_ckpt_confound == False`), but live [identity_probe_audit.json](file:///E:/dev/samav/data/eval/identity_probe/dens/identity_probe_audit.json) shows DENS `lso` has `min_distinct_teacher_folds_by_protocol["lso"] == 1` (median `4.0`), `has_cross_fold_ckpt_confound == True` on all 4 `lso` Stage 3 rows, and emits the gating-protocol confound warning even under default `["lso"]`.
+- **DOC-2 (`med`):** [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md#L95) points Workflow 2 to [Doc-P1-S15.md](file:///E:/dev/samav/docs/Doc-P1-S15.md#L76), whose DEAP Teacher command omits `--eda-encoder` (`src/samav/cli/teacher.py:885` resolves to `("multimodal", "eeg_only")`) and skips synthetic EDA/`full_multimodal` artifacts required by `samav eval identity-probe deap --modes all --synthetic`.
+- **DOC-3 (`low`):** [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md#L158) lists `idp_ridge_alpha` as both changed and preserved on context switch, and [L165](file:///E:/dev/samav/docs/Doc-P1-S16.md#L165) omits that `format_identity_probe_cli_command()` leaves out `--skip-dvc` when `synthetic=True` (while Page 14's runner sets `skip_dvc=synthetic`).
+- **DOC-4 (`low`):** [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md#L193) wraps `<proto>` in single quotes (`Protocol '<proto>':`), whereas [_identity_probe_io.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_io.py#L1078) emits it unquoted (`Protocol {proto}:`).
+
+### Verified OK
+- Section ordering, zero-manual-lookup compliance, changed-files list vs. `git diff --name-only fe801d0..HEAD`, `EvalConfig`/`identity_probe.yaml` bounds, `321 / 384` `MAX_RUN_PARAMS` count, Arrow schema column counts (`16` / `11`), CLI flags/exit codes, `dvc.yaml` (`29` stages), CI smoke checks, env var scopes (`SAMAV_SKIP_CLOUD`, `SAMAV_UI_HOST`), and test-result counts all match source and live checks.
+
+**Final Verdict:** **Needs changes**
+
+Next step: run `/feature doc-rework P1-S16` to address `DOC-1`–`DOC-4`.
+
+SESSION: 2bbdb83a-2760-4885-9d2d-908ddde385df
+[USAGE] 10_doc_review: in=238943 cache_read=2617080 out=23917 total=262860
+
+STATUS: EXIT 0 (161.1s)

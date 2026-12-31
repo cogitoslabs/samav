@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation b4a40592-67e6-471e-9c83-1c18546a1dd5 -p "/feature retest P1-S16"
+
+--- OUTPUT ---
+Retest complete for **P1-S16** using the passing deterministic log [08c_verify_fixes_1.log](file:///E:/dev/samav/.sdlc/logs/P1-S16/08c_verify_fixes_1.log) (`STATUS: EXIT 0 (2156.7s)` — `test_cmd` was not re-run). Updated [P1-S16.md](file:///E:/dev/samav/.sdlc/test_results/P1-S16.md) accordingly.
+
+### Results
+- `uv run ruff check .`: **PASS** (`All checks passed!`)
+- `uv run mypy`: **PASS** (`Success: no issues found in 205 source files`)
+- `uv run pytest`: **PASS** (`427 passed, 10 skipped, 1 warning in 2144.91s (0:35:44)`) — single pre-existing SQLAlchemy `SADeprecationWarning` in `tests/test_mlflow_client.py`; the extra skip (`9 -> 10`) is the new explicit `test_identity_probe_symlink_rejection` test skipping on unprivileged OS symlinks (`B-6`).
+- **Results Table:** `15 passed, 0 failed` (`T-1` through `T-15`). Updated rows `T-1`, `T-9`, `T-11`, `T-12`, `T-13`, and `T-14` for build-review rework (`B-1`–`B-6`), with rework history preserved.
+
+No rows failed or regressed. Ready for `08d_build_review_rework_verify`.
+
+SESSION: b4a40592-67e6-471e-9c83-1c18546a1dd5
+[USAGE] 08b_retest: in=399688 cache_read=3173748 out=23418 total=423106
+
+STATUS: EXIT 0 (48.3s)

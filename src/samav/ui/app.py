@@ -18,10 +18,11 @@ st.info(
     "**04 Classical Baselines**, **05 Compute Launcher**, **06 EEG Embeddings**, "
     "**07 PPG Embeddings**, **08 Baseline Normalization**, **09 Teacher Training**, "
     "**10 Gate 1 Evaluation**, **11 EDA Integration**, **12 DENS Inspector**, "
-    "or **13 Cross-Dataset Validation** "
+    "**13 Cross-Dataset Validation**, or **14 Identity Probe Audit** "
     "from the sidebar to inspect canonical DEAP/DENS data, leak-free evaluation splits, "
     "Track A vs. Track B leakage verification, R1.1 classical EEG & peripheral baselines, "
     "R1.2 hybrid ephemeral GPU compute, frozen EEG/PPG/EDA foundation embeddings, "
     "per-subject baseline normalization, Multimodal/Full-Multimodal/EEG-Only Teacher training, "
-    "and paired subject-level bootstrap CI & DEAP concordance evaluation."
+    "paired subject-level bootstrap CI & DEAP concordance evaluation, "
+    "and trial-disjoint subject-identity linear probe suppression audits."
 )

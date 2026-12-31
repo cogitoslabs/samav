@@ -1,0 +1,17 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json --conversation 2bbdb83a-2760-4885-9d2d-908ddde385df -p "/feature doc-rework-verify P1-S16"
+
+--- OUTPUT ---
+Verified all doc-review rework fixes in commit `1b11cc8` across [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md) and updated [P1-S16.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S16.md).
+
+- **DOC-1 (`closed`):** Glossary, troubleshooting row, and Limitations now accurately distinguish DEAP `lso` (`min=4`, `False`) from live DENS `lso`'s partial confound (`min=1`, median `4.0`, `True`) and cover both causes of the warning.
+- **DOC-2 (`closed`):** Workflow 2 now notes Doc-P1-S15 Workflow 1 omits `--eda-encoder` and includes the 3 exact synthetic DEAP EDA/`full_multimodal` prerequisite commands (matching [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml)) in both PowerShell 5.1 and bash blocks.
+- **DOC-3 (`closed`):** Session-state preservation wording no longer contradicts itself on `idp_ridge_alpha`, and the CLI-preview note clarifies `format_identity_probe_cli_command()` omits `--skip-dvc` when `synthetic=True`.
+- **DOC-4 (`closed`):** Removed single quotes around `<proto>` in `Protocol <proto>: skipped <N> subject(s) with < 2 test trials: ...` to match [_identity_probe_io.py](file:///E:/dev/samav/src/samav/eval/_identity_probe_io.py#L1078).
+
+**Counts:** `4 closed`, `0 open`  
+**Verdict:** Docs verified — ready to complete
+
+SESSION: 2bbdb83a-2760-4885-9d2d-908ddde385df
+[USAGE] 12_doc_rework_verify: in=264630 cache_read=3841354 out=28492 total=293122
+
+STATUS: EXIT 0 (42.7s)

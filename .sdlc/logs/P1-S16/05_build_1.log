@@ -1,0 +1,53 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature build P1-S16"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running `ruff`, `mypy`, and the identity probe tests now—once the background run finishes, I'll fix the two `Modality` type annotations in `tests/test_identity_probe.py` and run the full verification suite.
+I fixed the two `Modality` type annotations in [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py) and kicked off three verification tasks in parallel:
+1. `ruff format --check`, `ruff check`, `mypy`, `dvc dag`, and `dvc stage list`
+2. Targeted `pytest` suite (`identity_probe`, `ui_identity_probe`, `boundaries`, `eval_*`, `cross_dataset_transfer`, `repo_hygiene`, `config_schema`)
+3. Live `samav eval identity-probe` + `verify-identity-probe` runs on both `deap` and `dens`
+
+I'll report the results once they finish.
+`ruff format --check`, `ruff check`, `mypy` (203 files), `dvc dag`, and `dvc stage list` all exited `0`. Waiting on the `pytest` run and live `deap`/`dens` identity probe verification to finish.
+Live identity probe runs and 4-gate verifications passed on both `deap` (30 metrics / 960 recall rows, `lso` `full_multimodal/final` balanced accuracy `0.5914`, `+0.4086` suppression vs raw EEG) and `dens` (21 metrics / 399 recall rows, `lso` `multimodal/final` balanced accuracy `0.2842`, `+0.5134` suppression vs raw EEG). Waiting for the targeted `pytest` suite (`task-104`) to finish.
+The targeted `pytest` run (`task-104`) is still progressing (28 tests completed so far). Waiting for it to finish.
+Implemented **P1-S16: Subject-Identity Linear Probe Audit** on branch `feat/P1-S16` and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md) to `Build in Progress` (`2026-12-31`).
+
+### Summary of Changes
+- **Config & Schemas**
+  - [schema.py](file:///E:/dev/samav/src/samav/config/schema.py): Added `IdentityProbeModesChoice`, `IdentityProbeStage`, and 9 bounded `probe_*` fields + invariants on `EvalConfig`.
+  - [identity_probe.yaml](file:///E:/dev/samav/configs/eval/identity_probe.yaml): Added preset inheriting `/eval/default@_here_` with locked **Option 1A** defaults (`probe_gating_protocols: [lso]`, `probe_require_below_cap: false`, `probe_max_latent_balanced_acc: 0.35`).
+  - [verifier.py](file:///E:/dev/samav/src/samav/eval/verifier.py): Updated `compute_eval_config_hash()` to exclude `("transfer_", "probe_")` so existing eval/transfer cache hashes stay bit-identical.
+  - [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py): Added `PROBE_METRICS_FILENAME`, `PER_SUBJECT_RECALL_FILENAME`, `IDENTITY_PROBE_AUDIT_FILENAME`, `PROBE_STAGE_ORDER`, `identity_probe_lock_path()`, `UpstreamLatentTeacherProvenance`, `UpstreamProbeNormProvenance`, and the `IdentityProbe*` / `PerSubjectRecallRow` Pydantic v2 models.
+- **Pure-NumPy Engine & 4-Gate Verifier**
+  - [identity_probe.py](file:///E:/dev/samav/src/samav/eval/identity_probe.py): Implemented `build_trial_disjoint_folds()` (deterministic per-`(protocol, subject)` PCG64 seed + fold offset, `<2`-trial skipping, zero-leakage assertions), closed-form `float64` `run_ridge_linear_probe()` (train-only z-scoring, unpenalized intercept), upstream SHA-256 provenance chain validation (`manifest -> raw -> centered -> teacher_latents`), controlled-ablation encoder parity checks, `0`-EDA fail-fast handling, Option 1A gating rollup with cross-fold confound diagnostics (`min/median_distinct_teacher_folds_by_protocol`), cache-hit detection, staged verification + atomic backup/rollback promotion, MLflow `idp.*` logging, dry-run planner, and read-only 4-gate `verify_identity_probe()`.
+- **CLI, DVC & CI**
+  - [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py): Added `samav eval identity-probe` and `samav eval verify-identity-probe` subcommands with Rich tables, JSON output, and opt-in `--fail-on-gate`.
+  - [dvc.yaml](file:///E:/dev/samav/dvc.yaml): Added disjoint `eval_identity_probe_deap` and `eval_identity_probe_dens` stages.
+  - [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml): Added offline synthetic DEAP and DENS identity-probe smoke checks, including the `0`-EDA `full_multimodal` fail-fast check.
+- **SAMAV Workbench UI (Page 14)**
+  - [identity_probe_helpers.py](file:///E:/dev/samav/src/samav/ui/identity_probe_helpers.py): Pure (Streamlit-free) `StatToken` helpers, CLI command formatter (`-o eval.probe_ridge_alpha=...`), strict artifact loader (`ok` / `missing` / `error`), and Plotly builders.
+  - [14_identity_probe.py](file:///E:/dev/samav/src/samav/ui/pages/14_identity_probe.py): Page 14 dashboard with `idp_*` context hygiene, `0`-EDA `full_multimodal` hiding, KPI cards, confound/skipped-subject warnings, suppression trajectory & per-subject recall charts/table (capped at 200 rows), and in-process CPU runner.
+  - [app.py](file:///E:/dev/samav/src/samav/ui/app.py): Added **14 Identity Probe Audit** to the landing guide.
+- **Tests**
+  - [test_identity_probe.py](file:///E:/dev/samav/tests/test_identity_probe.py), [test_ui_identity_probe.py](file:///E:/dev/samav/tests/test_ui_identity_probe.py), and [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py): Unit, math, schema-drift, tampering, symlink, cache-hit, CLI, mocked MLflow, `AppTest`, and import-isolation tests.
+
+### Verification Results
+- `uv run ruff format --check .`: `PASS` (`207 files already formatted`)
+- `uv run ruff check .`: `PASS`
+- `uv run mypy`: `PASS` (`203 source files`)
+- `uv run dvc dag` & `uv run dvc stage list`: `PASS` (`eval_identity_probe_deap`, `eval_identity_probe_dens` listed cleanly)
+- `uv run pytest tests/test_identity_probe.py tests/test_ui_identity_probe.py tests/test_boundaries.py tests/test_eval_bootstrap.py tests/test_eval_concordance.py tests/test_eval_verifier.py tests/test_cross_dataset_transfer.py tests/test_repo_hygiene.py tests/test_config_schema.py`: **`86 passed, 3 skipped`** (Windows symlink/optional-dep skips)
+- Live workspace runs & 4-gate verification:
+  - **DEAP** (`reve`, `normwear2`, `edamame`): `PASS` (`30` metric / `960` recall rows; Option 1A `lso`: `4/4` suppression passed, `full_multimodal/final` bal acc **`0.5914`**, **`+0.4086`** vs raw EEG `1.0000`; `multimodal/final` **`0.7285`**, **`+0.2715`**)
+  - **DENS** (`luna`, `normwear2`, `0`-EDA): `PASS` (`21` metric / `399` recall rows; Option 1A `lso`: `2/2` suppression passed, `multimodal/final` bal acc **`0.2842`**, **`+0.5134`** vs raw EEG `0.7976`, diagnostic `<=0.35`: `1/2`; skipped `3` subjects on `loso`/`lso` and `12` on `bi_disjoint`)
+
+> **Note:** On live DENS `lso`, the new partial-confound check emitted `WARN: Gating protocol 'lso' has cross-fold checkpoint confound (min_distinct_teacher_folds=1 < 2)`, because at least one 2-trial subject had both trials land in the same LSO fold.
+
+Nothing has been committed yet. Let me know if you want to run `/feature build-review P1-S16`, run the full remaining `pytest` suite, or commit these changes.
+
+SESSION: c2c7d192-bbc1-4897-8dee-3c1edf0289a7
+[USAGE] 05_build: in=271832 cache_read=6082203 out=82427 total=354259
+
+STATUS: EXIT 0 (778.0s)
