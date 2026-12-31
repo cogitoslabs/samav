@@ -1051,11 +1051,15 @@ def _render_identity_probe_report(
         f"(cache_hit={report.cache_hit}, dvc={report.dvc_status}, {report.elapsed_sec:.2f}s, "
         f"mlflow={report.mlflow_run_id or '-'})"
     )
+    gate_label = (
+        "Suppression + Cap Gate" if report.probe_require_below_cap else "Option 1A Suppression"
+    )
+    cap_label = "cap" if report.probe_require_below_cap else "diag"
     _console.print(
-        f"  Option 1A Suppression  : [{g_style}]"
+        f"  {gate_label:<23}: [{g_style}]"
         f"{'PASS' if report.identity_probe_overall_passed else 'FAIL'}[/{g_style}] "
         f"(suppression={s.suppression_checks_passed}/{s.suppression_checks_total} | "
-        f"diag<={report.probe_max_latent_balanced_acc:.2f}: "
+        f"{cap_label}<={report.probe_max_latent_balanced_acc:.2f}: "
         f"{s.below_cap_checks_passed}/{s.below_cap_checks_total} | "
         f"gating={','.join(report.probe_gating_protocols)})"
     )
@@ -1067,7 +1071,7 @@ def _render_identity_probe_report(
             if not p_rows:
                 continue
             has_confound = any(bool(r["has_cross_fold_ckpt_confound"]) for r in p_rows)
-            tag = " [ckpt-confound]" if has_confound else " [deconfounded]"
+            tag = r" \[ckpt-confound]" if has_confound else r" \[deconfounded]"
             skipped = report.skipped_low_trial_subjects_by_protocol.get(proto, ())
             skip_note = f", skipped={len(skipped)}" if skipped else ""
             table = Table(

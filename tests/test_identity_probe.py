@@ -931,6 +931,10 @@ def test_deap_end_to_end_cache_dry_run_tampering_cli_and_mlflow(tmp_path: Path) 
         ],
     )
     assert res_default.exit_code == 0, res_default.output
+    assert "Option 1A Suppression" in res_default.output
+    assert "diag<=" in res_default.output
+    assert "[ckpt-confound]" in res_default.output
+    assert "[deconfounded]" in res_default.output
 
     res_fail_gate = _RUNNER.invoke(
         app,
@@ -948,9 +952,13 @@ def test_deap_end_to_end_cache_dry_run_tampering_cli_and_mlflow(tmp_path: Path) 
             str(data_dir),
             "-o",
             "eval.probe_min_suppression_delta=0.99",
+            "-o",
+            "eval.probe_require_below_cap=true",
         ],
     )
     assert res_fail_gate.exit_code == 1
+    assert "Suppression + Cap Gate" in res_fail_gate.output
+    assert "cap<=" in res_fail_gate.output
 
 
 def test_dens_0_eda_and_trial_idx_mismatch(tmp_path: Path) -> None:
