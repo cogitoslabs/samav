@@ -1,0 +1,18 @@
+defaults:
+  - /eval/default@_here_
+  - _self_
+
+transfer_subdir: eval/transfer
+synthetic_transfer_subdir: synthetic/eval/transfer
+transfer_modes: [multimodal, eeg_only]
+transfer_pred_threshold: 0.5
+transfer_require_vs_eeg_only: false
+transfer_require_concordance: false
+transfer_target_caveats:
+  - no_eda_channel
+  - cardiac_chest_ecg_to_ppg_slot
+  - upstream_fdt_truncation_recovered_27_of_34_subjects
+transfer_max_checkpoint_bytes: 67108864
+transfer_max_windows: 100000
+transfer_max_subjects: 1000
+transfer_max_source_folds: 64

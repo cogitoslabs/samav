@@ -30,3 +30,5 @@ class FeatureCacheMetadata(BaseModel):
     eeg_feature_columns: tuple[str, ...] = Field(min_length=1)
     peripheral_feature_columns: tuple[str, ...] = Field(min_length=1)
     peripheral_nan_window_count: int = Field(ge=0)
+    cardiac_source: Literal["ppg", "chest_ecg"] = "ppg"
+    eda_features_present: bool = True

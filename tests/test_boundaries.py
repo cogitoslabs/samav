@@ -1077,11 +1077,13 @@ def test_runtime_import_isolation_subprocesses() -> None:
             "-c",
             (
                 "import sys, samav.eval, samav.eval.schemas, samav.eval._metrics, "
+                "samav.eval._safetensors_infer, samav.eval.transfer, "
                 "samav.eval.bootstrap, samav.eval.concordance, samav.eval.pipeline, "
                 "samav.eval.verifier, samav.cli.eval; "
                 "assert 'scipy' not in sys.modules; "
                 "assert 'sklearn' not in sys.modules; "
                 "assert 'torch' not in sys.modules; "
+                "assert 'safetensors' not in sys.modules; "
                 "assert 'pandas' not in sys.modules; "
                 "assert 'mlflow' not in sys.modules; "
                 "assert 'boto3' not in sys.modules"
@@ -1100,7 +1102,7 @@ def test_runtime_import_isolation_subprocesses() -> None:
                 sys.executable,
                 "-c",
                 (
-                    "import sys, samav.ui.eda_helpers; "
+                    "import sys, samav.ui.eda_helpers, samav.ui.transfer_helpers; "
                     "assert 'torch' not in sys.modules; "
                     "assert 'safetensors' not in sys.modules; "
                     "assert 'huggingface_hub' not in sys.modules; "

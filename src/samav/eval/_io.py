@@ -300,9 +300,12 @@ def build_eval_config_overrides(
     dataset: str,
     candidate_mode: EvalCandidateMode | None,
     extra_overrides: Sequence[str] = (),
+    config_dir: Path | None = None,
 ) -> tuple[str, ...]:
-    """Build consistent Hydra overrides shared by CLI and UI for P1-S12 evaluation.
+    """Build consistent Hydra overrides shared by CLI and UI for P1-S12/P1-S15 evaluation.
 
+    - Selects ``splits=<dataset>`` when ``config_dir`` is provided,
+      ``configs/splits/<dataset>.yaml`` exists, and no explicit ``splits=`` override was passed.
     - Selects ``eval=full_multimodal`` when ``candidate_mode == "full_multimodal"`` and no
       explicit ``eval=`` preset override was supplied.
     - Rejects contradictory ``candidate_mode="multimodal"`` paired with ``eval=full_multimodal``.
@@ -310,6 +313,7 @@ def build_eval_config_overrides(
       ``--candidate-mode`` is never silently dropped unless ``eval.candidate_mode=`` is explicit.
     """
     extra = list(extra_overrides)
+    keys = {ov.lstrip("+~ ").split("=", 1)[0].strip() for ov in extra}
     eval_presets = [ov.split("=", 1)[1] for ov in extra if ov.startswith("eval=")]
     has_explicit_mode = any(ov.startswith("eval.candidate_mode=") for ov in extra)
     if (
@@ -323,7 +327,15 @@ def build_eval_config_overrides(
         )
         raise EvaluationError(msg)
 
-    resolved: list[str] = [f"dataset={dataset}"]
+    resolved: list[str] = []
+    if "dataset" not in keys:
+        resolved.append(f"dataset={dataset}")
+    if (
+        "splits" not in keys
+        and config_dir is not None
+        and (config_dir / "splits" / f"{dataset}.yaml").is_file()
+    ):
+        resolved.append(f"splits={dataset}")
     inject_full_preset = candidate_mode == "full_multimodal" and not eval_presets
     if inject_full_preset:
         resolved.append("eval=full_multimodal")

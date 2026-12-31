@@ -1,0 +1,41 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature spec-review P1-S15"
+
+--- OUTPUT ---
+Completed `/feature spec-review P1-S15` against live `P1-S06`–`P1-S14 (v0.5)` contracts, `dvc.yaml`, `.gitignore`, `pyproject.toml`, and [coding-standards.md](file:///E:/dev/samav/.specs/coding-standards.md). Both [P1-S15.md](file:///E:/dev/samav/.specs/features/backlog/P1-S15.md) and [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md) remain untouched.
+
+### Outputs Written
+- **Revised Functional Spec (`v0.2`):** [FS-P1-S15.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S15.md)
+- **Spec Review Log (`SPEC-1`–`SPEC-10`):** [P1-S15.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S15.md) — **Final Verdict:** `Paused — human review and approval required`
+
+---
+
+### 1. Item Requiring Human Approval (`decision deferred to human`)
+
+- **`SPEC-1` / `OQ-1` (`high` — [FS-P1-S15.md §1.2](file:///E:/dev/samav/.specs/features/FS/FS-P1-S15.md#L79-L103)): Zero-Shot `DEAP -> DENS` Gate Status Rollup (`transfer_overall_passed`) & `P1-S15` CLI/CI Exit Policy on the Truncated `27`-Subject DENS Cohort**
+  - **Context:** Post-ingestion `P1-S14 (v0.5)` retained `27` DENS subjects / `636` windows (`56.3%` smaller than the original `34`-subject / `1,456`-window plan; `148` pooled `bi_disjoint` test windows across `21` subjects), and Track B applies DEAP **finger optical PPG** `fold_stats` + cardiac weights zero-shot to DENS **chest electrical ECG**. Raw `P1-S15.md` left `transfer_overall_passed` ("Zero-Shot `DEAP -> DENS` Gate status") undefined.
+  - **Option 1A (Recommended):** Consistent with `P1-S13` (`Option 2A`), `samav eval run dens` and `samav eval transfer` exit `0` by default on **4-gate artifact/provenance/zero-leakage integrity** (`report.passed == True`, `--fail-on-gate` default `False`), deferring the combined DEAP + DENS + Identity-Probe `@champion` sign-off to `P1-S17`. In `TransferAuditReport` and Page 13, record three explicit sub-verdicts (`transfer_vs_chance_passed`, `transfer_vs_eeg_only_passed`, `transfer_concordance_passed`) and default `transfer_overall_passed` (`transfer_require_vs_eeg_only: false`, `transfer_require_concordance: false`) to **above-chance cross-dataset transfer** (`ci_low > 0.0` vs. `chance_baseline = 0.50` AUROC across `valence`/`arousal` $\times$ `vk`/`final` $\times$ `3` source protocols = `12/12` slices) while surfacing `PPG -> ECG` modality lift and DENS concordance alongside Native DENS results.
+  - **Option 1B:** Require strict zero-shot `ci_low > 0.0` over *both* `chance_baseline` and `eeg_only_teacher` (`24/24` slices) plus `> +5 pp` DENS concordance (`6/6` slices) and hard `--fail-on-gate` passes on both tracks as a `P1-S15` DoD exit criterion.
+
+---
+
+### 2. Technical & Live-Contract Gaps Closed in `FS-P1-S15.md` (`SPEC-2`–`SPEC-10`)
+
+- **`SPEC-2` (`high` — Pure-NumPy `.safetensors` Inference Preserving `eval/` Zero-`torch` Boundary):** Replaced proposed lazy `torch` imports in `src/samav/eval/transfer.py` (forbidden by [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py#L697-L736)) with a pure-NumPy/stdlib F32 `.safetensors` reader & `TeacherFusionNet` inference helper (`_safetensors_infer.py`) that dispatches exact `math.erf`-GELU for `torch` checkpoints (`< 1e-6` parity) and `tanh`-GELU for `mock` checkpoints.
+- **`SPEC-3` (`high` — Classical Baselines Live Schema, `nk.ecg_process` Keys, DEAP Hash Preservation & CLI Dataset/Splits Auto-Composition):** Aligned FR-1 with live [feature_cache_meta.json](file:///E:/dev/samav/src/samav/features/schemas.py) (`FeatureCacheMetadata`, not `feature_audit.json`), verified `nk.ecg_process` (`"ECG_Rate"`, `"ECG_R_Peaks"` $\rightarrow$ `nk.hrv_time`) on live `data/processed/dens/signals/s01.npz` @ `128 Hz`, emitted 4-column `CARDIAC_FEATURE_COLUMNS` on `0`-EDA datasets (preserving DEAP's 8-column `feature_config_hash` bit-identically), and added automatic `dataset=<dataset>` + `splits=<dataset>` composition to `samav baselines`, `norm`, `teacher`, and `eval` (plus a `0`-EDA fail-fast `TeacherError` on `mode="full_multimodal"`).
+- **`SPEC-4` (`high` — File-Boundary Zero-Leakage Scaling & Dynamic Source Encoder Resolution):** Decoupled Track B from target `data/splits/dens/` and target `fold_stats.parquet` (computing unlabeled `80 s` resting-block EEG centering directly from target `embeddings/dens/`), and auto-resolved active `(modality, encoder_name)` + `encoder_config_hash` parity from `source_teacher_audit.modality_provenance` (handling both `dvc.yaml`'s `luna` default and live on-disk `reve`-trained DEAP Teachers).
+- **`SPEC-5` & `SPEC-6` (`high` — Exact Arrow/Pydantic Contracts & Hydra `EvalConfig` Preset Compatibility):** Locked `TRANSFER_PREDICTIONS_ARROW_SCHEMA` (`10` cols), `TRANSFER_BOOTSTRAP_ARROW_SCHEMA` (`18` cols), `CONCORDANCE_ARROW_SCHEMA` (`17` cols, keeping `audit_is_concordant` quarantined in `eval/concordance.py`), `"chance_baseline"` in `EvalModelName`, and `configs/eval/transfer.yaml` inheriting `/eval/default@_here_` (`308 / 384` flattened MLflow params, excluding `transfer_*` from `compute_eval_config_hash()` so `data/eval/deap/*` caches stay valid).
+- **`SPEC-7` (`high` — Synthetic DENS `n_discordant == 0` CI Crash Fix):** Live testing of [dens_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/dens_synthetic.py#L61-L78) found `0` discordant windows (`100%` concordant), which crashes `compute_concordance_slice()` on `--synthetic` runs; specified deterministic minority-subject quadrant discordance in `dens_synthetic.py`.
+- **`SPEC-8`–`SPEC-10` (`med`/`low` — Sibling Locks, 4-Gate `verify-transfer`, 11 Disjoint DVC Stages & Workbench Page 13):** Specified sibling lockfile `.<source>_to_<target>.transfer.lock`, atomic backup/rollback swap, `.safetensors` binary/traversal guards, 11 disjoint `--skip-cloud --skip-dvc` DVC stages (`features_dens` + `baselines_dens` split, `embed_dens_eeg_{luna,reve}`), `<= 64`-char MLflow metric keys, Page 13 independent track rendering (`transfer_helpers.py`), and `"dens"` selector parity on Pages 4 and 10.
+
+---
+
+### 3. Candidate Enhancements Logged for `Solution Specificaiton.md` (Awaiting Human Approval)
+
+1. **§3.1, §3.2, §7 & §9:** Reconcile DENS cohort counts (`34` subjects / `364` trials / `1,456` windows / `20` stimuli) with `P1-S14 (v0.5)` post-truncation recovery (`27` subjects / `159` trials / `636` windows / `19` stimuli; `4`-fold `Bi-Disjoint` `148` pooled test windows).
+2. **§6.1 & §7 (`R1.3` / `Gate 1`):** Codify the two-track cross-dataset validation protocol (Track A Native DENS + Track B Zero-Shot `DEAP -> DENS` pure-NumPy `.safetensors` transfer with zero target splits/labels read) and the `finger PPG -> chest ECG` cross-sensor caveat.
+3. **§2.2 & §7:** Clarify that `0`-EDA datasets (`cardiac_source="chest_ecg"`) emit the 4-column `CARDIAC_FEATURE_COLUMNS` schema in `classical_features.parquet` while preserving DEAP's 8-column `PERIPHERAL_FEATURE_COLUMNS` and `feature_config_hash`.
+
+SESSION: ddff17ad-9dc8-40bc-967d-3cef1c3e4e8e
+[USAGE] 00_spec_review: in=414657 cache_read=9114233 out=61356 total=476013
+
+STATUS: EXIT 0 (877.7s)

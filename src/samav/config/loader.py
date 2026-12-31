@@ -1,7 +1,7 @@
 """Safe YAML pre-checks and Hydra composition backed by strict Pydantic v2."""
 
 import os
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 
 from hydra import compose, initialize_config_dir
@@ -152,6 +152,22 @@ def load_config(request: ConfigLoadRequest) -> SamavConfig:
         normalized_mapping[key] = value
 
     return validate_config_mapping(normalized_mapping)
+
+
+def compose_dataset_split_overrides(
+    config_dir: Path,
+    dataset: str,
+    extra_overrides: Sequence[str] = (),
+) -> tuple[str, ...]:
+    """Prepend dataset=<name> and splits=<name> when matching configs exist and not overridden."""
+    raw_overrides = tuple(extra_overrides)
+    keys = {item.lstrip("+~ ").split("=", 1)[0].strip() for item in raw_overrides}
+    auto: list[str] = []
+    if "dataset" not in keys and (config_dir / "dataset" / f"{dataset}.yaml").is_file():
+        auto.append(f"dataset={dataset}")
+    if "splits" not in keys and (config_dir / "splits" / f"{dataset}.yaml").is_file():
+        auto.append(f"splits={dataset}")
+    return (*auto, *raw_overrides)
 
 
 def resolve_skip_cloud(cli_flag: bool) -> bool:

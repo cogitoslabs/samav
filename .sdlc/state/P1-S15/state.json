@@ -1,0 +1,58 @@
+{
+  "feature": "P1-S15",
+  "dry_run": false,
+  "log_dir": "E:/dev/samav/.sdlc/logs/P1-S15",
+  "current_step": "06b_verify_build",
+  "status": "running",
+  "visit_counts": {
+    "00_spec_review": 1,
+    "01_load": 1,
+    "02_design": 1,
+    "03_design_review": 1,
+    "04a_design_rework": 1,
+    "04b_design_rework_verify": 1,
+    "05_build": 1,
+    "06a_test": 1,
+    "06c_test_rework": 1,
+    "06d_test_rework_verify": 1
+  },
+  "retry_counts": {
+    "00_spec_review": 0,
+    "01_load": 0,
+    "03_design_review": 1,
+    "04b_design_rework_verify": 0,
+    "05_build": 0,
+    "06a_test": 1,
+    "06d_test_rework_verify": 0
+  },
+  "sessions": {
+    "design": "c8b6afc8-4a5a-45d7-b8a1-4abc20489bd9",
+    "design_review": "56ea2212-0fa7-47b0-8c35-97582be3714e",
+    "build": "1b07b95f-cfb3-438d-8135-e176d27197d9",
+    "test": "c923f055-5102-491d-886b-9150c6854279"
+  },
+  "completed_steps": [
+    "00_spec_review",
+    "01_load",
+    "02_design",
+    "03_design_review",
+    "04a_design_rework",
+    "04b_design_rework_verify",
+    "05_build",
+    "06a_test",
+    "06c_test_rework",
+    "06d_test_rework_verify"
+  ],
+  "git_commits": [],
+  "human_overrides": [],
+  "spec_reviewed": true,
+  "context_ready": true,
+  "design_ready": true,
+  "design_review_ready": false,
+  "design_updated": true,
+  "design_verified": true,
+  "build_ready": true,
+  "tests_done": false,
+  "test_rework_done": true,
+  "test_fix_verified": true
+}

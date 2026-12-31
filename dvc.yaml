@@ -164,3 +164,133 @@ stages:
       - data/raw/dens
     outs:
       - data/processed/dens
+  splits_dens:
+    cmd: uv run samav splits generate dens --skip-cloud --skip-dvc
+    deps:
+      - configs/splits/dens.yaml
+      - src/samav/splits
+      - data/processed/dens/manifest.parquet
+    outs:
+      - data/splits/dens
+  features_dens:
+    cmd: uv run samav baselines run dens --extract-only --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/baselines/classical.yaml
+      - src/samav/features
+      - data/processed/dens/manifest.parquet
+    outs:
+      - data/features/dens
+  baselines_dens:
+    cmd: uv run samav baselines run dens --require-cached-features --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/splits/dens.yaml
+      - configs/baselines/classical.yaml
+      - src/samav/baselines
+      - data/features/dens
+      - data/splits/dens
+    outs:
+      - data/baselines/dens
+  embed_dens_eeg_luna:
+    cmd: uv run samav embed eeg dens --encoder luna --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/embeddings/_eeg_base.yaml
+      - configs/embeddings/eeg_luna.yaml
+      - src/samav/embeddings
+      - data/processed/dens/manifest.parquet
+      - data/processed/dens/signals
+    outs:
+      - data/embeddings/dens/eeg/luna
+  embed_dens_eeg_reve:
+    cmd: uv run samav embed eeg dens --encoder reve --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/embeddings/_eeg_base.yaml
+      - configs/embeddings/eeg_reve.yaml
+      - src/samav/embeddings
+      - data/processed/dens/manifest.parquet
+      - data/processed/dens/signals
+    outs:
+      - data/embeddings/dens/eeg/reve
+  embed_dens_ppg_normwear2:
+    cmd: uv run samav embed ppg dens --encoder normwear2 --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/embeddings/_ppg_base.yaml
+      - configs/embeddings/ppg_normwear2.yaml
+      - src/samav/embeddings
+      - data/processed/dens/manifest.parquet
+      - data/processed/dens/signals
+    outs:
+      - data/embeddings/dens/ppg/normwear2
+  normalize_dens:
+    cmd: uv run samav norm run dens --modality all --eeg-encoder luna --ppg-encoder normwear2 --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/splits/dens.yaml
+      - configs/normalization/default.yaml
+      - src/samav/normalization
+      - data/processed/dens/manifest.parquet
+      - data/embeddings/dens/eeg/luna
+      - data/embeddings/dens/ppg/normwear2
+      - data/splits/dens
+    outs:
+      - data/normalized/dens/eeg/luna
+      - data/normalized/dens/ppg/normwear2
+  train_teacher_dens_multimodal:
+    cmd: uv run samav teacher train dens --mode multimodal --trainer torch --eeg-encoder luna --ppg-encoder normwear2 --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/splits/dens.yaml
+      - configs/teacher/default.yaml
+      - src/samav/teacher
+      - data/processed/dens/manifest.parquet
+      - data/splits/dens
+      - data/normalized/dens/eeg/luna
+      - data/normalized/dens/ppg/normwear2
+      - data/embeddings/dens/ppg/normwear2
+    outs:
+      - data/teacher/dens/multimodal
+  train_teacher_dens_eeg_only:
+    cmd: uv run samav teacher train dens --mode eeg_only --trainer torch --eeg-encoder luna --backend local --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/splits/dens.yaml
+      - configs/teacher/eeg_only.yaml
+      - src/samav/teacher
+      - data/processed/dens/manifest.parquet
+      - data/splits/dens
+      - data/normalized/dens/eeg/luna
+    outs:
+      - data/teacher/dens/eeg_only
+  eval_dens_native:
+    cmd: uv run samav eval run dens --candidate-mode multimodal --skip-cloud --skip-dvc
+    deps:
+      - configs/dataset/dens.yaml
+      - configs/splits/dens.yaml
+      - configs/eval/default.yaml
+      - src/samav/eval
+      - data/processed/dens/manifest.parquet
+      - data/splits/dens
+      - data/baselines/dens
+      - data/teacher/dens/multimodal
+      - data/teacher/dens/eeg_only
+    outs:
+      - data/eval/dens/multimodal
+  eval_transfer_deap_to_dens:
+    cmd: uv run samav eval transfer --source deap --target dens --modes all --expected-trainer torch --skip-cloud --skip-dvc
+    deps:
+      - configs/eval/default.yaml
+      - configs/eval/transfer.yaml
+      - src/samav/eval
+      - data/teacher/deap/multimodal
+      - data/teacher/deap/eeg_only
+      - data/normalized/deap/eeg/luna
+      - data/normalized/deap/ppg/normwear2
+      - data/processed/dens/manifest.parquet
+      - data/embeddings/dens/eeg/luna
+      - data/embeddings/dens/ppg/normwear2
+    outs:
+      - data/eval/transfer/deap_to_dens

@@ -1,21 +1,27 @@
-"""Strictly window-local peripheral (PPG HRV + EDA) feature extraction via NeuroKit2."""
+"""Strictly window-local peripheral (PPG/ECG HRV + optional EDA) extraction via NeuroKit2."""
 
-from typing import Final
+from typing import Final, Literal
 
 import numpy as np
 from numpy.typing import NDArray
 
 from samav.errors import FeatureExtractionError
 
-PERIPHERAL_FEATURE_COLUMNS: Final[tuple[str, ...]] = (
+CARDIAC_FEATURE_COLUMNS: Final[tuple[str, ...]] = (
     "ppg_hr_mean",
     "ppg_rmssd",
     "ppg_sdnn",
     "ppg_pnn50",
+)
+EDA_FEATURE_COLUMNS: Final[tuple[str, ...]] = (
     "eda_scl_mean",
     "eda_scl_std",
     "eda_scr_peaks_n",
     "eda_scr_amplitude_mean",
+)
+PERIPHERAL_FEATURE_COLUMNS: Final[tuple[str, ...]] = (
+    *CARDIAC_FEATURE_COLUMNS,
+    *EDA_FEATURE_COLUMNS,
 )
 
 _NK_RECOVERABLE_ERRORS: Final[tuple[type[BaseException], ...]] = (
@@ -134,12 +140,74 @@ def _extract_eda_features(
         return (float("nan"), float("nan"), float("nan"), float("nan"))
 
 
+def _extract_hrv_time_metrics(
+    peaks: object,
+    sample_rate_hz: int,
+) -> tuple[float, float, float]:
+    """Extract (RMSSD, SDNN, pNN50) from peak indices via NeuroKit2."""
+    import neurokit2 as nk
+
+    if not isinstance(peaks, (list, tuple, np.ndarray)) or len(peaks) < 2:
+        return (float("nan"), float("nan"), float("nan"))
+    hrv_df = nk.hrv_time(peaks, sampling_rate=sample_rate_hz, show=False)
+    rmssd = (
+        float(hrv_df["HRV_RMSSD"].iloc[0])
+        if "HRV_RMSSD" in hrv_df.columns and not hrv_df.empty
+        else float("nan")
+    )
+    sdnn = (
+        float(hrv_df["HRV_SDNN"].iloc[0])
+        if "HRV_SDNN" in hrv_df.columns and not hrv_df.empty
+        else float("nan")
+    )
+    pnn50 = (
+        float(hrv_df["HRV_pNN50"].iloc[0])
+        if "HRV_pNN50" in hrv_df.columns and not hrv_df.empty
+        else float("nan")
+    )
+    return (rmssd, sdnn, pnn50)
+
+
+def _extract_ecg_features(
+    ecg_window: NDArray[np.float64],
+    sample_rate_hz: int,
+) -> tuple[float, float, float, float]:
+    """Extract (HR_Mean, RMSSD, SDNN, pNN50) from a 1D chest ECG window; NaN on failure."""
+    min_samples = max(16, 2 * sample_rate_hz)
+    if ecg_window.ndim != 1 or ecg_window.size < min_samples or not np.all(np.isfinite(ecg_window)):
+        return (float("nan"), float("nan"), float("nan"), float("nan"))
+    if float(np.std(ecg_window)) <= 1e-12:
+        return (float("nan"), float("nan"), float("nan"), float("nan"))
+
+    import neurokit2 as nk
+
+    try:
+        ecg_df, ecg_info = nk.ecg_process(
+            np.ascontiguousarray(ecg_window, dtype=np.float64),
+            sampling_rate=sample_rate_hz,
+        )
+        hr_mean = (
+            _safe_nan_mean(ecg_df["ECG_Rate"].to_numpy(dtype=np.float64))
+            if "ECG_Rate" in ecg_df.columns
+            else float("nan")
+        )
+        peaks = ecg_info.get("ECG_R_Peaks")
+        if peaks is None or len(peaks) < 2:
+            return (hr_mean, float("nan"), float("nan"), float("nan"))
+        rmssd, sdnn, pnn50 = _extract_hrv_time_metrics(peaks, sample_rate_hz)
+        return (hr_mean, rmssd, sdnn, pnn50)
+    except _NK_RECOVERABLE_ERRORS:
+        return (float("nan"), float("nan"), float("nan"), float("nan"))
+
+
 def extract_peripheral_window(
     ppg_window: NDArray[np.float64],
-    eda_window: NDArray[np.float64],
+    eda_window: NDArray[np.float64] | None,
     sample_rate_hz: int,
+    *,
+    cardiac_source: Literal["ppg", "chest_ecg"] = "ppg",
 ) -> tuple[NDArray[np.float64], bool]:
-    """Extract 8 PPG + EDA features for one window, emitting NaN cleanly on noisy windows."""
+    """Extract cardiac (PPG/ECG) + optional EDA features for one window, emitting NaN on failure."""
     try:
         import neurokit2  # noqa: F401
     except ImportError as exc:
@@ -149,9 +217,16 @@ def extract_peripheral_window(
         )
         raise FeatureExtractionError(msg) from exc
 
-    ppg_vals = _extract_ppg_features(ppg_window, sample_rate_hz)
-    eda_vals = _extract_eda_features(eda_window, sample_rate_hz)
-    combined = np.array([*ppg_vals, *eda_vals], dtype=np.float64)
+    if cardiac_source == "chest_ecg":
+        cardiac_vals = _extract_ecg_features(ppg_window, sample_rate_hz)
+    else:
+        cardiac_vals = _extract_ppg_features(ppg_window, sample_rate_hz)
+
+    if eda_window is None:
+        combined = np.array([*cardiac_vals], dtype=np.float64)
+    else:
+        eda_vals = _extract_eda_features(eda_window, sample_rate_hz)
+        combined = np.array([*cardiac_vals, *eda_vals], dtype=np.float64)
     combined[~np.isfinite(combined)] = float("nan")
     had_nan_fallback = bool(np.any(np.isnan(combined)))
     return combined, had_nan_fallback

@@ -38,7 +38,9 @@ from samav.errors import CloudInfraError, DataIngestionError
 OPENNEURO_GRAPHQL_URL: Final[str] = "https://openneuro.org/crn/graphql"
 _STREAM_CHUNK_BYTES: Final[int] = 1024 * 1024
 _MAX_GRAPHQL_RESPONSE_BYTES: Final[int] = 16 * 1024 * 1024
-_SYNTHETIC_SET_FORMAT: Final[str] = "samav_synthetic_fdt_v1"
+_SUPPORTED_SYNTHETIC_SET_FORMATS: Final[frozenset[str]] = frozenset(
+    {"samav_synthetic_fdt_v1", "samav_synthetic_fdt_v2"}
+)
 _FloatT = TypeVar("_FloatT", np.float32, np.float64)
 
 
@@ -438,12 +440,12 @@ def _read_synthetic_set_header(
     try:
         with set_path.open("r", encoding="utf-8", errors="ignore") as handle:
             head = handle.read(8192)
-        if _SYNTHETIC_SET_FORMAT not in head:
+        if not any(fmt in head for fmt in _SUPPORTED_SYNTHETIC_SET_FORMATS):
             return None
         if max_file_bytes is not None and set_path.stat().st_size > max_file_bytes:
             return None
         payload = json.loads(set_path.read_text(encoding="utf-8"))
-        if isinstance(payload, dict) and payload.get("format") == _SYNTHETIC_SET_FORMAT:
+        if isinstance(payload, dict) and payload.get("format") in _SUPPORTED_SYNTHETIC_SET_FORMATS:
             return payload
     except (OSError, json.JSONDecodeError):
         return None

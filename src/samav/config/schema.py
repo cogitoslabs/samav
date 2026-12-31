@@ -69,7 +69,10 @@ EvalModelName = Literal[
     "multimodal_classical",
     "eeg_classical",
     "peripheral_classical",
+    "chance_baseline",
 ]
+TransferMode = Literal["multimodal", "eeg_only"]
+TransferModesChoice = Literal["all", "multimodal", "eeg_only"]
 
 HF_COMMIT_SHA_PATTERN: Final[str] = r"^[0-9a-f]{40}$"
 HF_REPO_ID_PATTERN: Final[str] = r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$"
@@ -1532,6 +1535,27 @@ class EvalConfig(BaseModel):
     max_parquet_bytes: int = Field(ge=1024)
     max_audit_json_bytes: int = Field(ge=1024)
     ui_cache_entries: int = Field(ge=1, le=256)
+    transfer_subdir: str = "eval/transfer"
+    synthetic_transfer_subdir: str = "synthetic/eval/transfer"
+    transfer_modes: Annotated[
+        tuple[TransferMode, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ] = ("multimodal", "eeg_only")
+    transfer_pred_threshold: float = Field(default=0.5, gt=0.0, lt=1.0, allow_inf_nan=False)
+    transfer_require_vs_eeg_only: bool = False
+    transfer_require_concordance: bool = False
+    transfer_target_caveats: Annotated[
+        tuple[str, ...],
+        BeforeValidator(_strict_sequence_to_tuple),
+    ] = (
+        "no_eda_channel",
+        "cardiac_chest_ecg_to_ppg_slot",
+        "upstream_fdt_truncation_recovered_27_of_34_subjects",
+    )
+    transfer_max_checkpoint_bytes: int = Field(default=67_108_864, ge=1024)
+    transfer_max_windows: int = Field(default=100_000, ge=2)
+    transfer_max_subjects: int = Field(default=1_000, ge=2)
+    transfer_max_source_folds: int = Field(default=64, ge=1, le=256)
 
     @property
     def candidate_model_name(self) -> EvalModelName:
@@ -1591,6 +1615,37 @@ class EvalConfig(BaseModel):
         if eval_norm == synth_norm:
             msg = "synthetic_eval_subdir must differ from eval_subdir"
             raise ValueError(msg)
+
+        transfer_norm = _validate_safe_rel_posix_path(
+            self.transfer_subdir,
+            field_name="transfer_subdir",
+        )
+        synth_transfer_norm = _validate_safe_rel_posix_path(
+            self.synthetic_transfer_subdir,
+            field_name="synthetic_transfer_subdir",
+        )
+        if transfer_norm == synth_transfer_norm:
+            msg = "synthetic_transfer_subdir must differ from transfer_subdir"
+            raise ValueError(msg)
+        if not self.transfer_modes:
+            msg = "transfer_modes must be non-empty"
+            raise ValueError(msg)
+        if len(set(self.transfer_modes)) != len(self.transfer_modes):
+            msg = f"transfer_modes must contain unique values, got {self.transfer_modes!r}"
+            raise ValueError(msg)
+        if len(self.transfer_target_caveats) > 16:
+            msg = "transfer_target_caveats must contain at most 16 entries"
+            raise ValueError(msg)
+        if len(set(self.transfer_target_caveats)) != len(self.transfer_target_caveats):
+            msg = "transfer_target_caveats must contain unique entries"
+            raise ValueError(msg)
+        for caveat in self.transfer_target_caveats:
+            if not _SAFE_IDENTIFIER_REGEX.fullmatch(caveat):
+                msg = (
+                    f"Invalid transfer_target_caveats entry {caveat!r}: "
+                    f"must match {SAFE_IDENTIFIER_PATTERN}"
+                )
+                raise ValueError(msg)
         return self
 
 

@@ -1,0 +1,29 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions --output-format stream-json --conversation c8b6afc8-4a5a-45d7-b8a1-4abc20489bd9 -p "/feature design-rework P1-S15"
+
+--- OUTPUT ---
+Design rework completed for **P1-S15** addressing all 14 review comments (`D-1`–`D-14`):
+
+- **Updated Technical Spec:** [TS-P1-S15.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S15.md) (`v1.1`)
+- **Updated Review Log:** [P1-S15.md](file:///E:/dev/samav/.sdlc/design_review/P1-S15.md) (`D-1`–`D-14` set to `acceptance status: accepted`, `action status: open`)
+- **Updated Change Log:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md) (`Design Updated`, `2026-12-31`)
+
+### Summary of Changes
+- **D-1:** Defined `compute_transfer_config_hash()` over all `transfer_*` fields, non-`transfer_*` bootstrap/concordance policy fields, `seed`, `source_dataset`, `target_dataset`, `evaluated_modes`, `trainer`, and `source_folds_by_protocol`, with threshold-change cache-miss & Gate 1 failure tests.
+- **D-2:** Replaced ambiguous rollup wording with one deterministic rule (`primary_candidate_model`, explicit single-mode `54/36` and dual-mode `162/72` expected row counts, `transfer_vs_eeg_only_passed=False` with `0/0` checks in single-mode).
+- **D-3:** Added **TD-8** recording the `dens_synthetic.py` discordance injection (`samav_synthetic_fdt_v2`), cache regeneration path, zero DEAP/real-DENS impact, and real-DENS concordance handling.
+- **D-4:** Recorded live `TeacherFusionNet` (`LayerNorm(eps=1e-5)`, `fusion.{0,1,4,5}`) and `trainer_mock._forward_mock` verification, and added a checked-in `< 8 KB` golden `.safetensors` fixture (`tests/fixtures/teacher_torch_golden.safetensors`) so `exact_erf` `< 1e-6` parity runs unconditionally in CPU-only CI.
+- **D-5:** Added config-driven bounds to `EvalConfig` (`transfer_max_checkpoint_bytes`, `transfer_max_windows`, `transfer_max_subjects`, `transfer_max_source_folds`), documented streaming fold-ensemble memory (`~2.4 MB` at `100k` windows), and verified live flattened `SamavConfig` param count (`301 + 11 = 312 <= 384`).
+- **D-6:** Specified explicit precedence, idempotency, DEAP byte-identity, boundary-clean `Path.is_file()` in `eval/_io.py`, and regression tests for `compose_dataset_split_overrides()`.
+- **D-7:** Clarified DENS canonical `30 s @ 128 Hz` (`3,840`-sample) windows, raised `_extract_ecg_features()` minimum guard to `max(16, 2 * sample_rate_hz)` (`>= 2 s`), documented NaN imputation in `baselines/trainer.py` (never entering P1-S10 FM normalization), and added a build-time ECG NaN-rate verification spike.
+- **D-8:** Listed exact live-verified field names for all 5 `Upstream*` readers, confirmed `fold_calibration_subset` never touches DENS data/labels, and required bidirectional contract-drift assertions.
+- **D-9:** Fixed `chance_baseline` reference contract to `ref_y_prob = np.full(N_win, 0.5, float64)` and `ref_y_pred = np.zeros(N_win, int64)` with exact AUROC (`0.50`), balanced accuracy (`0.50`), and negative-class macro-F1 semantics.
+- **D-10:** Locked single API (`_run_paired_bootstrap_core` + `paired_subject_bootstrap_with_candidate_ci()`), preserving `paired_subject_bootstrap()` P1-S12 bit-identity and sharing the exact code path with Gate 4.
+- **D-11 / D-13:** Enumerated exact DVC `deps`/`outs` for `eval_transfer_deap_to_dens` (disjoint, acyclic), added `--source-data-dir` / `--target-data-dir` for hermetic `--data-dir "${SMOKE_TMP_DIR}"` CI smokes, and cited exact `.github/workflows/ci.yml` job commands (`quality-and-tests` and `dvc-and-compose-lint`).
+- **D-12 / D-14:** Specified Page 13 sibling-lock contention `st.warning` busy state + `AppTest` coverage, and explicit `-o eval=fast_ci` fallback vs. `-o eval=full_multimodal` fail-fast rejection on `0`-EDA targets.
+
+Next step: run `/feature design-rework-verify P1-S15`.
+
+SESSION: c8b6afc8-4a5a-45d7-b8a1-4abc20489bd9
+[USAGE] 04a_design_rework: in=266079 cache_read=3924672 out=50481 total=316560
+
+STATUS: EXIT 0 (196.2s)

@@ -251,12 +251,12 @@ def _compute_bootstrap_metric_scores(
     )
 
 
-def paired_subject_bootstrap(
+def _run_paired_bootstrap_core(
     request: PairedBootstrapRequest,
     *,
     warnings: list[str] | None = None,
-) -> tuple[BootstrapComparisonResult, ...]:
-    """Compute paired subject-level cluster bootstrap CIs for all requested metrics."""
+) -> tuple[tuple[BootstrapComparisonResult, float, float], ...]:
+    """Compute paired bootstrap results along with each candidate's own [ci_low, ci_high]."""
     if not request.metrics:
         msg = "PairedBootstrapRequest.metrics must be non-empty"
         raise EvaluationError(msg)
@@ -298,7 +298,7 @@ def paired_subject_bootstrap(
 
     min_valid_req = math.ceil(request.min_valid_replicate_ratio * request.n_bootstrap)
     alpha_half = 50.0 * (1.0 - request.ci_level)
-    results: list[BootstrapComparisonResult] = []
+    results: list[tuple[BootstrapComparisonResult, float, float]] = []
 
     for metric_idx, metric in enumerate(request.metrics):
         is_gating = (
@@ -330,6 +330,8 @@ def paired_subject_bootstrap(
         deltas = cand_rep - ref_rep
         ci_low = float(np.percentile(deltas, alpha_half, method="linear"))
         ci_high = float(np.percentile(deltas, 100.0 - alpha_half, method="linear"))
+        cand_ci_low = float(np.percentile(cand_rep, alpha_half, method="linear"))
+        cand_ci_high = float(np.percentile(cand_rep, 100.0 - alpha_half, method="linear"))
         p_val = float(np.mean(deltas <= 0.0))
 
         if warnings is not None and (delta_obs < ci_low - 1e-12 or delta_obs > ci_high + 1e-12):
@@ -339,27 +341,44 @@ def paired_subject_bootstrap(
                 f"{request.target}/{metric}"
             )
 
-        results.append(
-            BootstrapComparisonResult(
-                protocol=request.protocol,
-                checkpoint_type=request.checkpoint_type,
-                candidate_model=request.candidate_model,
-                reference_model=request.reference_model,
-                target=request.target,
-                metric=metric,
-                n_subjects=n_subjects,
-                n_windows=n_windows,
-                candidate_score=cand_score,
-                reference_score=ref_score,
-                delta_obs=delta_obs,
-                ci_low=ci_low,
-                ci_high=ci_high,
-                p_value_one_sided=p_val,
-                valid_replicates=valid_replicates,
-                passed=bool(ci_low > 0.0),
-            )
+        res = BootstrapComparisonResult(
+            protocol=request.protocol,
+            checkpoint_type=request.checkpoint_type,
+            candidate_model=request.candidate_model,
+            reference_model=request.reference_model,
+            target=request.target,
+            metric=metric,
+            n_subjects=n_subjects,
+            n_windows=n_windows,
+            candidate_score=cand_score,
+            reference_score=ref_score,
+            delta_obs=delta_obs,
+            ci_low=ci_low,
+            ci_high=ci_high,
+            p_value_one_sided=p_val,
+            valid_replicates=valid_replicates,
+            passed=bool(ci_low > 0.0),
         )
+        results.append((res, cand_ci_low, cand_ci_high))
     return tuple(results)
+
+
+def paired_subject_bootstrap_with_candidate_ci(
+    request: PairedBootstrapRequest,
+    *,
+    warnings: list[str] | None = None,
+) -> tuple[tuple[BootstrapComparisonResult, float, float], ...]:
+    """Compute paired subject-level bootstrap CIs plus candidate [ci_low, ci_high]."""
+    return _run_paired_bootstrap_core(request, warnings=warnings)
+
+
+def paired_subject_bootstrap(
+    request: PairedBootstrapRequest,
+    *,
+    warnings: list[str] | None = None,
+) -> tuple[BootstrapComparisonResult, ...]:
+    """Compute paired subject-level cluster bootstrap CIs for all requested metrics."""
+    return tuple(row for row, _, _ in _run_paired_bootstrap_core(request, warnings=warnings))
 
 
 def _align_slice_pair(

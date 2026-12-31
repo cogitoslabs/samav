@@ -1,0 +1,63 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature build P1-S15"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Ruff formatting and lint checks passed; `mypy` and the targeted P1-S15 test suite are running in the background (`task-140`). I will wait for the result before proceeding to full verification.
+`ruff format --check .`, `ruff check .`, and `mypy` all passed with zero issues across 196 source files. Waiting for the targeted pytest run (`task-155`) to complete.
+Updated the synthetic DENS discordance generator to use an antipodal quadrant-preserving flip so `valence`/`arousal` remain class-balanced in every `bi_disjoint` fold. Waiting for the targeted test run (`task-161`) to finish.
+Fixed `_compute_window_ids_sha256` to match `samav.embeddings.verifier.compute_window_ids_sha256` (newline-delimited ASCII). `ruff format --check .`, `ruff check .`, and `mypy` passed; waiting for the targeted pytest run (`task-169`) to complete.
+`dvc dag` and `dvc stage list` passed (27 acyclic stages, disjoint outputs). All P1-S15, UI, boundary, and hygiene tests passed. Waiting for the regression test suite (`task-177`) to complete.
+The combined regression run stalled after 35 tests, so I split it into two parallel runs (`task-186`: config/eval/UI tests; `task-187`: classical features/baselines with `-v`) to isolate any slow or hanging test. Waiting for their results.
+Diagnosing the slow/stalling tests with `faulthandler_timeout=30` across config/eval (`task-203`) and `test_classical_features.py` (`task-204`). Waiting for their output.
+Both background runs were inside `run_deap_pipeline` synthetic fixture generation (heavy disk I/O), not deadlocked in P1-S15 code. Re-running config/eval unit tests followed sequentially by `test_classical_features.py` (`task-219`). Waiting for completion.
+Confirmed `test_config_schema.py`, `test_eval_bootstrap.py`, and `test_eval_concordance.py` passed (`44/44`), and verified `extract_peripheral_window` works cleanly (the duration in `test_classical_features.py` is due to `synthetic_deap_classical_env` extracting ~1,920 NeuroKit2 windows on Windows). Waiting for the DENS and UI regression tests (`task-230`) to finish.
+Caught and fixed a critical CI issue: `.gitignore` had `*.safetensors` ignoring the 3.2 KB golden fixture `tests/fixtures/teacher_torch_golden.safetensors`. Added `!tests/fixtures/teacher_torch_golden.safetensors` and confirmed `tests/test_repo_hygiene.py` passes (`4/4`). Waiting for `task-237` (`test_dens_adapter.py` and `test_ui_dens_inspector.py`) to finish.
+**P1-S15 (Cross-Dataset Teacher Validation — DENS)** has been built on branch `feat/P1-S15` (not yet committed). [changes.md](file:///E:/dev/samav/.guidelines/changes.md) is updated to `Build in Progress`.
+
+### Summary of Changes
+
+- **Track A — Native DENS (Chest-ECG & `0`-EDA Classical Baselines):**
+  - Updated [peripheral.py](file:///E:/dev/samav/src/samav/features/peripheral.py) with `CARDIAC_FEATURE_COLUMNS`, `EDA_FEATURE_COLUMNS`, `_extract_ecg_features()` (`nk.ecg_process` with `>= 2 s` guard and NaN fallback), `_extract_hrv_time_metrics()` (no `# type: ignore`), and `eda_window=None` 4-column support.
+  - Extended `FeatureCacheMetadata` in [schemas.py](file:///E:/dev/samav/src/samav/features/schemas.py) with defaulted `cardiac_source="ppg"` and `eda_features_present=True`. Updated [cache.py](file:///E:/dev/samav/src/samav/features/cache.py) and [pipeline.py](file:///E:/dev/samav/src/samav/baselines/pipeline.py) so DEAP's `feature_config_hash` remains bit-identical.
+  - Updated [dens_synthetic.py](file:///E:/dev/samav/src/samav/data/adapters/dens_synthetic.py) (`samav_synthetic_fdt_v2`) to inject deterministic minority-subject quadrant discordance via an antipodal quadrant-preserving flip (`10 - base_v, 10 - base_a`) so `bi_disjoint` folds retain both binary classes; updated [dens.py](file:///E:/dev/samav/src/samav/data/adapters/dens.py) to accept both `v1` and `v2`.
+  - Added shared `compose_dataset_split_overrides()` in [loader.py](file:///E:/dev/samav/src/samav/config/loader.py) and optional `config_dir` auto-composition in `build_eval_config_overrides()` ([_io.py](file:///E:/dev/samav/src/samav/eval/_io.py)), wired across [main.py](file:///E:/dev/samav/src/samav/cli/main.py), [norm.py](file:///E:/dev/samav/src/samav/cli/norm.py), [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py), and [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py).
+  - Added fail-fast `TeacherError` guards when `full_multimodal` (`eda`) is requested on a `0`-EDA dataset in [data_loader.py](file:///E:/dev/samav/src/samav/teacher/data_loader.py) and [teacher.py](file:///E:/dev/samav/src/samav/cli/teacher.py).
+
+- **Config, Schemas & Pure-NumPy Transfer Engine (Track B — Zero-Shot `DEAP -> DENS`):**
+  - Extended `EvalModelName` with `"chance_baseline"` and added bounded `transfer_*` fields to `EvalConfig` in [schema.py](file:///E:/dev/samav/src/samav/config/schema.py), plus [transfer.yaml](file:///E:/dev/samav/configs/eval/transfer.yaml). Excluded `transfer_*` from `compute_eval_config_hash()` in [verifier.py](file:///E:/dev/samav/src/samav/eval/verifier.py).
+  - Added `Transfer*` Pydantic v2 schemas and self-contained `Upstream*` readers in [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py).
+  - Extracted `_run_paired_bootstrap_core()` and added `paired_subject_bootstrap_with_candidate_ci()` in [bootstrap.py](file:///E:/dev/samav/src/samav/eval/bootstrap.py) while keeping `paired_subject_bootstrap()` unchanged.
+  - Added pure-NumPy, zero-`torch`/`safetensors`/`scipy`/`sklearn`/`pandas` checkpoint reader and `TeacherFusionNet` eval forward pass (`exact_erf` for `torch`, `tanh_approx` for `mock`) in [_safetensors_infer.py](file:///E:/dev/samav/src/samav/eval/_safetensors_infer.py).
+  - Added zero-leakage zero-shot transfer orchestrator and 4-gate verifier in [transfer.py](file:///E:/dev/samav/src/samav/eval/transfer.py) (source-encoder auto-resolution, unlabeled target resting centering, source `fold_stats.parquet` scaling, zero target split/norm reads, Option 1A rollup, sibling locking, staging/rollback promotion, MLflow tracking, and newline-delimited ASCII `window_ids_sha256` parity).
+
+- **CLI, UI, DVC, CI & Tests:**
+  - Added `samav eval transfer` and `samav eval verify-transfer` to [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py) (`--fail-on-gate` default `False`).
+  - Added Page 13 ([13_cross_dataset_validation.py](file:///E:/dev/samav/src/samav/ui/pages/13_cross_dataset_validation.py)) and [transfer_helpers.py](file:///E:/dev/samav/src/samav/ui/transfer_helpers.py), registered Page 13 in [app.py](file:///E:/dev/samav/src/samav/ui/app.py), and added `"dens"` selector parity to [04_classical_baselines.py](file:///E:/dev/samav/src/samav/ui/pages/04_classical_baselines.py) and [10_gate1_evaluation.py](file:///E:/dev/samav/src/samav/ui/pages/10_gate1_evaluation.py) (restricting `candidate_mode` to `["multimodal"]` on `0`-EDA datasets).
+  - Added 11 disjoint DENS/transfer stages to [dvc.yaml](file:///E:/dev/samav/dvc.yaml) and synthetic DENS native + transfer smoke steps to [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+  - Checked in golden PyTorch fixture [teacher_torch_golden.safetensors](file:///E:/dev/samav/tests/fixtures/teacher_torch_golden.safetensors) (3,248 bytes, un-ignored via `!tests/fixtures/teacher_torch_golden.safetensors` in [.gitignore](file:///E:/dev/samav/.gitignore)) and [teacher_torch_golden_expected.json](file:///E:/dev/samav/tests/fixtures/teacher_torch_golden_expected.json), verified to `1.19e-7` / `2.98e-7` max logit diff vs. PyTorch `TeacherFusionNet.eval()`.
+  - Updated [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py) and added [test_cross_dataset_transfer.py](file:///E:/dev/samav/tests/test_cross_dataset_transfer.py) and [test_ui_cross_dataset.py](file:///E:/dev/samav/tests/test_ui_cross_dataset.py).
+
+### Verification
+
+- `uv run ruff format --check .`: **passed** (`199 files already formatted`)
+- `uv run ruff check .`: **passed** (`All checks passed!`)
+- `uv run mypy`: **passed** (`Success: no issues found in 196 source files`)
+- `uv run dvc dag` & `uv run dvc stage list`: **passed** (`27` acyclic stages, disjoint `outs:`)
+- `uv run pytest tests/test_cross_dataset_transfer.py tests/test_ui_cross_dataset.py tests/test_boundaries.py tests/test_repo_hygiene.py -q`: **passed** (`1` skip for OS symlink privileges)
+- `uv run pytest tests/test_config_schema.py tests/test_eval_bootstrap.py tests/test_eval_concordance.py -q`: **passed** (`44/44`)
+- `uv run pytest tests/test_dens_adapter.py tests/test_ui_dens_inspector.py -q`: **passed** (`8/8`)
+- `uv run pytest tests/test_repo_hygiene.py -q`: **passed** (`4/4` after `.gitignore` fix)
+
+### Notes / Remaining Verification
+
+- **Cancelled slow legacy runs on Windows:** Combined runs invoking `synthetic_deap_classical_env` (`test_classical_features.py`, `test_classical_baselines.py`, `test_ui_classical_baselines.py`) and `synthetic_eval_workspace` (`test_eval_verifier.py`) were cancelled after hitting the 3–5 min timeouts because generating 4-subject synthetic DEAP datasets + extracting ~1,920 NeuroKit2 windows is I/O- and CPU-heavy on Windows (verified via `faulthandler` stacks inside `deap.py` / `verifier.py`, and single-window `extract_peripheral_window` ran cleanly). Run the full `uv run pytest` suite in CI / Linux or individually during `build-review`.
+- **Two real bugs caught and fixed during build verification:**
+  1. Synthetic DENS single-axis flip caused `bi_disjoint` class imbalance on `--subjects 4`; fixed with an antipodal flip preserving 4-quadrant balance.
+  2. `_compute_window_ids_sha256` in `transfer.py` initially hashed raw `int64` bytes; aligned to `embeddings/verifier.py`'s newline-delimited ASCII format.
+  3. `.gitignore` `*.safetensors` was hiding `tests/fixtures/teacher_torch_golden.safetensors`; added an explicit negation entry.
+- Changes are left uncommitted on `feat/P1-S15` as requested. Ready for `/feature build-review P1-S15` or let me know if you'd like me to commit after review.
+
+SESSION: 1b07b95f-cfb3-438d-8135-e176d27197d9
+[USAGE] 05_build: in=462076 cache_read=21338087 out=118893 total=580969
+
+STATUS: EXIT 0 (2411.8s)

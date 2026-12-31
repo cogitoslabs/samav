@@ -9,7 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Final
+from typing import Final, Literal
 
 import numpy as np
 import pyarrow as pa
@@ -24,7 +24,11 @@ from samav.features.eeg_spectral import (
     eeg_spectral_column_names,
     extract_eeg_spectral_window,
 )
-from samav.features.peripheral import PERIPHERAL_FEATURE_COLUMNS, extract_peripheral_window
+from samav.features.peripheral import (
+    CARDIAC_FEATURE_COLUMNS,
+    PERIPHERAL_FEATURE_COLUMNS,
+    extract_peripheral_window,
+)
 from samav.features.schemas import FeatureCacheMetadata
 from samav.utils.locking import pipeline_lock
 from samav.utils.provenance import get_git_sha
@@ -58,9 +62,15 @@ class FeatureCacheBundle:
     warnings: tuple[str, ...] = ()
 
 
-def compute_feature_config_hash(cfg: BaselinesConfig, sample_rate_hz: int) -> str:
+def compute_feature_config_hash(
+    cfg: BaselinesConfig,
+    sample_rate_hz: int,
+    *,
+    cardiac_source: Literal["ppg", "chest_ecg"] = "ppg",
+    eda_features_present: bool = True,
+) -> str:
     """Compute a deterministic SHA-256 hash over feature-extraction-only parameters."""
-    payload = {
+    payload: dict[str, object] = {
         "bandpass_low_hz": cfg.bandpass_low_hz,
         "bandpass_high_hz": cfg.bandpass_high_hz,
         "welch_n_fft": cfg.welch_n_fft,
@@ -73,6 +83,9 @@ def compute_feature_config_hash(cfg: BaselinesConfig, sample_rate_hz: int) -> st
         ],
         "sample_rate_hz": int(sample_rate_hz),
     }
+    if cardiac_source != "ppg" or not eda_features_present:
+        payload["cardiac_source"] = cardiac_source
+        payload["eda_features_present"] = eda_features_present
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -208,6 +221,8 @@ def _try_load_cached_bundle(
     manifest_sha256: str,
     feature_config_hash: str,
     expected_window_ids: NDArray[np.int64],
+    cardiac_source: Literal["ppg", "chest_ecg"] = "ppg",
+    eda_features_present: bool = True,
 ) -> FeatureCacheBundle | None:
     """Validate and load cached classical features if present and aligned; else return None."""
     if not features_dir.exists():
@@ -235,12 +250,17 @@ def _try_load_cached_bundle(
         return None
 
     expected_wids_sha = _compute_window_ids_sha256(expected_window_ids)
+    expected_periph_cols = (
+        PERIPHERAL_FEATURE_COLUMNS if eda_features_present else CARDIAC_FEATURE_COLUMNS
+    )
     if (
         meta.manifest_sha256 != manifest_sha256
         or meta.feature_config_hash != feature_config_hash
         or meta.window_ids_sha256 != expected_wids_sha
         or meta.window_count != int(expected_window_ids.shape[0])
-        or meta.peripheral_feature_columns != PERIPHERAL_FEATURE_COLUMNS
+        or meta.cardiac_source != cardiac_source
+        or meta.eda_features_present != eda_features_present
+        or meta.peripheral_feature_columns != expected_periph_cols
     ):
         return None
 
@@ -342,6 +362,8 @@ def _extract_all_windows(
     sample_rate_hz: int,
     sorted_wids: NDArray[np.int64],
     records: list[tuple[int, int, str, int, int]],
+    cardiac_source: Literal["ppg", "chest_ecg"] = "ppg",
+    eda_features_present: bool = True,
     clock: Callable[[], datetime] | None,
 ) -> FeatureCacheBundle:
     """Stream subject .npz archives one at a time and extract window-local features."""
@@ -349,12 +371,17 @@ def _extract_all_windows(
     for row_idx, (_wid, trial_idx, sig_path, start, end) in enumerate(records):
         by_signal_path[sig_path].append((row_idx, trial_idx, start, end))
 
+    expected_periph_cols = (
+        PERIPHERAL_FEATURE_COLUMNS if eda_features_present else CARDIAC_FEATURE_COLUMNS
+    )
+    expected_eda_count = 1 if eda_features_present else 0
+
     n_windows = len(records)
     eeg_features: NDArray[np.float64] | None = None
     eeg_covariances: NDArray[np.float64] | None = None
     eeg_col_names: tuple[str, ...] | None = None
     n_eeg_channels: int | None = None
-    peripheral_features = np.empty((n_windows, len(PERIPHERAL_FEATURE_COLUMNS)), dtype=np.float64)
+    peripheral_features = np.empty((n_windows, len(expected_periph_cols)), dtype=np.float64)
     nan_window_count = 0
 
     for sig_path in sorted(by_signal_path):
@@ -375,9 +402,10 @@ def _extract_all_windows(
         if not eeg_indices:
             msg = f"Signal archive {sig_path!r} contains no EEG channels"
             raise FeatureExtractionError(msg)
-        if len(ppg_indices) != 1 or len(eda_indices) != 1:
+        if len(ppg_indices) != 1 or len(eda_indices) != expected_eda_count:
             msg = (
-                f"Signal archive {sig_path!r} must contain exactly 1 PPG and 1 EDA channel, "
+                f"Signal archive {sig_path!r} must contain exactly 1 PPG and "
+                f"{expected_eda_count} EDA channel(s), "
                 f"got ppg={len(ppg_indices)}, eda={len(eda_indices)}"
             )
             raise FeatureExtractionError(msg)
@@ -396,7 +424,7 @@ def _extract_all_windows(
             raise FeatureExtractionError(msg)
 
         ppg_idx = ppg_indices[0]
-        eda_idx = eda_indices[0]
+        eda_idx = eda_indices[0] if eda_indices else None
         if eeg_covariances is None:
             msg = "EEG covariance buffer was not initialized"
             raise FeatureExtractionError(msg)
@@ -411,11 +439,20 @@ def _extract_all_windows(
 
             win_eeg = np.asarray(signals[trial_idx, eeg_indices, start:end], dtype=np.float64)
             win_ppg = np.asarray(signals[trial_idx, ppg_idx, start:end], dtype=np.float64)
-            win_eda = np.asarray(signals[trial_idx, eda_idx, start:end], dtype=np.float64)
+            win_eda = (
+                np.asarray(signals[trial_idx, eda_idx, start:end], dtype=np.float64)
+                if eda_idx is not None
+                else None
+            )
 
             filtered_eeg, spec_vec = extract_eeg_spectral_window(win_eeg, sample_rate_hz, cfg)
             cov_mat = extract_eeg_covariance_window(filtered_eeg, cfg)
-            periph_vec, had_nan = extract_peripheral_window(win_ppg, win_eda, sample_rate_hz)
+            periph_vec, had_nan = extract_peripheral_window(
+                win_ppg,
+                win_eda,
+                sample_rate_hz,
+                cardiac_source=cardiac_source,
+            )
 
             eeg_features[row_idx, :] = spec_vec
             eeg_covariances[row_idx, :, :] = cov_mat
@@ -445,8 +482,10 @@ def _extract_all_windows(
         window_count=n_windows,
         eeg_channel_count=n_eeg_channels,
         eeg_feature_columns=eeg_col_names,
-        peripheral_feature_columns=PERIPHERAL_FEATURE_COLUMNS,
+        peripheral_feature_columns=expected_periph_cols,
         peripheral_nan_window_count=nan_window_count,
+        cardiac_source=cardiac_source,
+        eda_features_present=eda_features_present,
     )
     return FeatureCacheBundle(
         metadata=metadata,
@@ -465,6 +504,8 @@ def extract_or_load_classical_features(
     *,
     dataset: str,
     is_synthetic: bool,
+    cardiac_source: Literal["ppg", "chest_ecg"] = "ppg",
+    eda_features_present: bool = True,
     force_extract: bool = False,
     require_cache: bool = False,
     max_manifest_bytes: int = 134_217_728,
@@ -483,7 +524,12 @@ def extract_or_load_classical_features(
         cfg,
         max_manifest_bytes=max_manifest_bytes,
     )
-    feature_config_hash = compute_feature_config_hash(cfg, sample_rate_hz)
+    feature_config_hash = compute_feature_config_hash(
+        cfg,
+        sample_rate_hz,
+        cardiac_source=cardiac_source,
+        eda_features_present=eda_features_present,
+    )
 
     if not force_extract:
         cached = _try_load_cached_bundle(
@@ -492,6 +538,8 @@ def extract_or_load_classical_features(
             manifest_sha256=manifest_sha256,
             feature_config_hash=feature_config_hash,
             expected_window_ids=sorted_wids,
+            cardiac_source=cardiac_source,
+            eda_features_present=eda_features_present,
         )
         if cached is not None:
             return cached
@@ -518,6 +566,8 @@ def extract_or_load_classical_features(
                 manifest_sha256=manifest_sha256,
                 feature_config_hash=feature_config_hash,
                 expected_window_ids=sorted_wids,
+                cardiac_source=cardiac_source,
+                eda_features_present=eda_features_present,
             )
             if cached_under_lock is not None:
                 return FeatureCacheBundle(
@@ -540,6 +590,8 @@ def extract_or_load_classical_features(
             sample_rate_hz=sample_rate_hz,
             sorted_wids=sorted_wids,
             records=records,
+            cardiac_source=cardiac_source,
+            eda_features_present=eda_features_present,
             clock=clock,
         )
         _atomic_write_cache(

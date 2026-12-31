@@ -66,11 +66,16 @@ for key, default in (
 
 with st.sidebar:
     st.header("Gate 1 eval controls")
-    dataset: str = st.selectbox("Dataset", options=["deap"], key="eval_dataset")
+    dataset: str = st.selectbox("Dataset", options=["deap", "dens"], key="eval_dataset")
     synthetic: bool = st.toggle("Synthetic mode", key="eval_synthetic")
+    allowed_modes: list[EvalCandidateMode] = (
+        ["multimodal"] if dataset == "dens" else ["multimodal", "full_multimodal"]
+    )
+    if st.session_state.get("eval_candidate_mode") not in allowed_modes:
+        st.session_state["eval_candidate_mode"] = "multimodal"
     candidate_mode: EvalCandidateMode = st.selectbox(
         "Candidate teacher mode",
-        options=["multimodal", "full_multimodal"],
+        options=allowed_modes,
         key="eval_candidate_mode",
     )
 
@@ -106,6 +111,7 @@ overrides = build_eval_config_overrides(
     dataset=dataset,
     candidate_mode=candidate_mode,
     extra_overrides=(f"eval.n_bootstrap={n_bootstrap}",),
+    config_dir=config_dir,
 )
 
 cfg = load_config(ConfigLoadRequest(config_dir=config_dir, overrides=overrides))

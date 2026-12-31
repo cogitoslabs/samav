@@ -166,6 +166,19 @@ jobs:
             echo "ERROR: expected samav embed eda dens to fail fast on 0-EDA dataset"
             exit 1
           fi
+          uv run samav baselines run dens --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav baselines verify dens --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc
+          uv run samav teacher train dens --mode all --trainer mock --eeg-encoder mock --ppg-encoder mock --synthetic --backend local --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc
+          uv run samav teacher verify dens --mode all --eeg-encoder mock --ppg-encoder mock --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc
+          if uv run samav teacher train dens --mode full_multimodal --trainer mock --eeg-encoder mock --ppg-encoder mock --eda-encoder mock --synthetic --backend local --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc; then
+            echo "ERROR: expected samav teacher train dens --mode full_multimodal to fail fast on 0-EDA dataset"
+            exit 1
+          fi
+          uv run samav eval run dens --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-cloud --skip-dvc -o eval=fast_ci
+          uv run samav eval verify dens --synthetic --data-dir "${SMOKE_TMP_DIR}" --skip-dvc -o eval=fast_ci
+          uv run samav eval transfer --source deap --target dens --modes all --expected-trainer mock --synthetic --source-data-dir data --target-data-dir "${SMOKE_TMP_DIR}" --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" --dry-run --skip-cloud --skip-dvc -o eval.n_bootstrap=200
+          uv run samav eval transfer --source deap --target dens --modes all --expected-trainer mock --synthetic --source-data-dir data --target-data-dir "${SMOKE_TMP_DIR}" --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" --skip-cloud --skip-dvc -o eval.n_bootstrap=200
+          uv run samav eval verify-transfer --source deap --target dens --modes all --synthetic --source-data-dir data --target-data-dir "${SMOKE_TMP_DIR}" --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" --skip-dvc -o eval.n_bootstrap=200
 
   terraform-validate:
     runs-on: ubuntu-latest

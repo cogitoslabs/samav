@@ -403,6 +403,15 @@ def resolve_teacher_context(
         msg = "SamavConfig.teacher is required for teacher training"
         raise TeacherError(msg)
 
+    if "eda" in config.teacher.modalities and not any(
+        ch.modality == "eda" for ch in config.dataset.channels
+    ):
+        msg = (
+            f"Teacher mode {config.teacher.mode!r} requires modality 'eda', "
+            f"but dataset {config.dataset.name!r} has 0 EDA channels."
+        )
+        raise TeacherError(msg)
+
     encoders_by_mod = resolve_encoders_for_mode(
         config.teacher,
         eeg_encoder=eeg_encoder,
