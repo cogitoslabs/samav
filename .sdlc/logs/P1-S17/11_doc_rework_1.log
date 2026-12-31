@@ -1,0 +1,20 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json --conversation 7c56e624-3228-4d5e-991d-5537ee8f0690 -p "/feature doc-rework P1-S17"
+
+--- OUTPUT ---
+Resolved all 8 open review rows (`DOC-1`–`DOC-8`) in [Doc-P1-S17.md](file:///E:/dev/samav/docs/Doc-P1-S17.md) and updated [P1-S17.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S17.md) (`acceptance status: accepted`, `action status: open` retained for verification):
+
+- **DOC-1:** Updated Workflow 2 prerequisites to cite `.github/workflows/ci.yml` lines `57–191` and noted that `Doc-P1-S16.md` Workflow 2 writes DENS artifacts under `data/synthetic/` (requires `--dens-data-dir data` plus synthetic `samav eval transfer`).
+- **DOC-2:** Referenced `configs/tracking/mlflow.yaml`, added all 5 interpolated env vars (`SAMAV_ENV`, `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_MLFLOW_EXPERIMENT`, `SAMAV_MODEL_ALIAS`, `SAMAV_MLFLOW_TIMEOUT_SEC`) with Gate 1 override/forwarding notes, and scoped `SAMAV_SKIP_CLOUD` to app runtime containers (not the Postgres/MLflow Compose stack).
+- **DOC-3:** Fixed `gate1_max_referenced_checkpoints` to note DEAP default `2 × (5 + 5 + 5) = 30` (`configs/splits/default.yaml`), live workspace DEAP `2 × (4 + 4 + 4) = 24`, and that `5 + 5 + 4` belongs to DENS (`configs/splits/dens.yaml`).
+- **DOC-4:** Added a **Documentation** row containing `docs/Doc-P1-S17.md` in the changed-files list.
+- **DOC-5:** Fixed lock defaults in Troubleshooting (`configs/normalization/default.yaml`: `30 s` / `3600 s`; `splits` fallback `10 s` / `3600 s`; bare fallback `30 s` / `600 s`).
+- **DOC-6:** Clarified that `pytest.skip(...)` applies to earlier repo symlink tests, whereas P1-S17's `test_symlink_registry_dir_rejected` mocks `Path.is_symlink` and runs on all OSes.
+- **DOC-7:** Corrected the quoted error string to `deap/full_multimodal eval integrity check failed (passed=False): ...`.
+- **DOC-8:** Clarified failing-gate local `diagnostic_only` write before exit `1` on `--freeze`, added `--expected-trainer torch` to Workflow 1 `--dry-run` commands, and noted `ov.lstrip("+~ ").startswith("eval=")` matching (no whitespace around `=`).
+
+No tests were run for this documentation-only rework. Not committed—let me know if you'd like to run `/feature doc-rework-verify P1-S17`.
+
+SESSION: 7c56e624-3228-4d5e-991d-5537ee8f0690
+[USAGE] 11_doc_rework: in=175771 cache_read=2478586 out=24530 total=200301
+
+STATUS: EXIT 0 (44.3s)

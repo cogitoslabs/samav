@@ -29,7 +29,7 @@ When Gate 1 passes on real data with `--freeze` and remote tracking enabled (no 
 | Run Mode | `data/` Root Default | Bundle `status` Allowed | MLflow Behavior | Default Exit Gate |
 | :--- | :--- | :--- | :--- | :--- |
 | **Check only (no `--freeze`)** | `data/registry/teacher_champion/` | `"champion"` if real + passing; else `"diagnostic_only"` | Non-fatal tracking run (`samav-eval`, **no** Model Registry version/alias) unless `--skip-cloud` | `0` when 4-gate integrity passes (`--fail-on-gate` exits `1` if `gate1_overall_passed == False`) |
-| **Live Freeze (`--freeze`)** | `data/registry/teacher_champion/` | `"champion"` required unless `--allow-diagnostic-freeze` | Registers `samav-teacher-deap` and binds `@champion` (fails `exit 1` on tracking error); skipped with warning if `--skip-cloud` | `0` only if integrity **and** `gate1_overall_passed` pass (`1` otherwise, unless `--allow-diagnostic-freeze`) |
+| **Live Freeze (`--freeze`)** | `data/registry/teacher_champion/` | `"champion"` for `@champion` promotion (on a failing real gate, Phase 1 still writes a local `status="diagnostic_only"` bundle before exiting `1` unless `--allow-diagnostic-freeze`) | Registers `samav-teacher-deap` and binds `@champion` (fails `exit 1` on tracking error); skipped with warning if `--skip-cloud` | `0` only if integrity **and** `gate1_overall_passed` pass (`1` otherwise, unless `--allow-diagnostic-freeze`) |
 | **Synthetic CI (`--synthetic`)** | `data/synthetic/registry/teacher_champion/` | Always `"diagnostic_only"` | `@champion` hard-blocked; optional non-fatal tracking skipped via `--skip-cloud` | `0` when 4-gate integrity passes (`--fail-on-gate` exits `1` if `gate1_overall_passed == False`) |
 | **DVC Stage (`gate1_freeze`)** | `data/registry/teacher_champion/` | Same as Check only | Always runs `--skip-cloud --skip-dvc` | Same as Check only |
 
@@ -43,7 +43,7 @@ When Gate 1 passes on real data with `--freeze` and remote tracking enabled (no 
 | :--- | :--- | :--- |
 | **Upstream Phase 1 artifacts** | P1-S17 is a read-only aggregator consuming verified outputs from `P1-S11`–`P1-S16` (DEAP eval, DEAP Teacher audits/checkpoints, DENS native eval, `DEAP -> DENS` transfer, and DEAP/DENS identity probes). | Run the upstream stages locally or via `dvc repro` (see [Doc-P1-S15.md](Doc-P1-S15.md) and [Doc-P1-S16.md](Doc-P1-S16.md)), or run the synthetic smoke prerequisites in `.github/workflows/ci.yml`. |
 | **AWS credentials / SSO session** *(real MLflow promotion only)* | User-specific IAM identity; only needed when logging or promoting `@champion` to a remote MLflow server. | Authenticate via `aws sso login` (or IAM env vars) before omitting `--skip-cloud`. Use `--skip-cloud` or `SAMAV_SKIP_CLOUD=1` for offline runs. |
-| **MLflow tracking URI / server** *(real MLflow promotion only)* | Environment-specific remote endpoint or local SQLite URI. | Configured via Hydra `tracking.*` config (`configs/tracking/`) or CLI override `-o tracking.tracking_uri=...`. |
+| **MLflow tracking URI / server** *(real MLflow promotion only)* | Environment-specific remote endpoint or local SQLite URI. | Configured via Hydra `tracking.*` config (`configs/tracking/mlflow.yaml`, env vars below) or CLI override `-o tracking.tracking_uri=...`. |
 | **Offline policy** (`SAMAV_SKIP_CLOUD`) | Operator choice to disable all remote MLflow calls globally without passing `--skip-cloud` per command. | Export `SAMAV_SKIP_CLOUD=1` in your shell, or pass `--skip-cloud`. |
 
 ### OS & Shell Prerequisites
@@ -63,7 +63,7 @@ When Gate 1 passes on real data with `--freeze` and remote tracking enabled (no 
 
 - **Do not share `.venv/` or `.terraform/` across Windows and WSL2/Linux** — keep separate environments per OS.
 - **PowerShell 5.1 note:** Do not use `&&` or `||`. In interactive shells, run commands one per line without appending `exit $LASTEXITCODE` (which closes your terminal tab on failure). Only check `if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }` inside standalone `.ps1` scripts.
-- **Windows symlink note:** Real OS symlink rejection tests call `pytest.skip(...)` cleanly on unprivileged Windows hosts; runtime symlink guards remain enforced on every read, lock, and write path.
+- **Windows symlink note:** Earlier repository suites (`test_cross_dataset_transfer.py`, `test_eval_verifier.py`, etc.) call `pytest.skip(...)` cleanly for real OS symlink tests on unprivileged Windows hosts, whereas P1-S17's `tests/test_gate1_freeze.py::test_symlink_registry_dir_rejected` mocks `Path.is_symlink` and runs deterministically on all OSes without skipping. Runtime symlink guards remain enforced on every read, lock, and write path.
 
 ### Workflow 1: Pre-Flight Dry-Run, Real Gate 1 Freeze & MLflow `@champion` Promotion
 
@@ -71,8 +71,8 @@ Always start with `--dry-run` (validates upstream audits, trainer parity, lineag
 
 ```powershell
 # PowerShell 5.1 (interactive: one command per line)
-uv run samav eval gate1 --candidate-mode auto --dry-run
-uv run samav eval gate1 --candidate-mode auto --dry-run --format json
+uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --dry-run
+uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --dry-run --format json
 
 # Evaluate, freeze locally, and promote @champion in MLflow (requires passing Gate 1 + reachable MLflow)
 uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --freeze --fail-on-gate
@@ -83,8 +83,8 @@ uv run samav eval verify-gate1 --expected-trainer torch --format text
 
 ```bash
 # bash (Linux / macOS / WSL2)
-uv run samav eval gate1 --candidate-mode auto --dry-run && \
-uv run samav eval gate1 --candidate-mode auto --dry-run --format json && \
+uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --dry-run && \
+uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --dry-run --format json && \
 uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --freeze --fail-on-gate && \
 uv run samav eval verify-gate1 --expected-trainer torch --format text
 ```
@@ -103,7 +103,7 @@ uv run samav eval gate1 --candidate-mode auto --expected-trainer torch --freeze 
 
 ### Workflow 2: Offline Synthetic Multi-Root Smoke (Zero GPU / AWS / MLflow)
 
-Matches `.github/workflows/ci.yml`, where synthetic DEAP artifacts reside under `data/synthetic/` and synthetic DENS, `deap_to_dens` transfer, and DENS identity-probe artifacts live under a separate temp directory (`SMOKE_TMP_DIR`). Generate the upstream synthetic artifacts first (see `.github/workflows/ci.yml` lines 110–195 or [Doc-P1-S16.md](Doc-P1-S16.md#workflow-2-offline-synthetic-smoke-zero-gpu--aws--mlflow)).
+Matches `.github/workflows/ci.yml`, where synthetic DEAP artifacts reside under `data/synthetic/` and synthetic DENS, `deap_to_dens` transfer, and DENS identity-probe artifacts live under a separate temp directory (`SMOKE_TMP_DIR`). Generate the full synthetic upstream prerequisite chain first (see `.github/workflows/ci.yml` lines 57–191 for both DEAP and DENS steps; note that [Doc-P1-S16.md](Doc-P1-S16.md#workflow-2-offline-synthetic-smoke-zero-gpu--aws--mlflow) writes synthetic DENS artifacts under `data/synthetic/` rather than `$SMOKE_TMP_DIR` and omits `deap_to_dens` transfer, so using it requires passing `--dens-data-dir data` and running synthetic `samav eval transfer` first).
 
 ```powershell
 # PowerShell 5.1
@@ -224,7 +224,7 @@ uv run samav eval gate1 --candidate-mode auto --dry-run -o eval.gate1_require_de
 | `Refusing @champion promotion when Gate 1 has not passed` or `mlflow_alias='champion' is forbidden unless status == 'champion'` | One or more required checks or lineage parity checks failed. | Inspect the **Gate 1 Checklist** and `lineage_errors`; resolve failing upstream audits before retrying `--freeze`. |
 | `Missing required DEAP multimodal eval directory: ...` / `Missing required DENS native eval audit: ...` / `Missing required DEAP -> DENS transfer audit: ...` | Upstream P1-S12/S13/S15/S16 audit has not been run yet (or wrong root passed). | Run the missing upstream stage (or pass `--deap-data-dir`, `--dens-data-dir`, `--transfer-dir`). On Page 15, check the **Upstream Phase 1 audit readiness** table. |
 | `No DEAP candidate eval artifacts found (neither multimodal nor full_multimodal)` | Neither DEAP eval directory exists under `<deap_data_dir>/[synthetic/]eval/deap/`. | Run `samav eval run deap` first (or verify `--deap-data-dir` and `--synthetic`). |
-| `deap/full_multimodal eval integrity failed (passed=False): ...` (even under `--candidate-mode auto`) | `full_multimodal` exists on disk but failed integrity or was tampered with; `"auto"` never silently falls back past a corrupt directory. | Re-run `samav eval run deap --candidate-mode full_multimodal` (or remove the stale corrupt directory only after confirming it is obsolete). |
+| `deap/full_multimodal eval integrity check failed (passed=False): ...` (even under `--candidate-mode auto`) | `full_multimodal` exists on disk but failed integrity or was tampered with; `"auto"` never silently falls back past a corrupt directory. | Re-run `samav eval run deap --candidate-mode full_multimodal` (or remove the stale corrupt directory only after confirming it is obsolete). |
 | `Trainer mismatch for deap/<mode>: expected 'torch', got 'mock'` | `--expected-trainer` does not match upstream `teacher_audit.json`. | Use `--expected-trainer mock` for synthetic/mock runs, or retrain real teachers with `--trainer torch`. |
 | `<N> lineage mismatch(es): ...` (`lineage_parity_passed=False`) | Drifted `manifest_sha256`, `split_sha256_by_protocol`, `teacher_audit.json` SHA-256, `oof_sha256`, `latents_sha256`, `trainer`, or DENS `embedding_audit_sha256` across stories. | Re-run downstream audits that point at older upstream artifacts so all audits share one consistent DAG (note `lineage_errors` is capped at 64 entries with `"... (+N more lineage errors)"`). |
 | `Frozen artifact SHA-256 mismatch for <label> (...): expected ..., got ...` | Referenced Parquet, audit JSON, or `.safetensors` file changed or was truncated after Teacher training. | Restore the original artifact via `dvc checkout` / `dvc pull`, or retrain and re-run upstream audits cleanly. |
@@ -233,7 +233,7 @@ uv run samav eval gate1 --candidate-mode auto --dry-run -o eval.gate1_require_de
 | `Gate 1 unexpected orphan files in registry_dir: [...]` | Extra file placed inside `data/[synthetic/]registry/teacher_champion/`. | Remove unexpected files (only `champion_manifest.json` and `gate1_report.json` are allowed) and re-run `verify-gate1`. |
 | `Refusing symlink directory for ...` / `Refusing symlink for ...` | Symlink detected in `registry_dir`, its parent, or any upstream input path. | Replace symlink with a real directory/file under the trusted data root. |
 | `MLflow tracking skipped/failed (non-fatal): ...` | `freeze=False` run could not reach MLflow; local bundle was still written and verified. | Expected when offline without `--skip-cloud`. Start/reach MLflow or pass `--skip-cloud` to silence the warning. |
-| Quiet waiting on lock / `Removed stale Gate 1 crash-residue entry: .tmp_gate1_*` | Another Gate 1 process holds sibling lock `.<registry_dir_name>.gate1.lock`, or a prior crash left a `.tmp_gate1_*` / `.bak_gate1_*` dir. | Wait for the active process to finish (default lock timeout `30 s`, stale TTL `600 s`). Stale crash residue older than TTL is swept automatically on next lock acquisition. |
+| Quiet waiting on lock / `Removed stale Gate 1 crash-residue entry: .tmp_gate1_*` | Another Gate 1 process holds sibling lock `.<registry_dir_name>.gate1.lock`, or a prior crash left a `.tmp_gate1_*` / `.bak_gate1_*` dir. | Wait for the active process to finish (defaults from `configs/normalization/default.yaml`: lock timeout `30 s`, stale TTL `3600 s`; falls back to `configs/splits/default.yaml` `10 s` / `3600 s`, or `30 s` / `600 s` only if both sections are `None`). Stale crash residue older than TTL is swept automatically on next lock acquisition. |
 
 ---
 
@@ -256,7 +256,7 @@ Inherits `/eval/default@_here_` (`mlflow_experiment_name: samav-eval`, `primary_
 | `gate1_require_identity_probe` | `true` | Required checks (`deap_identity_probe`, `dens_identity_probe`) |
 | `gate1_mlflow_model_name` | `samav-teacher-deap` | Matches `SAFE_IDENTIFIER_PATTERN` |
 | `gate1_max_manifest_json_bytes` | `1048576` (1 MiB) | `1024..16777216` |
-| `gate1_max_referenced_checkpoints` | `128` | `1..512` (covers `2 × (5 + 5 + 4) = 28` DEAP fold checkpoints) |
+| `gate1_max_referenced_checkpoints` | `128` | `1..512` (covers DEAP default `2 × (5 + 5 + 5) = 30` fold checkpoints per `configs/splits/default.yaml` and live workspace DEAP `2 × (4 + 4 + 4) = 24`; note `5 + 5 + 4` belongs to DENS `configs/splits/dens.yaml`) |
 
 ### Persisted Paths & Canonical Check Order
 
@@ -272,12 +272,17 @@ Inherits `/eval/default@_here_` (`mlflow_experiment_name: samav-eval`, `primary_
 
 | Variable | Scope | Effect |
 | :--- | :--- | :--- |
-| `SAMAV_SKIP_CLOUD` | Local CLI, UI, CI, container | Truthy values (`1`, `true`, `yes`) force offline mode (`resolve_skip_cloud()`), disable Page 15 cloud/promotion checkboxes, and make `register_champion_teacher()` refuse `@champion` promotion. |
+| `SAMAV_SKIP_CLOUD` | Local CLI, UI, CI, app runtime containers *(not the `infra/control-plane/docker-compose.yml` Postgres/MLflow server stack)* | Truthy values (`1`, `true`, `yes`) force offline mode (`resolve_skip_cloud()`), disable Page 15 cloud/promotion checkboxes, and make `register_champion_teacher()` refuse `@champion` promotion. |
+| `SAMAV_ENV` | Local CLI, UI, CI, app runtime containers (`configs/tracking/mlflow.yaml`) | Environment tag (default `dev`). |
+| `SAMAV_MLFLOW_TRACKING_URI` | Local CLI, UI, CI, app runtime containers (`configs/tracking/mlflow.yaml`) | MLflow tracking server URI (default `http://127.0.0.1:5000`). |
+| `SAMAV_MLFLOW_EXPERIMENT` | Local CLI, UI, CI, app runtime containers (`configs/tracking/mlflow.yaml`) | Base experiment name (default `samav-phase1`); overridden to `eval.mlflow_experiment_name` (`samav-eval`) by `_tracking_override_for_eval()` in `src/samav/eval/gate1.py`. |
+| `SAMAV_MODEL_ALIAS` | Local CLI, UI, CI, app runtime containers (`configs/tracking/mlflow.yaml`) | Default tracking alias (default `candidate`); **unused** by Gate 1 promotion, which hardcodes `"champion"` in `register_champion_teacher()`. |
+| `SAMAV_MLFLOW_TIMEOUT_SEC` | Local CLI, UI, CI, app runtime containers (`configs/tracking/mlflow.yaml`) | MLflow HTTP timeout in seconds (default `30`), forwarded to `MLFLOW_HTTP_REQUEST_TIMEOUT` via `_scoped_http_timeout()`. |
 | `MLFLOW_HTTP_REQUEST_TIMEOUT` | Managed internally by `_mlflow_adapter.py` | Temporarily set under a thread lock inside `_scoped_http_timeout()` during MLflow SDK calls and restored on exit. Not expected to be set manually. |
 
 ### CLI Flags & Exit Codes
 
-Both subcommands auto-compose `eval=gate1` unless `-o eval=...` is passed.
+Both subcommands auto-compose `eval=gate1` unless `-o eval=...` is passed (`_load_gate1_config()` matches `ov.lstrip("+~ ").startswith("eval=")` in `src/samav/cli/eval.py` — no whitespace around `=`).
 
 **`samav eval gate1`:**
 - `--candidate-mode <auto|multimodal|full_multimodal>`
@@ -308,6 +313,7 @@ Both subcommands auto-compose `eval=gate1` unless `-o eval=...` is passed.
 | **MLflow Tracking** | `src/samav/tracking/_mlflow_adapter.py`, `src/samav/tracking/mlflow_client.py`, `src/samav/tracking/__init__.py` | Race-safe `register_run_model_version()`, guarded `register_champion_teacher()`, `ChampionRegistrationResult` |
 | **CLI & UI** | `src/samav/cli/eval.py`, `src/samav/ui/app.py`, `src/samav/ui/gate1_helpers.py`, `src/samav/ui/pages/15_gate1_freeze.py` | `samav eval gate1` / `verify-gate1`, Page 15 directory entry, pure `StatToken` helpers, Workbench Page 15 |
 | **Tests** | `tests/test_gate1_freeze.py`, `tests/test_ui_gate1_freeze.py`, `tests/test_boundaries.py`, `tests/test_repo_hygiene.py`, plus `tests/test_classical_baselines.py`, `tests/test_compute_smoke_local.py`, `tests/test_cross_dataset_transfer.py`, `tests/test_deap_canonical.py`, `tests/test_dens_ingest.py`, `tests/test_eeg_embeddings.py`, `tests/test_eval_verifier.py`, `tests/test_identity_probe.py`, `tests/test_mlflow_client.py`, `tests/test_normalization.py`, `tests/test_ppg_embeddings.py`, `tests/test_splits_generator.py`, `tests/test_track_ab_audit.py` | Unit, lineage/tamper, SQLite MLflow `@champion`, CLI, `AppTest` UI, boundary/subprocess isolation, hygiene, and shared test updates |
+| **Documentation** | `docs/Doc-P1-S17.md` | Task-first user and operator documentation for P1-S17 |
 | **Specs & Records** | `.guidelines/changes.md`, `.specs/current-feature.md`, `.specs/features/backlog/P1-S17.md`, `.specs/features/FS/FS-P1-S17.md`, `.specs/features/TS/TS-P1-S17.md`, `.sdlc/spec_review/P1-S17.md`, `.sdlc/design_review/P1-S17.md`, `.sdlc/build_review/P1-S17.md`, `.sdlc/test_results/P1-S17.md`, `.sdlc/state/P1-S17/state.json`, `.sdlc/logs/P1-S17/*` | Lifecycle specs, reviews, test results, and run logs |
 
 **Test results:** See [../.sdlc/test_results/P1-S17.md](../.sdlc/test_results/P1-S17.md) (456 passed, 10 skipped, 0 failed in latest retest log; `ruff check .` and `mypy` clean across 211 source files; prior `dvc dag` / `ruff format --check .` clean).
