@@ -1,0 +1,54 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature spec-review P1-S17"
+
+--- OUTPUT ---
+Completed the critical specification review for **`P1-S17` (Automated Gate 1 Check & `@champion` Teacher Freeze)** against the live codebase, installed `mlflow 3.18.1` Model Registry API, `dvc.yaml`, `.gitignore`, `.github/workflows/ci.yml`, and on-disk `data/` audit artifacts.
+
+- **Original backlog spec (unchanged):** [P1-S17.md](file:///E:/dev/samav/.specs/features/backlog/P1-S17.md)
+- **Revised functional spec (`v0.2`):** [FS-P1-S17.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S17.md)
+- **Spec review log:** [P1-S17.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S17.md)
+- **Final Verdict:** **`Paused — human review and approval required`** (`2` contentions marked `decision deferred to human`; `9` technical/contract/hygiene gaps closed as `spec revised`).
+
+---
+
+### 1. Pipeline Paused — Decisions Deferred to Human (`OQ-1` & `OQ-2`)
+
+Inspection of live `data/eval/**` and `data/teacher/**` artifacts revealed two unconfirmed scientific/product decisions documented in [FS-P1-S17.md](file:///E:/dev/samav/.specs/features/FS/FS-P1-S17.md#L73-L143):
+
+1. **`SPEC-1` / `OQ-1` (`high` — `decision deferred to human`): `full_multimodal` R1.2-Parity Comparison, `"auto"` Candidate Tie-Breaking & `dens_native_eval` Gating Weight**
+   - *Context:* Live [full_multimodal.yaml](file:///E:/dev/samav/configs/eval/full_multimodal.yaml) sets `reference_teacher_modes: [eeg_only, multimodal]`, so `EvalAuditReport.gate1_overall_passed` requires `36/36` slices (strictly beating `multimodal` on *both* `valence` and `arousal` in addition to `24/24` R1.2 slices), whereas [Phase 1 Implementation Plan.md](file:///E:/dev/samav/.specs/Phase%201%20Implementation%20Plan.md#L98-L105) §3.3 requires *"meets or improves upon"* R1.2 gates (and deferred the final rule from `P1-S13` `SPEC-2` to `P1-S17`). Raw `P1-S17.md` also left `"auto"` primary `AUROC` aggregation undefined across the `12` gated `(protocol, checkpoint, target)` cells and set `gate1_require_dens_native: True` on the truncated `27`-subject / `636`-window (`148` `bi_disjoint` test windows) DENS cohort.
+   - **Option 1A (Recommended):** Evaluate `deap_primary_eval` for both `multimodal` and `full_multimodal` on the identical `24` R1.2 reference slices (`vs eeg_only_teacher` & `vs multimodal_classical`) + DEAP concordance (reporting `full_multimodal vs multimodal` as marginal EDA lift); rank `"auto"` by `(deap_primary_eval_passed, mean_12_cell_gated_auroc)` preferring parsimonious `multimodal` on ties (`<= 1e-9`) or absent `full_multimodal` (failing fast if `full_multimodal` is present with `passed == False`); and default `gate1_require_dens_native: false` (`gate1_audit_dens_native: true`) while keeping `deap_primary_eval`, `deap_to_dens_transfer`, `deap_identity_probe`, `dens_identity_probe`, and `cross_story_lineage_parity` required.
+   - **Option 1B:** Same R1.2-parity comparison and `"auto"` 12-cell tie-breaker, but keep `gate1_require_dens_native: true`.
+   - **Option 1C:** Verbatim `36/36` `full_multimodal.eval_audit.gate1_overall_passed` + `gate1_require_dens_native: true`.
+
+2. **`SPEC-2` / `OQ-2` (`high` — `decision deferred to human`): Local Freeze Bundle Materialization vs. `--freeze` / `--allow-diagnostic-freeze` & Phase 2 Handoff When `gate1_overall_passed == False`**
+   - *Context:* Raw `P1-S17.md` §1 Decision 3 and `dvc.yaml` (`gate1_freeze` without `--freeze`) always emit `champion_manifest.json` + `gate1_report.json`, whereas §1 Decision 4 references an undefined `--allow-diagnostic-freeze` flag omitted from FR-2/FR-3. Furthermore, on current on-disk DEAP/DENS checkpoints, `gate1_overall_passed` is `False` (and `data/eval/transfer/deap_to_dens/` has not yet been run on disk because DEAP Teachers used `reve` while DENS embeddings on disk only have `luna`; on-disk DEAP `identity_probe_audit.json` also used a non-default `probe_require_below_cap=True` override).
+   - **Option 2A (Recommended):** Always write `champion_manifest.json` + `gate1_report.json` locally (`status = "champion"` **iff** `gate1_overall_passed and not is_synthetic`, else `"diagnostic_only"`); passing `--freeze` exits `1` when `gate1_overall_passed == False` unless `--allow-diagnostic-freeze` is explicitly passed, and **never** assigns MLflow `@champion` when `status != "champion"`.
+   - **Option 2B:** Emit `champion_manifest.json` only when `--freeze` is passed (`--freeze --allow-diagnostic-freeze` in `dvc.yaml`/CI).
+   - **Option 2C:** Remove `--allow-diagnostic-freeze` completely; block any Phase 2 prototyping manifest until real DEAP/DENS checkpoints pass Gate 1.
+
+---
+
+### 2. Technical & Live-Contract Gaps Closed (`SPEC-3` – `SPEC-11`)
+
+- **`SPEC-3` (`high` — Live Lineage Schema Graph & `0`-EDA Bridge):** Fixed non-existent field assumptions against [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py) (`EvalAuditReport` has no `trainer`; `TransferAuditReport` has no `split_sha256_by_protocol` and `TransferMode` never contains `"full_multimodal"`), adding controlled-ablation bridge verification (`reference_teacher_audit_sha256_by_mode["multimodal" | "eeg_only"]` + shared `("eeg", "ppg")` `modality_provenance`) and full DENS cross-story lineage parity.
+- **`SPEC-4` (`high` — 1-Way Hash DAG & Phase 2 Handoff Schema):** Eliminated circular SHA-256 cycle (`upstream files -> champion_manifest.json -> gate1_report.json` via `champion_manifest_sha256`), standardized all `*_rel_path` fields as `deap_data_dir`-anchored POSIX paths, and added `proj_dim`, `param_count`, `teacher_config_hash`, `manifest_rel_path`, `split_rel_paths_by_protocol`, per-modality input embedding paths/SHAs, and per-fold metadata for Phase 2 (`R2.1`–`R2.3`).
+- **`SPEC-5` (`high` — `.gitignore`, `test_repo_hygiene.py`, `dvc.yaml` & Hermetic CI Paths):** Added `data/registry/` to [.gitignore](file:///E:/dev/samav/.gitignore) and [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py) (required by `outs: [data/registry/teacher_champion]`), completed `gate1_freeze` `deps:` in [dvc.yaml](file:///E:/dev/samav/dvc.yaml), and added `--data-dir`, `--deap-data-dir`, `--dens-data-dir`, `--transfer-dir`, and `--registry-dir` so CI runs cleanly before `${SMOKE_TMP_DIR}` cleanup in [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml).
+- **`SPEC-6` (`high` — `_mlflow_adapter.py` Protocol Isolation):** Extended `TrackingBackend` ([mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py)) and `MlflowTrackingBackend` ([_mlflow_adapter.py](file:///E:/dev/samav/src/samav/tracking/_mlflow_adapter.py)) with `register_run_model_version()` so `mlflow` stays strictly inside `_mlflow_adapter.py` ([test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py)) and single-run registration persists `mlflow_run_id`, `mlflow_model_version`, and `mlflow_alias` in `gate1_report.json`.
+- **`SPEC-7`–`SPEC-11` (`med`/`low`):** Preserved `compute_eval_config_hash()` (`("transfer_", "probe_", "gate1_")` exclusion in [verifier.py](file:///E:/dev/samav/src/samav/eval/verifier.py), `333 / 384` `MAX_RUN_PARAMS`), defined 4-gate `verify_gate1()` with pure-NumPy F32 `.safetensors` shape verification and sibling lock `.teacher_champion.gate1.lock`, enforced `audit_is_concordant` token quarantine, and locked Page 15 upstream readiness matrix + offline-default runner.
+
+---
+
+### 3. Candidate Enhancements for `Solution Specificaiton.md` (Logged Without Editing)
+
+Logged in [P1-S17.md](file:///E:/dev/samav/.sdlc/spec_review/P1-S17.md#L33-L49) without modifying [Solution Specificaiton.md](file:///E:/dev/samav/.specs/Solution%20Specificaiton.md):
+1. **§6.2 & §7:** Document Phase 1's dual DVC-tracked local freeze bundle (`data/registry/teacher_champion/`) + MLflow 3.x `samav-teacher-deap@champion` promotion alongside Phase 3's `samav-student-*@champion` ONNX promotion.
+2. **§7 (*Phase 1 Exit Gate*):** Align the 6-item Gate 1 scorecard (`deap_primary_eval`, `dens_native_eval`, `deap_to_dens_transfer`, `deap_identity_probe`, `dens_identity_probe`, `cross_story_lineage_parity`) 1:1 with `Phase 1 Implementation Plan.md` §3.3 once `OQ-1` is approved.
+3. **§3.1, §3.2, §7 & §9:** Reconcile pre-ingestion DENS counts (`34` subj / `364` trials / `1,456` win) with live `P1-S14 (v0.5)` canonical `data/processed/dens/` (`27` subj / `159` trials / `636` win / `19` stimuli; `4`-col `CARDIAC_FEATURE_COLUMNS`).
+4. **§7 & §8 (*"The Identity Trap"*):** Document why pooled OOF identity probing gates on checkpoint-deconfounded `LSO` rather than single-fold-collinear `LOSO` / diagonal `Bi-Disjoint`.
+
+Please let me know your choices on **`OQ-1`** (`Option 1A`, `1B`, or `1C`), **`OQ-2`** (`Option 2A`, `2B`, or `2C`), and whether you want any of the **Solution Specification candidate enhancements** applied.
+
+SESSION: d0684da3-9364-4e39-bc5b-f9fc79a9efeb
+[USAGE] 00_spec_review: in=241723 cache_read=2634670 out=52876 total=294599
+
+STATUS: EXIT 0 (785.5s)

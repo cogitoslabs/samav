@@ -1,0 +1,27 @@
+CMD: agy --model gemini-4-neon-medium --effort medium --dangerously-skip-permissions --output-format stream-json --conversation 1eb3e615-f927-4b5d-b4fb-ff7df5943222 -p "/feature design-rework P1-S17"
+
+--- OUTPUT ---
+Design rework for **P1-S17** is complete (all 10 findings `D-1`–`D-10` accepted and addressed):
+
+- **Updated Technical Spec:** [TS-P1-S17.md](file:///E:/dev/samav/.specs/features/TS/TS-P1-S17.md) (`v1.1`)
+- **Review Log Updated:** [P1-S17.md](file:///E:/dev/samav/.sdlc/design_review/P1-S17.md) (`acceptance status: accepted`, `action status: open`)
+- **Change Log Updated:** [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L21) (`Design Updated`, `2026-12-31`)
+
+### Summary of Changes
+- **D-1 (High — 3-Phase Commit-Before-Alias):** Reordered `run_gate1_pipeline()` into (1) local stage + 4-gate verify + atomic swap, (2) MLflow run + artifact upload + model version creation (no alias), and (3) bind `@champion` last + atomic `os.replace` report rewrite + 4-gate re-verify; added alias-bind failure retry policy and fault-injection tests (`DT-6`, §4.4, §8.2).
+- **D-2 (Med — Manifest Pointer Freeze Scope):** Added `DT-9` explicitly stating that `champion_manifest.json` freezes cryptographic SHA-256 pointers and F32 tensor-shape metadata while weight/Parquet blobs remain DVC-tracked (`dvc push` + Git tag for archival; Phase 2 verifies digests before distillation).
+- **D-3 (Med — `0`-EDA Cross-Dataset Caveat):** Added `DT-10` and mandatory caveat `"dens_has_no_eda_channel_validates_multimodal_bridge_only"` on `deap_to_dens_transfer`, `dens_native_eval`, and `dens_identity_probe` whenever `selected_champion_mode == "full_multimodal"`, surfaced prominently on Page 15.
+- **D-4 (Med — Verified Concordance & Dynamic Slice Counts):** Verified against live `evaluate_gate1_concordance()` (`src/samav/eval/concordance.py:690-697`) that concordance is single-model (candidate-only), enforced `eval_report` vs. `eval_cfg` parity, derived cell/slice counts dynamically from config, and added an overridden-config test (§4.2, §8.2).
+- **D-5 (Med — Cached-Bundle Promotion):** Specified new `mlflow_run` (`gate1-promote-<mode>`), artifact upload, sibling temp-file + `os.replace` rewrite, 4-gate re-verify, and idempotent no-double-registration test on repeated `--freeze` (§4.4, §8.2).
+- **D-6 (Med — Offline `--freeze --skip-cloud` Warning):** Added prominent warning in `report.warnings` and CLI output when `--freeze` is combined with `skip_cloud=True` on real data, plus explicit `MLflow @champion: not registered` KPI display on Page 15 (`DT-4`, §4.4, §7.2).
+- **D-7 (Low — DVC Encoder Alignment):** Confirmed live `dvc.yaml` `eval_dens_native` output (`data/eval/dens/multimodal`) and documented active default DVC pipeline encoder (`luna` + `normwear2` + `edamame`) and leaf-dep rationale (§8.1).
+- **D-8 (Low — Crash Residue & Model Creation Race):** Added stale `.tmp_gate1_*`/`.bak_gate1_*` sweep under `pipeline_lock` (TTL = `stale_lock_ttl`) and `RESOURCE_ALREADY_EXISTS` race handling in `MlflowTrackingBackend.register_run_model_version()` (§4.4, §5.1, §8.2).
+- **D-9 (Low — Bounds & UI Polish):** Bounded `lineage_errors` (`max_length=64`), `caveats` (`max_length=16`), and total hashed bytes; documented expected runtime; added `st.spinner` + `g1_is_running` disable guard on Page 15 and fixed the upstream audit count wording (`6` audits) (§3.2, §4.3, §7.1–7.2).
+- **D-10 (Low — Shared Validator & Contract/Lineage Tests):** Reused `validate_safe_rel_posix_path` from `samav.config.schema`, added named drift tests (`GATE1_CHECK_ORDER`, `FreezeBundleStatus`, `EVAL_PROTOCOLS`), the 8-case `lineage_errors` truth table, and absent-`full_multimodal` fail-fast on `--candidate-mode full_multimodal` (§3.2, §8.2).
+
+Next step: run `/feature design-rework-verify P1-S17`.
+
+SESSION: 1eb3e615-f927-4b5d-b4fb-ff7df5943222
+[USAGE] 04a_design_rework: in=195518 cache_read=2217489 out=42643 total=238161
+
+STATUS: EXIT 0 (117.1s)

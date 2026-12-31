@@ -14,9 +14,9 @@ stages:
       nfiles: 34
     - path: src/samav/data
       hash: md5
-      md5: 3856c32eb6ca878c285f316e3045c0e2.dir
-      size: 234374
-      nfiles: 22
+      md5: b8c0e35a795347d653ed2e81a9f350c1.dir
+      size: 440130
+      nfiles: 26
     outs:
     - path: data/processed/deap
       hash: md5
@@ -68,9 +68,9 @@ stages:
       nfiles: 32
     - path: src/samav/embeddings
       hash: md5
-      md5: be0586ff3d44915aada6bd5981231676.dir
-      size: 305936
-      nfiles: 27
+      md5: 99a41f1628ecdea50559b22b11b6a19f.dir
+      size: 405844
+      nfiles: 36
     outs:
     - path: data/embeddings/deap/eeg/luna
       hash: md5
@@ -100,9 +100,9 @@ stages:
       nfiles: 32
     - path: src/samav/embeddings
       hash: md5
-      md5: be0586ff3d44915aada6bd5981231676.dir
-      size: 305936
-      nfiles: 27
+      md5: 99a41f1628ecdea50559b22b11b6a19f.dir
+      size: 405844
+      nfiles: 36
     outs:
     - path: data/embeddings/deap/eeg/reve
       hash: md5
@@ -132,14 +132,14 @@ stages:
       nfiles: 32
     - path: src/samav/embeddings
       hash: md5
-      md5: be0586ff3d44915aada6bd5981231676.dir
-      size: 305936
-      nfiles: 27
+      md5: 99a41f1628ecdea50559b22b11b6a19f.dir
+      size: 405844
+      nfiles: 36
     outs:
     - path: data/embeddings/deap/ppg/normwear2
       hash: md5
-      md5: 76c565a9390e8cd184d56041269fddb6.dir
-      size: 24880132
+      md5: 87d81b4802629aea9e83140e747403fd.dir
+      size: 24207440
       nfiles: 3
   features:
     cmd: uv run samav baselines run deap --extract-only --skip-cloud --skip-dvc
@@ -154,8 +154,8 @@ stages:
       size: 53414
     - path: src/samav/features
       hash: md5
-      md5: 78fbcae0a9ed25ad509819543d66dbdb.dir
-      size: 84934
+      md5: 33ecab92c65d25e05ec73178d9a4dad5.dir
+      size: 93358
       nfiles: 12
     outs:
     - path: data/features/deap
@@ -183,8 +183,8 @@ stages:
       nfiles: 4
     - path: src/samav/baselines
       hash: md5
-      md5: 08409307df055853b442d580703ca1e1.dir
-      size: 119561
+      md5: 0b6c1ee13763f3b0ea2afe848a3ee764.dir
+      size: 120207
       nfiles: 10
     outs:
     - path: data/baselines/deap
@@ -198,8 +198,8 @@ stages:
     deps:
     - path: configs/normalization/default.yaml
       hash: md5
-      md5: e35b3f441c2826d72ccb450ddeb5818b
-      size: 976
+      md5: 09ebdc915a789060d1ced0661d724b33
+      size: 1011
     - path: data/embeddings/deap/eeg/luna
       hash: md5
       md5: 8335f9ecdd041af0ef3734fbb8277f2e.dir
@@ -207,8 +207,8 @@ stages:
       nfiles: 3
     - path: data/embeddings/deap/ppg/normwear2
       hash: md5
-      md5: 76c565a9390e8cd184d56041269fddb6.dir
-      size: 24880132
+      md5: 87d81b4802629aea9e83140e747403fd.dir
+      size: 24207440
       nfiles: 3
     - path: data/processed/deap/manifest.parquet
       hash: md5
@@ -221,8 +221,8 @@ stages:
       nfiles: 4
     - path: src/samav/normalization
       hash: md5
-      md5: e5264cf173dc0a3e0b2195e9e4d0fb6c.dir
-      size: 264036
+      md5: a74c83034e3a8f660482bbfadd9e1ca7.dir
+      size: 271653
       nfiles: 12
     outs:
     - path: data/normalized/deap/eeg/luna
@@ -232,6 +232,1028 @@ stages:
       nfiles: 4
     - path: data/normalized/deap/ppg/normwear2
       hash: md5
-      md5: 6b70aea49dba467529aeb613e1d24fa3.dir
-      size: 479662
+      md5: 906a88ec6085e1376510567d1d1c1341.dir
+      size: 479659
+      nfiles: 2
+  train_teacher_deap_multimodal:
+    cmd: uv run samav teacher train deap --mode multimodal --trainer torch 
+      --eeg-encoder luna --ppg-encoder normwear2 --backend local --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/teacher/default.yaml
+      hash: md5
+      md5: dc079c79e157ca3af3585a84df2138c7
+      size: 532
+    - path: data/embeddings/deap/ppg/normwear2
+      hash: md5
+      md5: 87d81b4802629aea9e83140e747403fd.dir
+      size: 24207440
+      nfiles: 3
+    - path: data/normalized/deap/eeg/luna
+      hash: md5
+      md5: 335e8d36678b469c585c9c303e7ec233.dir
+      size: 7152710
+      nfiles: 4
+    - path: data/normalized/deap/ppg/normwear2
+      hash: md5
+      md5: 906a88ec6085e1376510567d1d1c1341.dir
+      size: 479659
+      nfiles: 2
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: src/samav/teacher
+      hash: md5
+      md5: a41d747fb431a6fa3545773b682557f4.dir
+      size: 442332
+      nfiles: 22
+    outs:
+    - path: data/teacher/deap/multimodal
+      hash: md5
+      md5: 998af82572bea0262811ece65190d9b5.dir
+      size: 68179044
+      nfiles: 28
+  train_teacher_deap_eeg_only:
+    cmd: uv run samav teacher train deap --mode eeg_only --trainer torch 
+      --eeg-encoder luna --backend local --skip-cloud --skip-dvc
+    deps:
+    - path: configs/teacher/eeg_only.yaml
+      hash: md5
+      md5: 23ec0ff4cbcdf6065098c7fd8d6779e1
+      size: 521
+    - path: data/normalized/deap/eeg/luna
+      hash: md5
+      md5: 335e8d36678b469c585c9c303e7ec233.dir
+      size: 7152710
+      nfiles: 4
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: src/samav/teacher
+      hash: md5
+      md5: a41d747fb431a6fa3545773b682557f4.dir
+      size: 442332
+      nfiles: 22
+    outs:
+    - path: data/teacher/deap/eeg_only
+      hash: md5
+      md5: c69ec994e518b61126005852f8733dd1.dir
+      size: 57069897
+      nfiles: 28
+  eval_deap_r1_2:
+    cmd: uv run samav eval run deap --candidate-mode multimodal --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/eval/default.yaml
+      hash: md5
+      md5: ed9d2239892791f285d57a6fac1c545e
+      size: 895
+    - path: data/baselines/deap
+      hash: md5
+      md5: 90c2acd48fc7ad638d7853c27efc4904.dir
+      size: 1075608
+      nfiles: 2
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: data/teacher/deap/eeg_only
+      hash: md5
+      md5: c69ec994e518b61126005852f8733dd1.dir
+      size: 57069897
+      nfiles: 28
+    - path: data/teacher/deap/multimodal
+      hash: md5
+      md5: 998af82572bea0262811ece65190d9b5.dir
+      size: 68179044
+      nfiles: 28
+    - path: src/samav/eval
+      hash: md5
+      md5: c423f391675da1e8c44adfca453f9ec8.dir
+      size: 1235904
+      nfiles: 34
+    outs:
+    - path: data/eval/deap/multimodal
+      hash: md5
+      md5: b1e9df1a68b21e80c52d0a259b62ff2c.dir
+      size: 24476
+      nfiles: 3
+  embed_eda_edamame:
+    cmd: uv run samav embed eda deap --encoder edamame --backend local 
+      --skip-cloud --skip-dvc
+    deps:
+    - path: configs/embeddings/_eda_base.yaml
+      hash: md5
+      md5: be69e7a306c99ffa4290e1762b2b651f
+      size: 1337
+    - path: configs/embeddings/eda_edamame.yaml
+      hash: md5
+      md5: ec676080235b56bee173c4c89fb60911
+      size: 617
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/processed/deap/signals
+      hash: md5
+      md5: 4a9a3f776c9d61815c9745cb667ab19e.dir
+      size: 1283095704
+      nfiles: 32
+    - path: src/samav/embeddings
+      hash: md5
+      md5: 99a41f1628ecdea50559b22b11b6a19f.dir
+      size: 405844
+      nfiles: 36
+    outs:
+    - path: data/embeddings/deap/eda/edamame
+      hash: md5
+      md5: bff28396a67d0f14fabfc816e7e699af.dir
+      size: 1394365
+      nfiles: 3
+  normalize_deap_eda:
+    cmd: uv run samav norm run deap --modality eda --eda-encoder edamame 
+      --skip-cloud --skip-dvc
+    deps:
+    - path: configs/normalization/default.yaml
+      hash: md5
+      md5: 09ebdc915a789060d1ced0661d724b33
+      size: 1011
+    - path: data/embeddings/deap/eda/edamame
+      hash: md5
+      md5: bff28396a67d0f14fabfc816e7e699af.dir
+      size: 1394365
+      nfiles: 3
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: src/samav/normalization
+      hash: md5
+      md5: a74c83034e3a8f660482bbfadd9e1ca7.dir
+      size: 271653
+      nfiles: 12
+    outs:
+    - path: data/normalized/deap/eda/edamame
+      hash: md5
+      md5: 3d33f90459c34972dcf3026818db9a62.dir
+      size: 47031
+      nfiles: 2
+  train_teacher_deap_full_multimodal:
+    cmd: uv run samav teacher train deap --mode full_multimodal --trainer torch 
+      --eeg-encoder luna --ppg-encoder normwear2 --eda-encoder edamame --backend
+      local --skip-cloud --skip-dvc
+    deps:
+    - path: configs/teacher/full_multimodal.yaml
+      hash: md5
+      md5: 0b28e67852a1c08387e9f4de877d704d
+      size: 546
+    - path: data/embeddings/deap/eda/edamame
+      hash: md5
+      md5: bff28396a67d0f14fabfc816e7e699af.dir
+      size: 1394365
+      nfiles: 3
+    - path: data/embeddings/deap/ppg/normwear2
+      hash: md5
+      md5: 87d81b4802629aea9e83140e747403fd.dir
+      size: 24207440
+      nfiles: 3
+    - path: data/normalized/deap/eda/edamame
+      hash: md5
+      md5: 3d33f90459c34972dcf3026818db9a62.dir
+      size: 47031
+      nfiles: 2
+    - path: data/normalized/deap/eeg/luna
+      hash: md5
+      md5: 335e8d36678b469c585c9c303e7ec233.dir
+      size: 7152710
+      nfiles: 4
+    - path: data/normalized/deap/ppg/normwear2
+      hash: md5
+      md5: 906a88ec6085e1376510567d1d1c1341.dir
+      size: 479659
+      nfiles: 2
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: src/samav/teacher
+      hash: md5
+      md5: a41d747fb431a6fa3545773b682557f4.dir
+      size: 442332
+      nfiles: 22
+    outs:
+    - path: data/teacher/deap/full_multimodal
+      hash: md5
+      md5: 59161537c9a5fd6f5f953d34b6f4d47f.dir
+      size: 70629818
+      nfiles: 28
+  eval_deap_r1_3:
+    cmd: uv run samav eval run deap --candidate-mode full_multimodal 
+      --skip-cloud --skip-dvc
+    deps:
+    - path: configs/eval/default.yaml
+      hash: md5
+      md5: ed9d2239892791f285d57a6fac1c545e
+      size: 895
+    - path: configs/eval/full_multimodal.yaml
+      hash: md5
+      md5: 065146de1a66493720d7bfdc0993fa35
+      size: 133
+    - path: data/baselines/deap
+      hash: md5
+      md5: 90c2acd48fc7ad638d7853c27efc4904.dir
+      size: 1075608
+      nfiles: 2
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: data/teacher/deap/eeg_only
+      hash: md5
+      md5: c69ec994e518b61126005852f8733dd1.dir
+      size: 57069897
+      nfiles: 28
+    - path: data/teacher/deap/full_multimodal
+      hash: md5
+      md5: 59161537c9a5fd6f5f953d34b6f4d47f.dir
+      size: 70629818
+      nfiles: 28
+    - path: data/teacher/deap/multimodal
+      hash: md5
+      md5: 998af82572bea0262811ece65190d9b5.dir
+      size: 68179044
+      nfiles: 28
+    - path: src/samav/eval
+      hash: md5
+      md5: c423f391675da1e8c44adfca453f9ec8.dir
+      size: 1235904
+      nfiles: 34
+    outs:
+    - path: data/eval/deap/full_multimodal
+      hash: md5
+      md5: 7fde392fed170747fdab97f75e4e03df.dir
+      size: 29267
+      nfiles: 3
+  canonicalize_dens:
+    cmd: uv run samav data run dens --source data/raw/dens --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: data/raw/dens
+      hash: md5
+      md5: 5448c7e35afe71f8054d90a51bba71e4.dir
+      size: 3952723767
+      nfiles: 142
+    - path: src/samav/data
+      hash: md5
+      md5: b8c0e35a795347d653ed2e81a9f350c1.dir
+      size: 440130
+      nfiles: 26
+    outs:
+    - path: data/processed/dens
+      hash: md5
+      md5: 917992b0a94405a179cd9ea2c160474d.dir
+      size: 169384792
+      nfiles: 29
+  splits_dens:
+    cmd: uv run samav splits generate dens --skip-cloud --skip-dvc
+    deps:
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: src/samav/splits
+      hash: md5
+      md5: b394285b832a5e55cb553628d713a3ce.dir
+      size: 138911
+      nfiles: 10
+    outs:
+    - path: data/splits/dens
+      hash: md5
+      md5: 3bd78645988f87f2c70b1bcb50fcac3c.dir
+      size: 31154
+      nfiles: 4
+  features_dens:
+    cmd: uv run samav baselines run dens --extract-only --skip-cloud --skip-dvc
+    deps:
+    - path: configs/baselines/classical.yaml
+      hash: md5
+      md5: 7417734dcb37f523c285ecb7927a0071
+      size: 991
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: src/samav/features
+      hash: md5
+      md5: 33ecab92c65d25e05ec73178d9a4dad5.dir
+      size: 93358
+      nfiles: 12
+    outs:
+    - path: data/features/dens
+      hash: md5
+      md5: e05fa8e6845606846e5a201a960d2cae.dir
+      size: 7142045
+      nfiles: 3
+  baselines_dens:
+    cmd: uv run samav baselines run dens --require-cached-features --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/baselines/classical.yaml
+      hash: md5
+      md5: 7417734dcb37f523c285ecb7927a0071
+      size: 991
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: data/features/dens
+      hash: md5
+      md5: e05fa8e6845606846e5a201a960d2cae.dir
+      size: 7142045
+      nfiles: 3
+    - path: data/splits/dens
+      hash: md5
+      md5: 3bd78645988f87f2c70b1bcb50fcac3c.dir
+      size: 31154
+      nfiles: 4
+    - path: src/samav/baselines
+      hash: md5
+      md5: 0b6c1ee13763f3b0ea2afe848a3ee764.dir
+      size: 120207
+      nfiles: 10
+    outs:
+    - path: data/baselines/dens
+      hash: md5
+      md5: 040138c90c8f4e6b26fc183c2cab7a63.dir
+      size: 134103
+      nfiles: 2
+  embed_dens_eeg_luna:
+    cmd: uv run samav embed eeg dens --encoder luna --backend local --skip-cloud
+      --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/embeddings/_eeg_base.yaml
+      hash: md5
+      md5: 4969c4c70d6e86644421803f58e7875b
+      size: 704
+    - path: configs/embeddings/eeg_luna.yaml
+      hash: md5
+      md5: 6c69cc882ebd0ffa59bc44d98bab6931
+      size: 331
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/processed/dens/signals
+      hash: md5
+      md5: 2b5004e412007d1392591e1a724b78ee.dir
+      size: 169368732
+      nfiles: 27
+    - path: src/samav/embeddings
+      hash: md5
+      md5: 99a41f1628ecdea50559b22b11b6a19f.dir
+      size: 405844
+      nfiles: 36
+    outs:
+    - path: data/embeddings/dens/eeg/luna
+      hash: md5
+      md5: 22256cfbe46a7d04372c7cf1abdb0343.dir
+      size: 1126135
+      nfiles: 3
+  embed_dens_eeg_reve:
+    cmd: uv run samav embed eeg dens --encoder reve --backend local --skip-cloud
+      --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/embeddings/_eeg_base.yaml
+      hash: md5
+      md5: 4969c4c70d6e86644421803f58e7875b
+      size: 704
+    - path: configs/embeddings/eeg_reve.yaml
+      hash: md5
+      md5: 14d07e65ed2526ca6d1eed7e3f9541d9
+      size: 407
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/processed/dens/signals
+      hash: md5
+      md5: 2b5004e412007d1392591e1a724b78ee.dir
+      size: 169368732
+      nfiles: 27
+    - path: src/samav/embeddings
+      hash: md5
+      md5: 99a41f1628ecdea50559b22b11b6a19f.dir
+      size: 405844
+      nfiles: 36
+    outs:
+    - path: data/embeddings/dens/eeg/reve
+      hash: md5
+      md5: b9421ccebf1dd8b4c059eff33ff41d11.dir
+      size: 2662034
+      nfiles: 6
+  embed_dens_ppg_normwear2:
+    cmd: uv run samav embed ppg dens --encoder normwear2 --backend local 
+      --skip-cloud --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/embeddings/_ppg_base.yaml
+      hash: md5
+      md5: 24d496d69630845f0282efe070784a92
+      size: 991
+    - path: configs/embeddings/ppg_normwear2.yaml
+      hash: md5
+      md5: 31e6dcff2b9b18fd284283236d97aef3
+      size: 581
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/processed/dens/signals
+      hash: md5
+      md5: 2b5004e412007d1392591e1a724b78ee.dir
+      size: 169368732
+      nfiles: 27
+    - path: src/samav/embeddings
+      hash: md5
+      md5: 99a41f1628ecdea50559b22b11b6a19f.dir
+      size: 405844
+      nfiles: 36
+    outs:
+    - path: data/embeddings/dens/ppg/normwear2
+      hash: md5
+      md5: be7d0e2644f5b905481356dabead8856.dir
+      size: 3302731
+      nfiles: 3
+  normalize_dens:
+    cmd: uv run samav norm run dens --modality all --eeg-encoder luna 
+      --ppg-encoder normwear2 --skip-cloud --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/normalization/default.yaml
+      hash: md5
+      md5: 09ebdc915a789060d1ced0661d724b33
+      size: 1011
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: data/embeddings/dens/eeg/luna
+      hash: md5
+      md5: 22256cfbe46a7d04372c7cf1abdb0343.dir
+      size: 1126135
+      nfiles: 3
+    - path: data/embeddings/dens/ppg/normwear2
+      hash: md5
+      md5: be7d0e2644f5b905481356dabead8856.dir
+      size: 3302731
+      nfiles: 3
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/splits/dens
+      hash: md5
+      md5: 3bd78645988f87f2c70b1bcb50fcac3c.dir
+      size: 31154
+      nfiles: 4
+    - path: src/samav/normalization
+      hash: md5
+      md5: a74c83034e3a8f660482bbfadd9e1ca7.dir
+      size: 271653
+      nfiles: 12
+    outs:
+    - path: data/normalized/dens/eeg/luna
+      hash: md5
+      md5: abf3430cb914b6e4ae1ad0b7a6a32490.dir
+      size: 1143177
+      nfiles: 4
+    - path: data/normalized/dens/ppg/normwear2
+      hash: md5
+      md5: 79c043aa1fbd7fe35cb7914907c64108.dir
+      size: 494330
+      nfiles: 2
+  train_teacher_dens_multimodal:
+    cmd: uv run samav teacher train dens --mode multimodal --trainer torch 
+      --eeg-encoder luna --ppg-encoder normwear2 --backend local --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: configs/teacher/default.yaml
+      hash: md5
+      md5: dc079c79e157ca3af3585a84df2138c7
+      size: 532
+    - path: data/embeddings/dens/ppg/normwear2
+      hash: md5
+      md5: be7d0e2644f5b905481356dabead8856.dir
+      size: 3302731
+      nfiles: 3
+    - path: data/normalized/dens/eeg/luna
+      hash: md5
+      md5: abf3430cb914b6e4ae1ad0b7a6a32490.dir
+      size: 1143177
+      nfiles: 4
+    - path: data/normalized/dens/ppg/normwear2
+      hash: md5
+      md5: 79c043aa1fbd7fe35cb7914907c64108.dir
+      size: 494330
+      nfiles: 2
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/splits/dens
+      hash: md5
+      md5: 3bd78645988f87f2c70b1bcb50fcac3c.dir
+      size: 31154
+      nfiles: 4
+    - path: src/samav/teacher
+      hash: md5
+      md5: a41d747fb431a6fa3545773b682557f4.dir
+      size: 442332
+      nfiles: 22
+    outs:
+    - path: data/teacher/dens/multimodal
+      hash: md5
+      md5: fd87b37eccb87a78b4b40256e487f1a8.dir
+      size: 27889405
+      nfiles: 32
+  train_teacher_dens_eeg_only:
+    cmd: uv run samav teacher train dens --mode eeg_only --trainer torch 
+      --eeg-encoder luna --backend local --skip-cloud --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: configs/teacher/eeg_only.yaml
+      hash: md5
+      md5: 23ec0ff4cbcdf6065098c7fd8d6779e1
+      size: 521
+    - path: data/normalized/dens/eeg/luna
+      hash: md5
+      md5: abf3430cb914b6e4ae1ad0b7a6a32490.dir
+      size: 1143177
+      nfiles: 4
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/splits/dens
+      hash: md5
+      md5: 3bd78645988f87f2c70b1bcb50fcac3c.dir
+      size: 31154
+      nfiles: 4
+    - path: src/samav/teacher
+      hash: md5
+      md5: a41d747fb431a6fa3545773b682557f4.dir
+      size: 442332
+      nfiles: 22
+    outs:
+    - path: data/teacher/dens/eeg_only
+      hash: md5
+      md5: 4c24a646ec661001fc508c6630970267.dir
+      size: 14986549
+      nfiles: 32
+  eval_dens_native:
+    cmd: uv run samav eval run dens --candidate-mode multimodal --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/eval/default.yaml
+      hash: md5
+      md5: ed9d2239892791f285d57a6fac1c545e
+      size: 895
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: data/baselines/dens
+      hash: md5
+      md5: 040138c90c8f4e6b26fc183c2cab7a63.dir
+      size: 134103
+      nfiles: 2
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/splits/dens
+      hash: md5
+      md5: 3bd78645988f87f2c70b1bcb50fcac3c.dir
+      size: 31154
+      nfiles: 4
+    - path: data/teacher/dens/eeg_only
+      hash: md5
+      md5: 4c24a646ec661001fc508c6630970267.dir
+      size: 14986549
+      nfiles: 32
+    - path: data/teacher/dens/multimodal
+      hash: md5
+      md5: fd87b37eccb87a78b4b40256e487f1a8.dir
+      size: 27889405
+      nfiles: 32
+    - path: src/samav/eval
+      hash: md5
+      md5: c423f391675da1e8c44adfca453f9ec8.dir
+      size: 1235904
+      nfiles: 34
+    outs:
+    - path: data/eval/dens/multimodal
+      hash: md5
+      md5: 43e6f31a5db84901f25ff1174797131a.dir
+      size: 24723
+      nfiles: 3
+  eval_transfer_deap_to_dens:
+    cmd: uv run samav eval transfer --source deap --target dens --modes all 
+      --expected-trainer torch --skip-cloud --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/eval/default.yaml
+      hash: md5
+      md5: ed9d2239892791f285d57a6fac1c545e
+      size: 895
+    - path: configs/eval/transfer.yaml
+      hash: md5
+      md5: b99fac05310b78ebc55124bb24f93c19
+      size: 548
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: data/embeddings/dens/eeg/luna
+      hash: md5
+      md5: 22256cfbe46a7d04372c7cf1abdb0343.dir
+      size: 1126135
+      nfiles: 3
+    - path: data/embeddings/dens/ppg/normwear2
+      hash: md5
+      md5: be7d0e2644f5b905481356dabead8856.dir
+      size: 3302731
+      nfiles: 3
+    - path: data/normalized/deap/eeg/luna
+      hash: md5
+      md5: 335e8d36678b469c585c9c303e7ec233.dir
+      size: 7152710
+      nfiles: 4
+    - path: data/normalized/deap/ppg/normwear2
+      hash: md5
+      md5: 906a88ec6085e1376510567d1d1c1341.dir
+      size: 479659
+      nfiles: 2
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/teacher/deap/eeg_only
+      hash: md5
+      md5: c69ec994e518b61126005852f8733dd1.dir
+      size: 57069897
+      nfiles: 28
+    - path: data/teacher/deap/multimodal
+      hash: md5
+      md5: 998af82572bea0262811ece65190d9b5.dir
+      size: 68179044
+      nfiles: 28
+    - path: src/samav/eval
+      hash: md5
+      md5: c423f391675da1e8c44adfca453f9ec8.dir
+      size: 1235904
+      nfiles: 34
+    outs:
+    - path: data/eval/transfer/deap_to_dens
+      hash: md5
+      md5: 2118479b77feffd9152fa10d6b9fdc34.dir
+      size: 251123
+      nfiles: 4
+  eval_identity_probe_deap:
+    cmd: uv run samav eval identity-probe deap --modes all --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/eval/default.yaml
+      hash: md5
+      md5: ed9d2239892791f285d57a6fac1c545e
+      size: 895
+    - path: configs/eval/identity_probe.yaml
+      hash: md5
+      md5: 848597f06f36e1517520c90f11cbaf00
+      size: 344
+    - path: data/embeddings/deap/eda/edamame
+      hash: md5
+      md5: bff28396a67d0f14fabfc816e7e699af.dir
+      size: 1394365
+      nfiles: 3
+    - path: data/embeddings/deap/eeg/luna
+      hash: md5
+      md5: 8335f9ecdd041af0ef3734fbb8277f2e.dir
+      size: 8420392
+      nfiles: 3
+    - path: data/embeddings/deap/ppg/normwear2
+      hash: md5
+      md5: 87d81b4802629aea9e83140e747403fd.dir
+      size: 24207440
+      nfiles: 3
+    - path: data/normalized/deap/eda/edamame
+      hash: md5
+      md5: 3d33f90459c34972dcf3026818db9a62.dir
+      size: 47031
+      nfiles: 2
+    - path: data/normalized/deap/eeg/luna
+      hash: md5
+      md5: 335e8d36678b469c585c9c303e7ec233.dir
+      size: 7152710
+      nfiles: 4
+    - path: data/normalized/deap/ppg/normwear2
+      hash: md5
+      md5: 906a88ec6085e1376510567d1d1c1341.dir
+      size: 479659
+      nfiles: 2
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: data/teacher/deap/eeg_only
+      hash: md5
+      md5: c69ec994e518b61126005852f8733dd1.dir
+      size: 57069897
+      nfiles: 28
+    - path: data/teacher/deap/full_multimodal
+      hash: md5
+      md5: 59161537c9a5fd6f5f953d34b6f4d47f.dir
+      size: 70629818
+      nfiles: 28
+    - path: data/teacher/deap/multimodal
+      hash: md5
+      md5: 998af82572bea0262811ece65190d9b5.dir
+      size: 68179044
+      nfiles: 28
+    - path: src/samav/eval
+      hash: md5
+      md5: c423f391675da1e8c44adfca453f9ec8.dir
+      size: 1235904
+      nfiles: 34
+    outs:
+    - path: data/eval/identity_probe/deap
+      hash: md5
+      md5: bd08ce3ed5b3fa4a8804ec017cbc146d.dir
+      size: 18234
+      nfiles: 3
+  eval_identity_probe_dens:
+    cmd: uv run samav eval identity-probe dens --modes all --skip-cloud 
+      --skip-dvc
+    deps:
+    - path: configs/dataset/dens.yaml
+      hash: md5
+      md5: c90d41200dabb297b66b683890907b54
+      size: 3828
+    - path: configs/eval/default.yaml
+      hash: md5
+      md5: ed9d2239892791f285d57a6fac1c545e
+      size: 895
+    - path: configs/eval/identity_probe.yaml
+      hash: md5
+      md5: 848597f06f36e1517520c90f11cbaf00
+      size: 344
+    - path: configs/splits/dens.yaml
+      hash: md5
+      md5: 897d65fd6506de35e97ddcdd0f65ee23
+      size: 460
+    - path: data/embeddings/dens/eeg/luna
+      hash: md5
+      md5: 22256cfbe46a7d04372c7cf1abdb0343.dir
+      size: 1126135
+      nfiles: 3
+    - path: data/embeddings/dens/ppg/normwear2
+      hash: md5
+      md5: be7d0e2644f5b905481356dabead8856.dir
+      size: 3302731
+      nfiles: 3
+    - path: data/normalized/dens/eeg/luna
+      hash: md5
+      md5: abf3430cb914b6e4ae1ad0b7a6a32490.dir
+      size: 1143177
+      nfiles: 4
+    - path: data/normalized/dens/ppg/normwear2
+      hash: md5
+      md5: 79c043aa1fbd7fe35cb7914907c64108.dir
+      size: 494330
+      nfiles: 2
+    - path: data/processed/dens/manifest.parquet
+      hash: md5
+      md5: 71ca6e36dec9004654a86e7cc7a9be2b
+      size: 14850
+    - path: data/splits/dens
+      hash: md5
+      md5: 3bd78645988f87f2c70b1bcb50fcac3c.dir
+      size: 31154
+      nfiles: 4
+    - path: data/teacher/dens/eeg_only
+      hash: md5
+      md5: 4c24a646ec661001fc508c6630970267.dir
+      size: 14986549
+      nfiles: 32
+    - path: data/teacher/dens/multimodal
+      hash: md5
+      md5: fd87b37eccb87a78b4b40256e487f1a8.dir
+      size: 27889405
+      nfiles: 32
+    - path: src/samav/eval
+      hash: md5
+      md5: c423f391675da1e8c44adfca453f9ec8.dir
+      size: 1235904
+      nfiles: 34
+    outs:
+    - path: data/eval/identity_probe/dens
+      hash: md5
+      md5: cb34f140c902ac0a99823a86c47b39af.dir
+      size: 16505
+      nfiles: 3
+  gate1_freeze:
+    cmd: uv run samav eval gate1 --candidate-mode auto --expected-trainer torch 
+      --skip-cloud --skip-dvc
+    deps:
+    - path: configs/eval/default.yaml
+      hash: md5
+      md5: ed9d2239892791f285d57a6fac1c545e
+      size: 895
+    - path: configs/eval/gate1.yaml
+      hash: md5
+      md5: 9d984062607b2c75f813238063c42d88
+      size: 495
+    - path: data/embeddings/deap/eda/edamame
+      hash: md5
+      md5: bff28396a67d0f14fabfc816e7e699af.dir
+      size: 1394365
+      nfiles: 3
+    - path: data/embeddings/deap/eeg/luna
+      hash: md5
+      md5: 8335f9ecdd041af0ef3734fbb8277f2e.dir
+      size: 8420392
+      nfiles: 3
+    - path: data/embeddings/deap/ppg/normwear2
+      hash: md5
+      md5: 87d81b4802629aea9e83140e747403fd.dir
+      size: 24207440
+      nfiles: 3
+    - path: data/eval/deap/full_multimodal
+      hash: md5
+      md5: 7fde392fed170747fdab97f75e4e03df.dir
+      size: 29267
+      nfiles: 3
+    - path: data/eval/deap/multimodal
+      hash: md5
+      md5: b1e9df1a68b21e80c52d0a259b62ff2c.dir
+      size: 24476
+      nfiles: 3
+    - path: data/eval/dens/multimodal
+      hash: md5
+      md5: 43e6f31a5db84901f25ff1174797131a.dir
+      size: 24723
+      nfiles: 3
+    - path: data/eval/identity_probe/deap
+      hash: md5
+      md5: bd08ce3ed5b3fa4a8804ec017cbc146d.dir
+      size: 18234
+      nfiles: 3
+    - path: data/eval/identity_probe/dens
+      hash: md5
+      md5: cb34f140c902ac0a99823a86c47b39af.dir
+      size: 16505
+      nfiles: 3
+    - path: data/eval/transfer/deap_to_dens
+      hash: md5
+      md5: 2118479b77feffd9152fa10d6b9fdc34.dir
+      size: 251123
+      nfiles: 4
+    - path: data/normalized/deap/eda/edamame
+      hash: md5
+      md5: 3d33f90459c34972dcf3026818db9a62.dir
+      size: 47031
+      nfiles: 2
+    - path: data/normalized/deap/eeg/luna
+      hash: md5
+      md5: 335e8d36678b469c585c9c303e7ec233.dir
+      size: 7152710
+      nfiles: 4
+    - path: data/normalized/deap/ppg/normwear2
+      hash: md5
+      md5: 906a88ec6085e1376510567d1d1c1341.dir
+      size: 479659
+      nfiles: 2
+    - path: data/processed/deap/manifest.parquet
+      hash: md5
+      md5: 3e73c272aa8ec46af1d243ea3a54ca7c
+      size: 53414
+    - path: data/splits/deap
+      hash: md5
+      md5: c7afe7d81dec381196484d4bc7d32b08.dir
+      size: 69038
+      nfiles: 4
+    - path: data/teacher/deap/eeg_only
+      hash: md5
+      md5: c69ec994e518b61126005852f8733dd1.dir
+      size: 57069897
+      nfiles: 28
+    - path: data/teacher/deap/full_multimodal
+      hash: md5
+      md5: 59161537c9a5fd6f5f953d34b6f4d47f.dir
+      size: 70629818
+      nfiles: 28
+    - path: data/teacher/deap/multimodal
+      hash: md5
+      md5: 998af82572bea0262811ece65190d9b5.dir
+      size: 68179044
+      nfiles: 28
+    - path: src/samav/eval
+      hash: md5
+      md5: c423f391675da1e8c44adfca453f9ec8.dir
+      size: 1235904
+      nfiles: 34
+    outs:
+    - path: data/registry/teacher_champion
+      hash: md5
+      md5: c92e06cb7b55f3f2b87f38798f09a781.dir
+      size: 17809
       nfiles: 2

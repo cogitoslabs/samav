@@ -1,0 +1,3 @@
+CMD: agy --model gemini-4-carbon-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature spec-review P1-S17"
+
+--- OUTPUT ---

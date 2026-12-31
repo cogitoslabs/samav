@@ -189,6 +189,21 @@ jobs:
             echo "ERROR: expected samav eval identity-probe dens --modes full_multimodal to fail fast on 0-EDA dataset"
             exit 1
           fi
+          uv run samav eval gate1 --candidate-mode auto --expected-trainer mock --synthetic \
+            --deap-data-dir data --dens-data-dir "${SMOKE_TMP_DIR}" \
+            --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" \
+            --registry-dir "${SMOKE_TMP_DIR}/synthetic/registry/teacher_champion" \
+            --dry-run --skip-cloud --skip-dvc --format json
+          uv run samav eval gate1 --candidate-mode auto --expected-trainer mock --synthetic \
+            --deap-data-dir data --dens-data-dir "${SMOKE_TMP_DIR}" \
+            --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" \
+            --registry-dir "${SMOKE_TMP_DIR}/synthetic/registry/teacher_champion" \
+            --skip-cloud --skip-dvc
+          uv run samav eval verify-gate1 --expected-trainer mock --synthetic \
+            --deap-data-dir data --dens-data-dir "${SMOKE_TMP_DIR}" \
+            --transfer-dir "${SMOKE_TMP_DIR}/synthetic/eval/transfer/deap_to_dens" \
+            --registry-dir "${SMOKE_TMP_DIR}/synthetic/registry/teacher_champion" \
+            --skip-dvc --format json
 
   terraform-validate:
     runs-on: ubuntu-latest

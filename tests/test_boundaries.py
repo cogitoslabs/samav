@@ -1189,3 +1189,89 @@ def test_identity_probe_files_and_boundaries() -> None:
         assert not _has_prefix(page_mods, forbidden), (
             f"14_identity_probe.py must not import {forbidden}"
         )
+
+
+def test_gate1_files_and_boundaries() -> None:
+    """Assert P1-S17 files exist and obey layer/mlflow/torch/streamlit isolation."""
+    src_root = REPO_ROOT / "src" / "samav"
+    g1_lineage = src_root / "eval" / "_gate1_lineage.py"
+    g1_engine = src_root / "eval" / "gate1.py"
+    g1_helpers = src_root / "ui" / "gate1_helpers.py"
+    g1_page = src_root / "ui" / "pages" / "15_gate1_freeze.py"
+    for path in (g1_lineage, g1_engine, g1_helpers, g1_page):
+        assert path.is_file(), f"Missing expected P1-S17 file: {path}"
+
+    for engine_path in (g1_lineage, g1_engine):
+        engine_mods = _extract_imported_modules(engine_path)
+        for forbidden in (
+            "torch",
+            "safetensors",
+            "scipy",
+            "sklearn",
+            "pandas",
+            "mlflow",
+            "boto3",
+            "streamlit",
+            "plotly",
+            "typer",
+            "hydra",
+            "omegaconf",
+            "samav.teacher",
+            "samav.normalization",
+            "samav.embeddings",
+        ):
+            assert not _has_prefix(engine_mods, forbidden), (
+                f"{engine_path.name} must not import {forbidden}"
+            )
+
+    helper_mods = _extract_imported_modules(g1_helpers)
+    for forbidden in ("streamlit", "torch", "safetensors", "typer", "hydra", "mlflow", "boto3"):
+        assert not _has_prefix(helper_mods, forbidden), (
+            f"gate1_helpers.py must not import {forbidden}"
+        )
+
+    page_mods = _extract_imported_modules(g1_page)
+    for forbidden in ("torch", "safetensors", "typer", "hydra", "mlflow", "boto3"):
+        assert not _has_prefix(page_mods, forbidden), (
+            f"15_gate1_freeze.py must not import {forbidden}"
+        )
+
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "import samav.eval.gate1; "
+                "banned = ('torch', 'safetensors', 'scipy', 'sklearn', 'pandas', "
+                "'mlflow', 'boto3', 'streamlit', 'plotly', 'hydra', 'typer'); "
+                "hits = [m for m in banned if any("
+                "k == m or k.startswith(m + '.') for k in sys.modules)]; "
+                "assert not hits, f'Forbidden runtime imports loaded: {hits}'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    ui_probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "import samav.ui.gate1_helpers; "
+                "banned = ('streamlit', 'torch', 'safetensors', 'typer', "
+                "'hydra', 'mlflow', 'boto3'); "
+                "hits = [m for m in banned if any("
+                "k == m or k.startswith(m + '.') for k in sys.modules)]; "
+                "assert not hits, f'Forbidden UI helper imports loaded: {hits}'"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert ui_probe.returncode == 0, ui_probe.stderr

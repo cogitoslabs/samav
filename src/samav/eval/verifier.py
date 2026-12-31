@@ -65,11 +65,11 @@ class EvalArtifactPaths:
 
 
 def compute_eval_config_hash(eval_cfg: EvalConfig) -> str:
-    """Return canonical SHA-256 hex digest of EvalConfig excluding transfer_* and probe_*."""
+    """Return canonical SHA-256 hex digest of EvalConfig (excluding transfer/probe/gate1)."""
     payload_dict = {
         k: v
         for k, v in eval_cfg.model_dump(mode="json").items()
-        if not k.startswith(("transfer_", "probe_"))
+        if not k.startswith(("transfer_", "probe_", "gate1_"))
     }
     payload = json.dumps(
         payload_dict,

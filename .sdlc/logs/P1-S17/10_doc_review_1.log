@@ -1,0 +1,27 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json -p "/feature doc-review P1-S17"
+
+--- OUTPUT ---
+Completed the doc review for **P1-S17** and wrote 8 findings (`DOC-1`–`DOC-8`: 3 `med`, 5 `low`) to [P1-S17.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S17.md).
+
+**Final Verdict:** `Needs changes`
+
+### Medium Findings
+- **DOC-1 ([Doc-P1-S17.md:106](file:///E:/dev/samav/docs/Doc-P1-S17.md#L106)):** Workflow 2 cites [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml) lines `110–195` (misses earlier synthetic DEAP steps starting at line 57) and [Doc-P1-S16.md](file:///E:/dev/samav/docs/Doc-P1-S16.md#L93) Workflow 2 (writes DENS outputs to `data/synthetic/` rather than `$SMOKE_TMP_DIR` and omits `deap_to_dens` transfer).
+- **DOC-2 ([Doc-P1-S17.md:46](file:///E:/dev/samav/docs/Doc-P1-S17.md#L46), [lines 274–276](file:///E:/dev/samav/docs/Doc-P1-S17.md#L274-L276)):** Omits the 5 env vars interpolated by [mlflow.yaml](file:///E:/dev/samav/configs/tracking/mlflow.yaml) (`SAMAV_ENV`, `SAMAV_MLFLOW_TRACKING_URI`, `SAMAV_MLFLOW_EXPERIMENT` — overridden to `samav-eval` in `gate1.py`, `SAMAV_MODEL_ALIAS` — unused because `"champion"` is hardcoded, `SAMAV_MLFLOW_TIMEOUT_SEC`), references `configs/tracking/` generically, and should clarify `SAMAV_SKIP_CLOUD`'s container scope excludes `infra/control-plane/docker-compose.yml`.
+- **DOC-3 ([Doc-P1-S17.md:259](file:///E:/dev/samav/docs/Doc-P1-S17.md#L259)):** Lists `2 × (5 + 5 + 4) = 28 DEAP fold checkpoints`, which comes from DENS ([dens.yaml](file:///E:/dev/samav/configs/splits/dens.yaml)); DEAP defaults ([default.yaml](file:///E:/dev/samav/configs/splits/default.yaml)) are `5 + 5 + 5 = 30`, and live `data/splits/deap/` has `4 + 4 + 4 = 24`.
+
+### Low Findings
+- **DOC-4:** `docs/Doc-P1-S17.md` missing from the `Complete Changed-Files List` (`git diff --name-only 77f0f20..HEAD`).
+- **DOC-5:** Troubleshooting stale-lock TTL says `600 s`, whereas `_resolve_lock_settings()` reads `3600 s` from `configs/normalization/default.yaml` (`600 s` is only the fallback when both `normalization` and `splits` are `None`).
+- **DOC-6:** Windows symlink `pytest.skip(...)` note applies to earlier test files, not `test_gate1_freeze.py::test_symlink_registry_dir_rejected` (which mocks `Path.is_symlink` deterministically).
+- **DOC-7:** Exact message in [_gate1_lineage.py:468](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L468) is `integrity check failed (passed=False)` (missing `check` in Troubleshooting row).
+- **DOC-8:** Minor wording clarifications on `--freeze` writing `diagnostic_only` locally before exiting `1`, adding `--expected-trainer torch` to the Workflow 1 `--dry-run` command, and `ov.lstrip("+~ ").startswith("eval=")` matching in [eval.py:1335](file:///E:/dev/samav/src/samav/cli/eval.py#L1335).
+
+All section ordering, Page 15 UI controls/banners, CLI flags/exit codes, PowerShell 5.1/bash syntax, DVC/gitignore hygiene, test counts (`456 passed, 10 skipped, 0 failed`), and `2026-12-31` live `data/` snapshot checks passed.
+
+Run `/feature doc-rework P1-S17` when ready to address these comments.
+
+SESSION: 79be4846-a39a-49df-b40f-167543fd27c0
+[USAGE] 10_doc_review: in=204166 cache_read=1999557 out=23553 total=227719
+
+STATUS: EXIT 0 (127.6s)

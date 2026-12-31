@@ -25,6 +25,7 @@ from samav.config.schema import (
     SamavEnv,
     StrictPath,
     TrackingConfig,
+    validate_safe_rel_posix_path,
 )
 from samav.config.schema import RESERVED_PROVENANCE_TAGS as RESERVED_PROVENANCE_TAGS
 from samav.errors import TrackingError
@@ -121,6 +122,16 @@ class TrackingBackend(Protocol):
     ) -> None: ...
 
     def set_terminated(self, run_id: str, status: Literal["FINISHED", "FAILED"]) -> None: ...
+
+    def register_run_model_version(
+        self,
+        model_name: str,
+        run_id: str,
+        artifact_subpath: str,
+        *,
+        tags: Mapping[str, str] | None = None,
+        description: str | None = None,
+    ) -> str: ...
 
     def set_registered_model_alias(self, model_name: str, alias: str, version: str) -> None: ...
 
@@ -543,3 +554,66 @@ def set_model_alias(
         if backend is None:
             _close_owned_backend(active_backend)
     return normalized
+
+
+class ChampionRegistrationResult(BaseModel):
+    """Structured result of a guarded MLflow 3.x @champion model promotion."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+
+    run_id: str = Field(min_length=1, max_length=128)
+    model_name: str = Field(pattern=SAFE_IDENTIFIER_PATTERN)
+    version: str = Field(pattern=MODEL_VERSION_PATTERN)
+    alias: ModelAlias
+
+
+def register_champion_teacher(
+    *,
+    handle: TrackedRunHandle,
+    model_name: str,
+    artifact_subpath: str,
+    is_synthetic: bool,
+    gate1_overall_passed: bool,
+    bundle_status: Literal["champion", "diagnostic_only"],
+    tags: Mapping[str, str] | None = None,
+    description: str | None = None,
+) -> ChampionRegistrationResult:
+    """Register a model version and bind @champion alias with hard pre-mutation Gate 1 guards."""
+    if os.environ.get("SAMAV_SKIP_CLOUD", "").strip().lower() in {"1", "true", "yes"}:
+        msg = "Refusing @champion promotion because SAMAV_SKIP_CLOUD=1 is set in the environment"
+        raise TrackingError(msg)
+    if is_synthetic:
+        msg = "Refusing @champion promotion on synthetic data"
+        raise TrackingError(msg)
+    if not gate1_overall_passed or bundle_status != "champion":
+        msg = "Refusing @champion promotion when Gate 1 has not passed"
+        raise TrackingError(msg)
+
+    _validate_identifier(model_name, label="model_name")
+    try:
+        clean_subpath = validate_safe_rel_posix_path(
+            artifact_subpath,
+            field_name="artifact_subpath",
+        )
+    except ValueError as exc:
+        raise TrackingError(str(exc)) from exc
+    validated_tags = _validate_user_tags(tags, source="champion_tags") if tags is not None else {}
+
+    version = handle.backend.register_run_model_version(
+        model_name,
+        handle.summary.run_id,
+        clean_subpath,
+        tags=validated_tags,
+        description=description,
+    )
+    if not isinstance(version, str) or not _MODEL_VERSION_REGEX.fullmatch(version):
+        msg = f"Invalid model version {version!r} returned by tracking backend"
+        raise TrackingError(msg)
+
+    handle.backend.set_registered_model_alias(model_name, "champion", version)
+    return ChampionRegistrationResult(
+        run_id=handle.summary.run_id,
+        model_name=model_name,
+        version=version,
+        alias="champion",
+    )

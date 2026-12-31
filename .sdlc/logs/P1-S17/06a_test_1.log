@@ -1,0 +1,41 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature test P1-S17"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Running the full quality gate (`ruff format --check .`, `ruff check .`, `mypy`, and `pytest`) after filling the P1-S17 test coverage gaps. Formatting, linting, type checking, and `dvc dag` / `dvc stage list` have already passed; waiting for `pytest` to finish before recording `.sdlc/test_results/P1-S17.md`.
+Fixed both test issues (`mlflow` dynamic import via `pytest.importorskip` in [test_gate1_freeze.py](file:///E:/dev/samav/tests/test_gate1_freeze.py) and split subprocess probe for `samav.ui.gate1_helpers` in [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py)). Formatting, linting, and `mypy` passed cleanly; waiting for the targeted P1-S17 pytest run to finish before running the full suite.
+Targeted P1-S17 tests passed 38/39; fixed the remaining `fmm_shared_mod_hash` lineage test to mutate the non-champion `multimodal/teacher_audit.json` so it exercises the shared-modality lineage check rather than tripping the champion bundle's on-disk Parquet SHA check first. Formatting, linting, and `mypy` passed; running the full `pytest` suite now (will record results in `.sdlc/test_results/P1-S17.md` once it finishes).
+The full `pytest` suite is at ~96% with zero failures so far and actively making progress; waiting for it to finish so I can write `.sdlc/test_results/P1-S17.md`.
+Completed `/feature test P1-S17`. All quality gates and offline test suites passed, and results are recorded in [P1-S17.md](file:///E:/dev/samav/.sdlc/test_results/P1-S17.md).
+
+### Gate Summary
+- `uv sync --frozen --inexact --no-install-project --group ui --group biosignal --group mlops` — PASS (208 packages verified)
+- `uv run ruff format --check .` — PASS (216 files already formatted)
+- `uv run ruff check .` — PASS (All checks passed!)
+- `uv run mypy` — PASS (no issues found in 211 source files)
+- `uv run pytest --durations=10` — PASS (`455 passed, 10 skipped, 0 failed, 1 warning in 972.91s`; warning is upstream `mlflow` SQLAlchemy `SADeprecationWarning` on `noload`)
+- `uv run dvc dag` / `uv run dvc stage list` — PASS (`gate1_freeze` registered with output `data/registry/teacher_champion`)
+- **Fixture & Network Isolation:** No external APIs or new files under `tests/fixtures/` were added; MLflow 3.18.1 `MlflowException` error-code constants (`RESOURCE_DOES_NOT_EXIST=3002`, `RESOURCE_ALREADY_EXISTS=3001`) and runtime string values were verified locally against the installed SDK, and all tests ran 100% offline.
+
+### Test Gaps Filled
+- [test_gate1_freeze.py](file:///E:/dev/samav/tests/test_gate1_freeze.py):
+  - Removed dead `model_copy` line in `test_config_schema_drift_and_hash_isolation`.
+  - Added `test_upstream_teacher_schema_field_parity_and_status_validators` (field subset drift guard against `samav.teacher.schemas`, `ChampionTeacherManifest` split-key invariant, `Gate1Report` status/`mlflow_alias` invariants).
+  - Added `test_full_mm_and_dens_cross_story_lineage_drift` (5 parametrized cases covering `full_multimodal` controlled-ablation bridge & DENS cross-story drift).
+  - Added `test_mlflow_fault_injection_and_non_fatal_tracking` (version-creation failure, pre-swap failure leaving MLflow untouched, non-fatal `freeze=False` tracking failure).
+  - Added `test_mlflow_adapter_resource_already_exists_race` (using `pytest.importorskip` so `mlflow` isolation passes) and `test_symlink_registry_dir_rejected`.
+  - Extended `test_gate1_cli_commands_and_exit_codes` with text output and `--expected-trainer` mismatch exit-code checks.
+- [test_ui_gate1_freeze.py](file:///E:/dev/samav/tests/test_ui_gate1_freeze.py): Added real `@champion` green banner check, `"v1 @champion"` / `"not registered"` metric assertions, and `g1_promote_champion` disabled guardrail assertions.
+- [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py): Added separate subprocess `sys.modules` probe for `samav.ui.gate1_helpers` matching TS §2.2 banned imports.
+
+### Issues Caught & Resolved During Testing
+- Fixed line-length `E501` in `test_ui_gate1_freeze.py`, replaced direct `mlflow` test imports with `pytest.importorskip(...)` + `pb2` integer error codes in `test_gate1_freeze.py`, split the `samav.ui.gate1_helpers` subprocess probe in `test_boundaries.py` (since `eeg_embeddings_helpers` transitively imports `scipy`/`sklearn`), and mutated the non-champion `multimodal/teacher_audit.json` in `fmm_shared_mod_hash` so it exercises the shared-modality lineage check rather than tripping the champion bundle's disk SHA check first.
+
+**Failing rows:** None (`T-1` through `T-19` all `pass`).
+
+No commits were made. Ready for `/feature build-review P1-S17` when you are.
+
+SESSION: 54baa1cb-26bf-4aa8-b3ab-1d441e3810a9
+[USAGE] 06a_test: in=222159 cache_read=5434941 out=23594 total=245753
+
+STATUS: EXIT 0 (1844.0s)

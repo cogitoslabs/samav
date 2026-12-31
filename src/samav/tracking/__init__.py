@@ -6,6 +6,7 @@ from samav.tracking.mlflow_client import (
     MAX_RUN_PARAMS,
     MODEL_VERSION_PATTERN,
     RESERVED_PROVENANCE_TAGS,
+    ChampionRegistrationResult,
     TrackedRunHandle,
     TrackedRunRecord,
     TrackedRunRequest,
@@ -14,6 +15,7 @@ from samav.tracking.mlflow_client import (
     get_tracked_run,
     mlflow_run,
     normalize_model_alias,
+    register_champion_teacher,
     resolve_alias_for_env,
     set_model_alias,
 )
@@ -24,6 +26,7 @@ __all__ = [
     "MAX_RUN_PARAMS",
     "MODEL_VERSION_PATTERN",
     "RESERVED_PROVENANCE_TAGS",
+    "ChampionRegistrationResult",
     "TrackedRunHandle",
     "TrackedRunRecord",
     "TrackedRunRequest",
@@ -32,6 +35,7 @@ __all__ = [
     "get_tracked_run",
     "mlflow_run",
     "normalize_model_alias",
+    "register_champion_teacher",
     "resolve_alias_for_env",
     "set_model_alias",
 ]

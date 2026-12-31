@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import socket
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -883,6 +884,18 @@ class _StubTrackingBackend:
     def set_terminated(self, run_id: str, status: Any) -> None:
         del run_id
         self.status = str(status)
+
+    def register_run_model_version(
+        self,
+        model_name: str,
+        run_id: str,
+        artifact_subpath: str,
+        *,
+        tags: Mapping[str, str] | None = None,
+        description: str | None = None,
+    ) -> str:
+        del model_name, run_id, artifact_subpath, tags, description
+        return "1"
 
     def set_registered_model_alias(self, model_name: str, alias: str, version: str) -> None:
         del model_name, alias, version

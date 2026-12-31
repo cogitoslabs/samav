@@ -1,0 +1,23 @@
+CMD: agy --model claude-sonnet-5-5-medium --effort medium --dangerously-skip-permissions --output-format stream-json -p "/feature design-review P1-S17"
+
+--- OUTPUT ---
+Read the TS in chunks.
+I reviewed the P1-S17 technical spec and wrote the findings to [P1-S17.md](file:///E:/dev/samav/.sdlc/design_review/P1-S17.md). The verdict is **Needs changes**. I reviewed the spec text against live files in `dvc.yaml`, the tracking client and `src/samav/eval/verifier.py`. I did not run any code or tests.
+
+There are 10 comments: 1 high, 5 medium and 4 low.
+
+- **D-1 (high):** The MLflow `@champion` alias is bound before the staged bundle is verified and swapped into place. A failed verify or swap leaves `@champion` pointing at a bundle that was never committed locally. The alias should be bound last.
+- **D-2 (medium):** The registry entry holds only the manifest and report hashes. The checkpoints and latents stay in the mutable teacher directory, so the champion can't be recovered if they are retrained or deleted.
+- **D-3 (medium):** The DENS transfer and identity-probe checks only exercise the `multimodal` teacher. If `auto` picks `full_multimodal`, the report doesn't flag that.
+- **D-4 (medium):** The `full_multimodal` gate relies on a concordance result that hasn't been checked against the live P1-S13 report. The 24-slice and 12-cell counts are hardcoded rather than derived from config.
+- **D-5 (medium):** The cached-bundle `--freeze` promotion path doesn't say how a run is created or how the report rewrite stays atomic.
+- **D-6 (medium):** `--freeze` with `--skip-cloud` exits 0 without registering anything, which could look like a successful freeze.
+
+The four low items cover DVC encoder deps (the live `dvc.yaml` also has `reve`), leftover staging directories, missing bounds, and drift-test and naming gaps.
+
+You can run `/feature design-rework P1-S17` next to fix these.
+
+SESSION: d9ddcc22-c7b4-4d7c-8eb5-edca0df50273
+[USAGE] 03_design_review: in=116121 cache_read=468090 out=8690 total=124811
+
+STATUS: EXIT 0 (95.3s)

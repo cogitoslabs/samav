@@ -1,0 +1,56 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature build P1-S17"
+
+--- OUTPUT ---
+root agent idle; waiting for 1 background task(s) to finish
+Fixing the 4 missing `Mapping` imports in existing test fakes while waiting for the targeted test run (`task-154`) to finish.
+`ruff format --check .`, `ruff check .`, and `mypy` all passed cleanly across all 211 source files; waiting for the targeted `pytest` run (`task-177`) to finish.
+Running regression tests (`test_mlflow_client.py`, `test_eval_verifier.py`), checking `dvc stage list`, and reviewing `git status`.
+`test_mlflow_client.py` passed (`10/10`) and `dvc stage list` shows `gate1_freeze`. Waiting for `test_eval_verifier.py` (`task-192`) to finish.
+**P1-S17 (Automated Gate 1 Check & `@champion` Teacher Freeze)** has been built on branch `feat/P1-S17` and [changes.md](file:///E:/dev/samav/.guidelines/changes.md) is updated to `Build in Progress` (`2026-12-31`).
+
+### Summary of Changes
+
+1. **Config, Schemas & Hash Isolation**
+   - [schema.py](file:///E:/dev/samav/src/samav/config/schema.py): Promoted `validate_safe_rel_posix_path()` (with max-length, drive-colon, and `"."` segment checks), added `Gate1CandidateModeChoice`, and added 12 `gate1_*` fields + invariant checks on `EvalConfig`.
+   - [gate1.yaml](file:///E:/dev/samav/configs/eval/gate1.yaml): Added locked Option 1A Gate 1 policy defaults (`gate1_candidate_mode: auto`, `gate1_deap_use_r12_equiv_for_full_mm: true`, `gate1_require_dens_native: false`, `gate1_audit_dens_native: true`, `gate1_mlflow_model_name: samav-teacher-deap`).
+   - [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py): Added `CHAMPION_MANIFEST_FILENAME`, `GATE1_REPORT_FILENAME`, `GATE1_EXPECTED_FILES`, `GATE1_CHECK_ORDER`, `DENS_NO_EDA_CAVEAT`, `gate1_lock_path()`, upstream teacher readers, `FrozenModalityRecord`, `FrozenFoldCheckpointRecord`, `ChampionTeacherManifest`, `Gate1CheckItem`, `Gate1Report`, `Gate1DryRunPlan`, and `Gate1VerificationResult` with 1-way SHA-256 DAG and synthetic/status guardrails.
+   - [verifier.py](file:///E:/dev/samav/src/samav/eval/verifier.py): Excluded `gate1_*` in `compute_eval_config_hash()` to preserve existing `eval_config_hash` digests bit-identically.
+
+2. **MLflow 3.x `@champion` Registry Adapter**
+   - [_mlflow_adapter.py](file:///E:/dev/samav/src/samav/tracking/_mlflow_adapter.py): Added race-safe `register_run_model_version()` (`RESOURCE_DOES_NOT_EXIST` / `RESOURCE_ALREADY_EXISTS` handling) keeping `mlflow` isolated to this module.
+   - [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py) & [\_\_init\_\_.py](file:///E:/dev/samav/src/samav/tracking/__init__.py): Extended `TrackingBackend` and added guarded `ChampionRegistrationResult` + `register_champion_teacher()` (hard-refusing `SAMAV_SKIP_CLOUD`, synthetic data, and non-champion bundles).
+   - Updated the 13 fake `TrackingBackend` test stubs (`tests/test_*.py`) with `register_run_model_version` so strict `mypy` passes repo-wide.
+
+3. **Pure Gate 1 Engine & Lineage Verifier**
+   - [_gate1_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py): Multi-root path resolution, `compute_gate1_config_hash()`, tamper-safe `full_multimodal` loading, dynamic R1.2-parity comparison & `mean_gated_primary_metric` tie-breaking, exact DEAP + DENS cross-story SHA-256 lineage graph (bounded `lineage_errors`), deep frozen Phase 2 bundle verification (cumulative byte budget + `read_verified_f32_safetensors` F32 header/shape checks), and mandatory `0`-EDA caveats when `full_multimodal` is selected.
+   - [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py): Side-effect-free `plan_gate1_dry_run()`, read-only 4-gate `evaluate_gate1_dir()` / `verify_gate1()`, sibling lock + stale `.tmp_gate1_*`/`.bak_gate1_*` sweep, staleness-proof cache hit with idempotent cached-bundle promotion, and 3-phase commit-before-alias `run_gate1_pipeline()`.
+
+4. **CLI, Workbench Page 15, Hygiene, DVC & CI**
+   - [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py): Added `samav eval gate1` and `samav eval verify-gate1` with multi-root overrides, `--freeze`, `--allow-diagnostic-freeze`, `--fail-on-gate`, `--dry-run`, and Rich/JSON output.
+   - [gate1_helpers.py](file:///E:/dev/samav/src/samav/ui/gate1_helpers.py), [15_gate1_freeze.py](file:///E:/dev/samav/src/samav/ui/pages/15_gate1_freeze.py), & [app.py](file:///E:/dev/samav/src/samav/ui/app.py): Added **Page 15 (`15 Gate 1 Freeze`)** with `StatToken` caching, 3-state (`ok` / `missing` / `error`) loader, upstream readiness table, 6-item checklist + caveats, lineage & frozen checkpoint tables, and safe offline-default 1-click runner.
+   - [.gitignore](file:///E:/dev/samav/.gitignore), [dvc.yaml](file:///E:/dev/samav/dvc.yaml), [ci.yml](file:///E:/dev/samav/.github/workflows/ci.yml), [test_repo_hygiene.py](file:///E:/dev/samav/tests/test_repo_hygiene.py), & [test_boundaries.py](file:///E:/dev/samav/tests/test_boundaries.py): Added `data/registry/`, `gate1_freeze` DVC stage, synthetic CI smoke commands, and AST + subprocess `sys.modules` boundary checks.
+
+5. **Tests Added**
+   - [test_gate1_freeze.py](file:///E:/dev/samav/tests/test_gate1_freeze.py): Config/schema/drift tests, end-to-end synthetic selection & verification, dynamic slice counts, 8-case lineage truth table, tamper/orphan checks, 3-phase MLflow commit/retry/idempotency/refusal tests, real SQLite MLflow `@champion` registration, and CLI exit codes.
+   - [test_ui_gate1_freeze.py](file:///E:/dev/samav/tests/test_ui_gate1_freeze.py): `gate1_helpers` state checks and `AppTest` smoke for `missing`, context switch, `ok` (`diagnostic_only`), and `error`.
+
+### Verification Results
+
+| Check | Result |
+| :--- | :--- |
+| `uv run ruff format --check .` | Passed (`216 files already formatted`) |
+| `uv run ruff check .` | Passed (`All checks passed!`) |
+| `uv run mypy` | Passed (`Success: no issues found in 211 source files`) |
+| `uv run pytest tests/test_gate1_freeze.py tests/test_ui_gate1_freeze.py tests/test_boundaries.py tests/test_repo_hygiene.py` | Passed (`30 passed, 1 warning`) |
+| `uv run pytest tests/test_mlflow_client.py` | Passed (`10 passed, 1 warning`) |
+| `uv run pytest tests/test_eval_verifier.py -k "not slow"` | Passed (`11 passed, 1 skipped`) |
+| `uv run dvc stage list` | Passed (`gate1_freeze Outputs data/registry/teacher_champion`) |
+
+*(Note: I did not run the entire `pytest` suite end-to-end beyond the targeted and affected test files above.)*
+
+No files have been committed. Next step: run `/feature build-review P1-S17` or `/feature test P1-S17`.
+
+SESSION: 40f4c640-7aea-4b28-b8f6-035717cd2bea
+[USAGE] 05_build: in=304597 cache_read=9571362 out=104592 total=409189
+
+STATUS: EXIT 0 (882.9s)

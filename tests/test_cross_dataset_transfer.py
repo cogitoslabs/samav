@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import struct
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -904,6 +905,18 @@ def test_end_to_end_transfer_zero_leakage_cache_and_tamper(
 
         def set_terminated(self, run_id: str, status: Any) -> None:
             _ = run_id, status
+
+        def register_run_model_version(
+            self,
+            model_name: str,
+            run_id: str,
+            artifact_subpath: str,
+            *,
+            tags: Mapping[str, str] | None = None,
+            description: str | None = None,
+        ) -> str:
+            _ = model_name, run_id, artifact_subpath, tags, description
+            return "1"
 
         def set_registered_model_alias(self, model_name: str, alias: str, version: str) -> None:
             _ = model_name, alias, version

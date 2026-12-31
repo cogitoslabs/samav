@@ -1,0 +1,21 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json --conversation 79be4846-a39a-49df-b40f-167543fd27c0 -p "/feature doc-rework-verify P1-S17"
+
+--- OUTPUT ---
+Verified commit `2fa32f9` (`git diff ab811a2..HEAD -- docs/Doc-P1-S17.md`) against all 8 accepted findings in [P1-S17.md](file:///E:/dev/samav/.sdlc/doc_review/P1-S17.md) and closed every row (`DOC-1`–`DOC-8`):
+
+- **DOC-1 ([Doc-P1-S17.md:106](file:///E:/dev/samav/docs/Doc-P1-S17.md#L106)):** Updated CI range to lines `57–191` and noted `Doc-P1-S16.md` Workflow 2 writes DENS outputs to `data/synthetic/` and omits `deap_to_dens` transfer.
+- **DOC-2 ([Doc-P1-S17.md:46](file:///E:/dev/samav/docs/Doc-P1-S17.md#L46), [lines 275–281](file:///E:/dev/samav/docs/Doc-P1-S17.md#L275-L281)):** Named `configs/tracking/mlflow.yaml`, added all 5 env vars with exact override/forwarding behavior, and clarified `SAMAV_SKIP_CLOUD`'s container scope.
+- **DOC-3 ([Doc-P1-S17.md:259](file:///E:/dev/samav/docs/Doc-P1-S17.md#L259)):** Corrected DEAP fold counts to `2 × (5 + 5 + 5) = 30` (default) / `2 × (4 + 4 + 4) = 24` (live) and attributed `5 + 5 + 4` to DENS (`configs/splits/dens.yaml`).
+- **DOC-4 ([Doc-P1-S17.md:316](file:///E:/dev/samav/docs/Doc-P1-S17.md#L316)):** Added `docs/Doc-P1-S17.md` under **Documentation** in the changed-files list.
+- **DOC-5 ([Doc-P1-S17.md:236](file:///E:/dev/samav/docs/Doc-P1-S17.md#L236)):** Documented `30 s` / `3600 s` (`configs/normalization/default.yaml`), `10 s` / `3600 s` (`configs/splits/default.yaml`), and `30 s` / `600 s` fallback.
+- **DOC-6 ([Doc-P1-S17.md:66](file:///E:/dev/samav/docs/Doc-P1-S17.md#L66)):** Distinguished earlier symlink-skip suites from `tests/test_gate1_freeze.py::test_symlink_registry_dir_rejected`.
+- **DOC-7 ([Doc-P1-S17.md:227](file:///E:/dev/samav/docs/Doc-P1-S17.md#L227)):** Corrected quoted error string to `integrity check failed (passed=False)`.
+- **DOC-8 ([Doc-P1-S17.md:32](file:///E:/dev/samav/docs/Doc-P1-S17.md#L32), [lines 74–75](file:///E:/dev/samav/docs/Doc-P1-S17.md#L74-L75), [lines 86–87](file:///E:/dev/samav/docs/Doc-P1-S17.md#L86-L87), [line 286](file:///E:/dev/samav/docs/Doc-P1-S17.md#L286)):** Clarified `--freeze` local `diagnostic_only` write before exit `1`, added `--expected-trainer torch` to Workflow 1 `--dry-run`, and noted `ov.lstrip("+~ ").startswith("eval=")` matching.
+
+**Counts:** `8` closed, `0` open  
+**Verdict:** Docs verified — ready to complete
+
+SESSION: 79be4846-a39a-49df-b40f-167543fd27c0
+[USAGE] 12_doc_rework_verify: in=233659 cache_read=3048574 out=31106 total=264765
+
+STATUS: EXIT 0 (43.2s)
