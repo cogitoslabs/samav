@@ -1,0 +1,18 @@
+CMD: agy --model gemini-helium-high --dangerously-skip-permissions --output-format stream-json -p "/feature doc P1-S17"
+
+--- OUTPUT ---
+Created verified, task-first documentation for **P1-S17** in [Doc-P1-S17.md](file:///E:/dev/samav/docs/Doc-P1-S17.md) and updated [changes.md](file:///E:/dev/samav/.guidelines/changes.md#L21) (`Status` set to `Docs Completed`, date `2026-12-31`).
+
+### What Was Verified & Documented
+- **Overview & Glossary:** Plain-language summary of the pure-Python/NumPy/PyArrow Gate 1 aggregator, 1-way hash DAG (`champion_manifest.json` → `gate1_report.json`), manifest pointer freeze semantics, R1.2-parity comparison, `auto` tie-breaking, and 3-phase commit-before-alias `@champion` promotion, plus a run-mode comparison table.
+- **How to Use:** Opens with **Parameters That Cannot Be Set Automatically (Configure First)**, single-command `uv sync --frozen --group dev --group ui --group mlops` prerequisites (PowerShell 5.1 & bash), `--dry-run`-first workflows (real freeze & `@champion` promotion, multi-root synthetic CI smoke, and DVC `gate1_freeze`), and a dedicated **Page 15 (`15_gate1_freeze.py`)** section covering sidebar controls, context-switch resets, all three view states (`"missing"`, `"error"`, `"ok"`), KPIs/tables/expanders, and CLI-only flags.
+- **Common Operations & Troubleshooting:** Day-2 commands and a symptom → cause → fix table quoting exact error/warning strings from [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py), [_gate1_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py), [schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py), and [mlflow_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py).
+- **Appendix: Architecture & Reference:** All 12 `gate1_*` fields from [gate1.yaml](file:///E:/dev/samav/configs/eval/gate1.yaml) / [schema.py](file:///E:/dev/samav/src/samav/config/schema.py), persisted paths, exact environment variables (`SAMAV_SKIP_CLOUD`, `MLFLOW_HTTP_REQUEST_TIMEOUT`; non-auto-loaded `.env`), CLI flags and exit codes (`0`/`1`/`2`) from [eval.py](file:///E:/dev/samav/src/samav/cli/eval.py), complete changed-files list from `git diff --name-only 77f0f20..HEAD`, and a relative link to [P1-S17.md](file:///E:/dev/samav/.sdlc/test_results/P1-S17.md).
+- **Limitations & Known Issues:** Manifest pointer freeze vs. DVC blob archival, `0`-EDA DENS transfer caveat (`dens_has_no_eda_channel_validates_multimodal_bridge_only`), `2026-12-31` live workspace upstream status, `--strict-full` parity behavior, upstream MLflow SQLAlchemy `SADeprecationWarning`, and deferred Phase 2+ scope.
+
+No tests were run for this documentation-only change; latest verified results are linked in [P1-S17.md](file:///E:/dev/samav/.sdlc/test_results/P1-S17.md) (`456 passed, 10 skipped, 0 failed`). Not committed—let me know if you want to run `/feature doc-review P1-S17` or commit the changes.
+
+SESSION: 7c56e624-3228-4d5e-991d-5537ee8f0690
+[USAGE] 09_doc: in=155398 cache_read=1740625 out=15188 total=170586
+
+STATUS: EXIT 0 (100.5s)

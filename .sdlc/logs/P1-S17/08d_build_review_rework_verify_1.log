@@ -1,0 +1,22 @@
+CMD: agy --model gemini-helium-xhigh --dangerously-skip-permissions --output-format stream-json --conversation b587323a-9856-4a1c-8158-6c435bc02f60 -p "/feature build-rework-verify P1-S17"
+
+--- OUTPUT ---
+Rework verification for **P1-S17** (commit `44bc708` vs `e19298a`) is recorded in [P1-S17.md](file:///E:/dev/samav/.sdlc/build_review/P1-S17.md).
+
+- **`B-1` (`closed`):** `UpstreamChampionFoldRecord` validates checkpoint relative paths via `validate_safe_rel_posix_path` ([schemas.py](file:///E:/dev/samav/src/samav/eval/schemas.py#L1128-L1138)), and `_verify_file_sha`, `norm_audit_path`, and the fold checkpoint loop run `_rel_posix_under` before stat/hash/safetensors reads ([\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L1221-L1397)).
+- **`B-2` (`closed`):** Gate 2/4 parity checks added for manifest/report metadata fields ([gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py#L453-L587)), `multimodal` R1.2 cross-check ([\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L553-L560)), and `dens` `candidate_mode == "multimodal"` ([\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L770-L775)).
+- **`B-3` (`closed`):** `_run_mlflow_phase2_and_3` now calls `register_champion_teacher` directly with all pre-registration guards ahead of version creation and drops `existing_version` ([gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py#L712-L736), [mlflow\_client.py](file:///E:/dev/samav/src/samav/tracking/mlflow_client.py#L570-L613)).
+- **`B-4` (`closed`):** Stale `_SKIP_CLOUD_FREEZE_WARNING` is stripped upon cached `@champion` promotion, and `check_dvc_status` now runs before MLflow uploads `gate1_report.json` ([gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py#L713-L735), [gate1.py](file:///E:/dev/samav/src/samav/eval/gate1.py#L1026-L1053)).
+- **`B-5` (`closed`):** `byte_budget` is computed dynamically from `(1 + len(EVAL_PROTOCOLS) + 2 + 2 * len(champion_audit.modalities)) * max_parquet_bytes + (1 + len(champion_audit.modalities)) * max_audit_json_bytes` ([\_gate1\_lineage.py](file:///E:/dev/samav/src/samav/eval/_gate1_lineage.py#L1211-L1217)).
+- **`B-6` (`closed`):** Collapsed audit readers into generic `_read_audit_and_sha`, reused `validate_safe_rel_posix_path` in `mlflow_client.py`, documented `allow_diagnostic_freeze` and `strict_full`, and fixed `g1_last_banner` severity + cache-hit label in [15\_gate1\_freeze.py](file:///E:/dev/samav/src/samav/ui/pages/15_gate1_freeze.py#L140-L174). *(Minor note: linear ~250-line orchestrator functions were left unsplit.)*
+- **`B-7` (`closed`):** Removed dead `_ = Gate1CheckItem` and unused `fail_register_version` run; added SQLite `@champion` readback, persisted `mlflow_alias is None` check, direct cached promotion test, `champion_bundle` artifact checks, and `test_rework_traversal_budget_lineage_cap_and_parity` ([test\_gate1\_freeze.py](file:///E:/dev/samav/tests/test_gate1_freeze.py#L1193-L1813)).
+
+Retest confirmed in [08c\_verify\_fixes\_1.log](file:///E:/dev/samav/.sdlc/logs/P1-S17/08c_verify_fixes_1.log): `STATUS: EXIT 0` (`ruff check`, `mypy` on 211 files, `pytest`: `456 passed, 10 skipped, 0 failed`).
+
+**Counts:** `7 closed`, `0 open`
+**Verdict:** Fixes verified
+
+SESSION: b587323a-9856-4a1c-8158-6c435bc02f60
+[USAGE] 08d_build_review_rework_verify: in=251660 cache_read=3632777 out=35093 total=286753
+
+STATUS: EXIT 0 (46.3s)
